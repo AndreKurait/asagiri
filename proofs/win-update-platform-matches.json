@@ -1,0 +1,86 @@
+{
+  "summary": "An MSI Template is for an architecture exactly when its part before the first ';', with the Unicode white space str::trim removes cut from both ends, equals the architecture up to ASCII case.",
+  "source": "crates/asagiri-win/src/update/platform_part.rs",
+  "signature": "pub(super) fn platform_part_matches(template: &[u8], arch: &[u8]) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while end < template.len() && template[end] != b';' {",
+      "file": "proofs/win-update-platform-matches-semicolon.txt"
+    },
+    {
+      "anchor": "    while more && start < end {",
+      "file": "proofs/win-update-platform-matches-front.txt"
+    },
+    {
+      "anchor": "    while more && stop > start {",
+      "file": "proofs/win-update-platform-matches-back.txt"
+    },
+    {
+      "anchor": "    while index < arch.len() {",
+      "file": "proofs/win-update-platform-matches-compare.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "tab-not-trimmed-at-start",
+      "before": "let width = if matches!(b, 0x09..=0x0d | 0x20) {\n            1\n        } else if b == 0xc2",
+      "after": "let width = if matches!(b, 0x20) {\n            1\n        } else if b == 0xc2"
+    },
+    {
+      "name": "no-break-space-kept-at-end",
+      "before": "matches!(b, 0x85 | 0xa0)",
+      "after": "matches!(b, 0x85)"
+    },
+    {
+      "name": "zero-width-space-trimmed",
+      "before": "matches!(template[start + 2], 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf)",
+      "after": "matches!(template[start + 2], 0x80..=0x8b | 0xa8 | 0xa9 | 0xaf)"
+    },
+    {
+      "name": "case-sensitive",
+      "before": "        let have = match template[start + index] {\n            c @ b'A'..=b'Z' => c + 32,\n",
+      "after": "        let have = match template[start + index] {\n"
+    },
+    {
+      "name": "prefix-accepted",
+      "before": "if stop - start != arch.len() {",
+      "after": "if stop - start < arch.len() {"
+    },
+    {
+      "name": "trailing-trim-stops-after-ascii-space",
+      "before": "        stop -= width;\n        more = width > 0;",
+      "after": "        stop -= width;\n        more = width > 1;"
+    },
+    {
+      "name": "leading-trim-stops-after-ascii-space",
+      "before": "        start += width;\n        more = width > 0;",
+      "after": "        start += width;\n        more = width > 1;"
+    },
+    {
+      "name": "review-leading-ogham-space-kept",
+      "before": "(b == 0xe1 && template[start + 1] == 0x9a && template[start + 2] == 0x80)",
+      "after": "(b == 0xe1 && template[start + 1] == 0x9b && template[start + 2] == 0x80)"
+    },
+    {
+      "name": "review-trailing-ideographic-space-kept",
+      "before": "template[stop - 3] == 0xe3 && template[stop - 2] == 0x80 && b == 0x80",
+      "after": "template[stop - 3] == 0xe3 && template[stop - 2] == 0x80 && b == 0x81"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_win::update::tests::only_this_platforms_installer",
+      "covered_by": "ensures result == matches_arch(template@, arch@) for platform_part_matches, which update::platform_matches calls on template.as_bytes() and arch.as_bytes(): x64;1033 matches x64, Arm64;1033 matches arm64, and x64;1033/arm64, Arm64;1033/x64, Intel;1033/x64 do not (the same five calls are witnesses in main)"
+    }
+  ]
+}

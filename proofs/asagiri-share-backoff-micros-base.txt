@@ -1,0 +1,21 @@
+    // base_ms * (500 + jitter) / 1000 ms, in microseconds.
+    proof {
+        lemma_base_table();
+        let d = doublings as u64;
+        assert(500u64 << d == (if d == 0 { 500u64 } else if d == 1 { 1000u64 } else if d == 2 { 2000u64 } else if d == 3 { 4000u64 } else if d == 4 { 8000u64 } else if d == 5 { 16000u64 } else { 32000u64 })) by (bit_vector)
+            requires d <= 6;
+        assert(500u64 << doublings == 500u64 << d);
+        assert(base_ms as int == spec_base_ms(attempt as int));
+        let j = (hash % 1000) as int;
+        assert(0 <= j < 1000);
+        assert(base_ms * (500 + j) <= 30000 * 1499) by (nonlinear_arith)
+            requires 0 <= base_ms <= 30000, 0 <= j < 1000;
+        assert(base_ms * 500 <= base_ms * (500 + j) < base_ms * 1500) by (nonlinear_arith)
+            requires 1 <= base_ms, 0 <= j < 1000;
+        assert(base_ms >= 500 ==> base_ms * (500 + j) >= 250_000) by (nonlinear_arith)
+            requires 0 <= j;
+        assert(base_ms == 500 ==> base_ms * (500 + j) <= 749_500) by (nonlinear_arith)
+            requires j < 1000;
+        assert(base_ms == 30000 ==> 15_000_000 <= base_ms * (500 + j)) by (nonlinear_arith)
+            requires 0 <= j;
+    }

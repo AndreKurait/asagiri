@@ -1,0 +1,24 @@
+{
+  "summary": "An ACK frame's count is None for fewer than four data bytes and otherwise exactly the big-endian number its first four bytes spell (later bytes ignored), never above u32::MAX and without indexing out of bounds.",
+  "source": "crates/asagiri/src/bridge/ack_count.rs",
+  "signature": "pub(super) fn ack_count(data: &[u8]) -> Option<usize> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    Some(n as usize)", "file": "proofs/asagiri-bridge-ack-count-value.txt"}
+  ],
+  "mutants": [
+    {"name": "three-bytes-read", "before": "if data.len() < 4 {", "after": "if data.len() < 3 {"},
+    {"name": "little-endian", "before": "((data[0] as u32) << 24) | ((data[1] as u32) << 16) | ((data[2] as u32) << 8) | (data[3] as u32)", "after": "((data[3] as u32) << 24) | ((data[2] as u32) << 16) | ((data[1] as u32) << 8) | (data[0] as u32)"},
+    {"name": "low-byte-dropped", "before": "| (data[3] as u32);", "after": "| (data[2] as u32);"},
+    {"name": "short-frame-reads-zero", "before": "        return None;", "after": "        return Some(0);"},
+    {"name": "four-bytes-refused", "before": "if data.len() < 4 {", "after": "if data.len() <= 4 {"},
+    {"name": "second-byte-misplaced", "before": "((data[1] as u32) << 16)", "after": "((data[1] as u32) << 15)"}
+  ],
+  "retired_tests": []
+}

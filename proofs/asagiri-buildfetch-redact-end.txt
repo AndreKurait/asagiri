@@ -1,0 +1,17 @@
+    proof {
+        lemma_find_end_bounds(url@, authority as int);
+    }
+    while end < url.len()
+        invariant
+            authority <= end <= url@.len(),
+            authority == colon + 3,
+            find_sep(url@, 0) == colon as int,
+            find_end(url@, authority as int) == find_end(url@, end as int),
+            authority <= find_end(url@, authority as int) <= url@.len(),
+            forall|k: int| authority <= k < find_end(url@, authority as int) ==> !ends_authority(#[trigger] url@[k]),
+        ensures
+            authority <= end <= url@.len(),
+            find_end(url@, authority as int) == end as int,
+            forall|k: int| authority <= k < end ==> !ends_authority(#[trigger] url@[k]),
+        decreases url@.len() - end,
+    {

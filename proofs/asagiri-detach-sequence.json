@@ -1,0 +1,67 @@
+{
+  "summary": "A detach-keys value is read exactly as Docker splits it at commas, each key a single ASCII byte (itself) or ctrl- and a-z, @, [, \\, ], ^ or _ (1-26, 0, 27-31), and refused as a whole when any key is anything else, for every byte string.",
+  "source": "crates/asagiri/src/daemon/detach/detach_sequence.rs",
+  "signature": "pub(super) fn detach_sequence(value: &[u8]) -> Option<Vec<u8>> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    loop {",
+      "file": "proofs/asagiri-detach-sequence-loop.txt"
+    },
+    {
+      "anchor": "            // One key read.",
+      "file": "proofs/asagiri-detach-sequence-push.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "ctrl-a-is-zero",
+      "before": "value[start + 5] - b'a' + 1",
+      "after": "value[start + 5] - b'a'"
+    },
+    {
+      "name": "backslash-wrong",
+      "before": "b'\\\\' => 28",
+      "after": "b'\\\\' => 27"
+    },
+    {
+      "name": "non-ascii-key-kept",
+      "before": "if byte >= 0x80 {",
+      "after": "if byte > 0x80 {"
+    },
+    {
+      "name": "prefix-unchecked",
+      "before": "&& value[start + 3] == b'l'",
+      "after": "&& true"
+    },
+    {
+      "name": "comma-not-a-separator",
+      "before": "if at_end || value[i] == b',' {",
+      "after": "if at_end {"
+    },
+    {
+      "name": "empty-key-read",
+      "before": "if i - start == 1 {",
+      "after": "if i - start <= 1 && i < value.len() {"
+    },
+    {
+      "name": "next-key-includes-comma",
+      "before": "start = i + 1;",
+      "after": "start = i;"
+    },
+    {
+      "name": "ctrl-z-refused",
+      "before": "b'a'..=b'z'",
+      "after": "b'a'..=b'y'"
+    }
+  ],
+  "retired_tests": []
+}

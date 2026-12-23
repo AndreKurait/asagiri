@@ -1,0 +1,4 @@
+    proof {
+        lemma_elem_bounds(after_signature@);
+    }
+    let (issuer_tag, _, after_issuer) = element(after_signature)?;

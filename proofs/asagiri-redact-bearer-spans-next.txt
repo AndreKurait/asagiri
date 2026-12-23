@@ -1,0 +1,12 @@
+            proof {
+                assert(j == start + run(b@, start as int));
+                if (i == 0 || !word_byte(b@[i - 1])) && start > i + 6 && j - start >= 8 {
+                    assert(out@ == before.push((start, j)));
+                    assert(spans(b@, i as int) == seq![(start, j)] + spans(b@, j as int));
+                    assert(out@ + spans(b@, j as int) =~= before + spans(b@, i as int));
+                } else {
+                    assert(out@ == before);
+                    assert(spans(b@, i as int) == spans(b@, j as int));
+                }
+            }
+            i = j;

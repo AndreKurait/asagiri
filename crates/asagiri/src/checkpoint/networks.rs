@@ -95,7 +95,7 @@ pub(super) fn prepare_definitions(definitions: Vec<Value>) -> io::Result<Value> 
     Ok(response.json())
 }
 
-pub(crate) fn prepare_networks(archives: &[String]) -> io::Result<()> {
+pub(super) fn prepare_networks(archives: &[String]) -> io::Result<()> {
     if archives.is_empty() { return Err(io::Error::other("usage: asagiri checkpoint prepare-networks INPUT.tar [INPUT.tar...]")); }
     let mut definitions = Vec::new();
     for path in archives {

@@ -1,0 +1,37 @@
+{
+  "summary": "A k3s version tag is accepted exactly when it is 1 to 128 bytes of ASCII letters, digits, '.', '_' and '-', starts with a letter or digit, holds no two adjacent dots, and is not 'default' in any ASCII case.",
+  "source": "crates/asagiri/src/k8s/valid_version.rs",
+  "signature": "pub(super) fn valid_version(tag: &str) -> bool {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while index < bytes.len() {", "file": "proofs/asagiri-k8s-valid-version-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty", "before": "bytes.is_empty() || ", "after": ""},
+    {"name": "length-off-by-one", "before": "bytes.len() > 128", "after": "bytes.len() > 129"},
+    {"name": "refuse-128", "before": "bytes.len() > 128", "after": "bytes.len() >= 128"},
+    {"name": "accept-leading-dash", "before": "    if !matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z') {\n        return false;\n    }\n", "after": ""},
+    {"name": "accept-slash", "before": "b'.' | b'_' | b'-'", "after": "b'.' | b'_' | b'-' | b'/'"},
+    {"name": "accept-double-dot", "before": "byte == b'.' && index > 0", "after": "byte == b'_' && index > 0"},
+    {"name": "accept-default", "before": "    !reset\n", "after": "    true\n"},
+    {"name": "case-sensitive-reset", "before": "b'A'..=b'Z' => byte + 32,", "after": "b'A'..=b'Z' => byte,"},
+    {"name": "reset-word-typo", "before": "b'u', b'l', b't'", "after": "b'u', b'l', b'd'"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "review-refuse-dash-dot", "before": "bytes[index - 1] == b'.'", "after": "bytes[index - 1] == b'-'"},
+    {"name": "review-refuse-default-prefix", "before": "bytes.len() == RESET.len()", "after": "bytes.len() <= RESET.len()"}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::k8s::tests::k3s_version_tags_are_strictly_validated",
+      "covered_by": "ensures result == clean_tag(utf8(tag)): the six tags are 1..=128 tag bytes starting alphanumeric with no '..' and not the reset word (witnesses in accepted); empty and the 129-byte tag fail the length, default/DEFAULT are is_reset, a space, '/', ':', '@', '?', '&', '#', newline, NUL or ESC is not a tag_byte, a leading '-', '.' or '_' is not alnum, and v1..31 has a double_dot (witnesses in reset_and_empty and bad_bytes)"
+    }
+  ]
+}

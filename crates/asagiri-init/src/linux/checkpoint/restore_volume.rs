@@ -116,7 +116,7 @@ fn unpack(input: &mut File) -> io::Result<()> {
             let mut entries = archive.entries()?;
             let mut entry = entries.next().ok_or_else(|| io::Error::other("invalid checkpoint: missing volume member"))??;
             if kind.is_character_special() || kind.is_block_special() || kind.is_fifo() {
-                layers::unpack_special(&mut entry, root, path)?;
+                layers::unpack_special(&mut entry, root, path, false, None)?;
             } else if kind.is_hard_link() {
                 if !crate::layer_tar::unpack_hardlink(&mut entry, root)? { return Err(io::Error::other("invalid checkpoint volume hard link")); }
             } else if !entry.unpack_in(root)? { return Err(io::Error::other("invalid checkpoint volume path")); }

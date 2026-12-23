@@ -1,0 +1,2 @@
+        let b = s[index];
+        let ghost before = out@;

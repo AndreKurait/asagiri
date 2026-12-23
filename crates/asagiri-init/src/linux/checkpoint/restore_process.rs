@@ -24,7 +24,7 @@ pub(in super::super) struct RestoreProcess {
 
 impl RestoreProcess {
     pub(in super::super) fn start(runtime: &Runtime, containers: &Path, run: &Process, name: &str, volumes: asagiri_proto::StrList<'_>) -> io::Result<Self> {
-        if !run.awaiting_checkpoint_restore || run.pid_shared {
+        if !run.checkpoint.awaiting_restore || run.pid_shared {
             return Err(io::Error::other("restore requires a waiting receiver with a private PID namespace"));
         }
         let mounts = restore_mounts::external_mounts(containers, &run.id, run.pid, name, volumes)?;

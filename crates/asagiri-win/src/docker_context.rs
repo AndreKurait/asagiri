@@ -2,13 +2,18 @@
 //! Docker owns its configuration and retains existing context endpoints.
 use std::io;
 
+mod uses_pipe_bytes;
+mod valid_context_name;
+
+use uses_pipe_bytes::uses_pipe_bytes;
+use valid_context_name::valid_context_name;
+
 /// Docker accepts either slash convention in local named-pipe addresses.
+/// The comparison is byte by byte (proved in uses_pipe_bytes.rs); `\` and
+/// ASCII letters are single bytes in UTF-8, so it is the comparison of the
+/// text.
 pub fn uses_pipe(host: &str, pipe: &str) -> bool {
-    let host = host.trim().replace('\\', "/").to_ascii_lowercase();
-    let pipe = pipe.replace('\\', "/");
-    host.strip_prefix("npipe://").is_some_and(|path| {
-        path.trim_start_matches('/').eq_ignore_ascii_case(pipe.trim_start_matches('/'))
-    })
+    uses_pipe_bytes(host.trim().as_bytes(), pipe.as_bytes())
 }
 
 pub fn select(
@@ -17,13 +22,8 @@ pub fn select(
     host: &str,
     run: impl Fn(&[&str]) -> io::Result<String>,
 ) -> io::Result<()> {
-    if name.is_empty()
-        || name.starts_with('-')
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
-        || matches!(name, "." | "..")
-    {
+    // Proved over the name's bytes in valid_context_name.rs.
+    if !valid_context_name(name.as_bytes()) {
         return Err(io::Error::other("not a Docker context name"));
     }
     if name == ours {

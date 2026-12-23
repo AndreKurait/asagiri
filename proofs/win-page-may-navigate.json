@@ -1,0 +1,18 @@
+{
+  "summary": "The window may go to the page's address always and, only while the host loads its error page, to an empty address, about:blank or a data: address; nothing else.",
+  "source": "crates/asagiri-win/src/page/navigation.rs",
+  "signature": "pub(crate) fn may_navigate(uri: &str, page: &str, string_load: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "error-page-always", "before": "(string_load && (", "after": "(true && ("},
+    {"name": "no-page", "before": "uri == page ||", "after": "false ||"},
+    {"name": "any-prefix", "before": "u[4] == b':'", "after": "u[3] == b'a'"},
+    {"name": "short-data", "before": "u.len() >= 5", "after": "u.len() >= 4"},
+    {"name": "blank-typo", "before": "uri == \"about:blank\"", "after": "uri == \"about:blank/\""},
+    {"name": "drop-empty", "before": "uri.is_empty() || ", "after": ""},
+    {"name": "review-page-length-only", "before": "uri == page ||", "after": "uri.len() == page.len() ||"},
+    {"name": "review-first-byte-range", "before": "u[0] == b'd'", "after": "u[0] >= b'd'"}
+  ],
+  "retired_tests": []
+}

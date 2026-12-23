@@ -1,0 +1,9 @@
+    while start > 0 && bytes[start - 1] != b'/' && bytes[start - 1] != b'\\'
+        invariant
+            argv0.is_some(),
+            bytes@ == argv_bytes(argv0),
+            0 <= start <= bytes@.len(),
+            last_start(bytes@, bytes@.len() as int) == last_start(bytes@, start as int),
+            name@ == forge_exe(),
+        decreases start,
+    {

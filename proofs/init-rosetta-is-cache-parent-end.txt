@@ -1,0 +1,11 @@
+        index += 1;
+    }
+    proof {
+        assert forall|i: int| 0 <= i < 6 implies #[trigger] rel@.subrange(start as int, rel@.len() as int)[i] == folder()[i] by {
+            assert(rel@[start + i] == folder()[i]);
+        }
+        assert(rel@.subrange(start as int, rel@.len() as int) =~= folder());
+        if start == 0 {
+            assert(rel@ =~= folder());
+        }
+    }

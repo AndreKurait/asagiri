@@ -15,6 +15,16 @@ use serde_json::Value;
 
 use super::syscall_table;
 
+mod action_value;
+mod branch_jumps;
+mod call;
+mod condition_keeps;
+mod tree;
+
+use action_value::{Act, ActionError, MAX_ERRNO, RET_ALLOW, RET_ERRNO, RET_KILL, RET_LOG, RET_TRACE, action_value};
+use branch_jumps::branch_jumps;
+use condition_keeps::condition_keeps;
+
 const LD_W_ABS: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
 const AND_K: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
 const JA: u16 = (libc::BPF_JMP | libc::BPF_JA) as u16;
@@ -22,12 +32,6 @@ const JEQ_K: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
 const JGT_K: u16 = (libc::BPF_JMP | libc::BPF_JGT | libc::BPF_K) as u16;
 const JGE_K: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
 const RET_K: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
-
-const RET_KILL: u32 = libc::SECCOMP_RET_KILL_THREAD;
-const RET_ERRNO: u32 = libc::SECCOMP_RET_ERRNO;
-const RET_TRACE: u32 = libc::SECCOMP_RET_TRACE;
-const RET_LOG: u32 = libc::SECCOMP_RET_LOG;
-const RET_ALLOW: u32 = libc::SECCOMP_RET_ALLOW;
 
 /// seccomp_data offsets: the syscall number, its architecture, and the
 /// first argument. Each argument is 64 bits wide.
@@ -40,9 +44,6 @@ const OFF_ARGS: u32 = 16;
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
 const MAX_INSNS: usize = libc::BPF_MAXINSNS as usize;
-
-/// From here on the kernel has no errno to return.
-const MAX_ERRNO: u64 = 4095;
 
 #[cfg(target_arch = "aarch64")]
 const NATIVE: (&str, &str, u32) = ("SCMP_ARCH_AARCH64", "arm64", 0xC000_00B7);
@@ -160,28 +161,25 @@ fn running_kernel(release: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
-/// The kernel's value for an action. An errno defaults to EPERM, as in runc.
+/// The kernel's value for an action. An errno defaults to EPERM, as in runc
+/// (the value and every refusal: [`action_value`]).
 fn action(name: &str, errno: Option<u64>) -> io::Result<u32> {
-    let data = errno.unwrap_or(libc::EPERM as u64);
-    if data > 0xffff {
-        return Err(bad(format!("errnoRet {data} does not fit a seccomp return value")));
-    }
-    // The kernel has no errno above 4095, and Docker takes none from there on.
-    if name == "SCMP_ACT_ERRNO" && data >= MAX_ERRNO {
-        return Err(bad(format!("errnoRet {data} is not an errno; the highest is {}", MAX_ERRNO - 1)));
-    }
-    Ok(match name {
-        "SCMP_ACT_KILL" | "SCMP_ACT_KILL_THREAD" => RET_KILL,
-        "SCMP_ACT_KILL_PROCESS" => libc::SECCOMP_RET_KILL_PROCESS,
-        "SCMP_ACT_TRAP" => libc::SECCOMP_RET_TRAP,
-        "SCMP_ACT_ERRNO" => RET_ERRNO | data as u32,
-        "SCMP_ACT_TRACE" => RET_TRACE | data as u32,
-        "SCMP_ACT_LOG" => RET_LOG,
-        "SCMP_ACT_ALLOW" => RET_ALLOW,
-        // It hands the syscall to a listener process, which the agent has
-        // no way to connect: refused rather than left to hang or to pass.
-        "SCMP_ACT_NOTIFY" => return Err(bad("SCMP_ACT_NOTIFY needs a notification listener, which is not supported")),
-        _ => return Err(bad(format!("string {name} is not a valid action for seccomp"))),
+    let act = match name {
+        "SCMP_ACT_KILL" | "SCMP_ACT_KILL_THREAD" => Some(Act::KillThread),
+        "SCMP_ACT_KILL_PROCESS" => Some(Act::KillProcess),
+        "SCMP_ACT_TRAP" => Some(Act::Trap),
+        "SCMP_ACT_ERRNO" => Some(Act::Errno),
+        "SCMP_ACT_TRACE" => Some(Act::Trace),
+        "SCMP_ACT_LOG" => Some(Act::Log),
+        "SCMP_ACT_ALLOW" => Some(Act::Allow),
+        "SCMP_ACT_NOTIFY" => Some(Act::Notify),
+        _ => None,
+    };
+    action_value(act, errno).map_err(|error| match error {
+        ActionError::TooWide(data) => bad(format!("errnoRet {data} does not fit a seccomp return value")),
+        ActionError::NotAnErrno(data) => bad(format!("errnoRet {data} is not an errno; the highest is {}", MAX_ERRNO - 1)),
+        ActionError::NeedsListener => bad("SCMP_ACT_NOTIFY needs a notification listener, which is not supported"),
+        ActionError::Unknown => bad(format!("string {name} is not a valid action for seccomp")),
     })
 }
 
@@ -211,6 +209,7 @@ const CAPS: &[&str] = &[
 /// Whether a rule applies to this container: Docker's `includes` and
 /// `excludes`, by architecture, held capabilities and kernel version. A
 /// capability name Docker does not know is one the container does not hold.
+/// Each condition's decision is [`condition_keeps`].
 fn selected(rule: &Value, caps: u64, kernel: Option<(u32, u32)>) -> io::Result<bool> {
     let holds = |name: &str| CAPS.iter().position(|n| *n == name).is_some_and(|bit| caps & (1u64 << bit) != 0);
     let mut keep = true;
@@ -225,17 +224,16 @@ fn selected(rule: &Value, caps: u64, kernel: Option<(u32, u32)>) -> io::Result<b
         let arches = strings(field(condition, "arches")?, "arches")?;
         let names = strings(field(condition, "caps")?, "caps")?;
         let matched = arches.contains(&NATIVE.1);
-        if exclude {
-            keep &= !matched && !names.iter().any(|c| holds(c));
-        } else {
-            keep &= (arches.is_empty() || matched) && names.iter().all(|c| holds(c));
-        }
+        let held: Vec<bool> = names.iter().map(|c| holds(c)).collect();
         let min_kernel = field(condition, "minKernel")?;
-        if !min_kernel.is_null() {
+        let kernel_at_least = if min_kernel.is_null() {
+            None
+        } else {
             let want = kernel_version(string(min_kernel, "minKernel")?)?;
             let have = kernel.ok_or_else(|| bad("cannot tell the running kernel's version for minKernel"))?;
-            keep &= (have >= want) != exclude;
-        }
+            Some(have >= want)
+        };
+        keep &= condition_keeps(exclude, arches.is_empty(), matched, &held, kernel_at_least);
     }
     Ok(keep)
 }
@@ -304,14 +302,15 @@ const fn ret(action: u32) -> libc::sock_filter {
 
 /// `then` if the comparison of the loaded word with `k` holds, `otherwise`
 /// if not. Both end in a return on every path, so nothing has to jump back
-/// out of them.
+/// out of them. Where the head's jumps land: [`branch_jumps`].
 fn branch(code: u16, k: u32, mut then: Vec<libc::sock_filter>, otherwise: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
     let mut out = Vec::with_capacity(then.len() + otherwise.len() + 2);
-    match u8::try_from(then.len()) {
-        Ok(skip) => out.push(libc::sock_filter { code, jt: 0, jf: skip, k }),
-        // A conditional jump reaches 255 instructions; an unconditional one
-        // goes the rest of the way.
-        Err(_) => out.extend([libc::sock_filter { code, jt: 1, jf: 0, k }, stmt(JA, then.len() as u32)]),
+    // A conditional jump reaches 255 instructions; an unconditional one
+    // goes the rest of the way.
+    let (jt, jf, far) = branch_jumps(then.len());
+    out.push(libc::sock_filter { code, jt, jf, k });
+    if let Some(skip) = far {
+        out.push(stmt(JA, skip));
     }
     out.append(&mut then);
     out.extend(otherwise);
@@ -448,10 +447,61 @@ fn dispatch(spans: &[Span], default: u32) -> Vec<libc::sock_filter> {
     }
 }
 
+/// Emits forward branches from the conditional rule tree. The syscall
+/// dispatch has already selected this body, so every leaf returns directly.
+fn conditional_program(nr: u32, rules: &[Rule], default: u32, pool: &mut u64) -> io::Result<Vec<libc::sock_filter>> {
+    use call::Tgt;
+
+    let rules: Vec<_> = rules.iter().map(|rule| (rule.conds.clone(), rule.action)).collect();
+    let tests = call::compile(&rules, &mut (MAX_INSNS / 2), pool).map_err(|error| match error {
+        call::Fail::Conflict => bad(format!("conflicting conditional rules for syscall number {nr}")),
+        call::Fail::TooLarge => bad(format!("conditional rules for syscall number {nr} exceed the filter size limit")),
+    })?;
+    // Lay out the body backwards, measuring targets from its end. A short
+    // comparison can jump directly. Long comparisons use two JA trampolines.
+    let mut out = vec![ret(default)];
+    let mut actions = BTreeMap::new();
+    for target in tests.iter().flat_map(|test| [test.t, test.f]) {
+        if let Tgt::Act(action) = target {
+            actions.entry(action).or_insert_with(|| {
+                out.push(ret(action));
+                out.len()
+            });
+        }
+    }
+    let mut offsets = vec![0; tests.len()];
+    for (index, test) in tests.into_iter().enumerate().rev() {
+        let offset = |target| match target {
+            Tgt::End => 1,
+            Tgt::Act(action) => actions[&action],
+            Tgt::Inst(index) => offsets[index],
+        };
+        let (yes, no) = (offset(test.t), offset(test.f));
+        let end = out.len();
+        let (jt, jf) = match (u8::try_from(end - yes), u8::try_from(end - no)) {
+            (Ok(jt), Ok(jf)) => (jt, jf),
+            _ => {
+                out.push(stmt(JA, (end - no) as u32));
+                out.push(stmt(JA, (end + 1 - yes) as u32));
+                (0, 1)
+            }
+        };
+        out.push(libc::sock_filter { code: test.code, jt, jf, k: test.datum });
+        if test.mask != u32::MAX {
+            out.push(stmt(AND_K, test.mask));
+        }
+        out.push(stmt(LD_W_ABS, test.off));
+        offsets[index] = out.len();
+    }
+    out.reverse();
+    Ok(out)
+}
+
 /// The whole filter. `arch` and `x32` tell this machine's syscalls from
 /// another ABI's; `newest` is the highest syscall number the profile names,
 /// when syscalls above it are to fail with ENOSYS.
-fn program(arch: u32, x32: bool, default: u32, newest: Option<u32>, table: &BTreeMap<u32, Vec<Rule>>) -> Vec<libc::sock_filter> {
+fn program(arch: u32, x32: bool, default: u32, newest: Option<u32>, table: &BTreeMap<u32, Vec<Rule>>) -> io::Result<Vec<libc::sock_filter>> {
+    let mut tree_steps = 2_000_000;
     let mut spans: Vec<Span> = Vec::new();
     for (&nr, rules) in table {
         let always = match rules.as_slice() {
@@ -464,8 +514,13 @@ fn program(arch: u32, x32: bool, default: u32, newest: Option<u32>, table: &BTre
                 let body = match always {
                     Some(action) => vec![ret(action)],
                     None => {
-                        let compact = compact_equalities(rules);
-                        compact.as_deref().unwrap_or(rules).iter().flat_map(checks).chain([ret(default)]).collect()
+                        if let Some(compact) = compact_equalities(rules) {
+                            compact.iter().flat_map(checks).chain([ret(default)]).collect()
+                        } else if rules.len() <= 1 {
+                            rules.iter().flat_map(checks).chain([ret(default)]).collect()
+                        } else {
+                            conditional_program(nr, rules, default, &mut tree_steps)?
+                        }
                     }
                 };
                 spans.push(Span { first: nr, last: nr, always, body });
@@ -486,13 +541,13 @@ fn program(arch: u32, x32: bool, default: u32, newest: Option<u32>, table: &BTre
         out.extend([libc::sock_filter { code: JGE_K, jt: 0, jf: 1, k: X32_SYSCALL_BIT }, ret(RET_KILL)]);
     }
     out.extend(rules);
-    out
+    Ok(out)
 }
 
 /// Adds a rule to those of its syscall, settling overlaps as Docker does: a
 /// rule without conditions decides its syscall alone, the first such in the
-/// profile, and the same conditions cannot lead to two actions. The rest
-/// apply in the profile's order. False for such a clash.
+/// profile, and the same conditions cannot lead to two actions. False for
+/// such a clash. The compiler resolves distinct conditional rules separately.
 fn add(rules: &mut Vec<Rule>, indexes: &mut BTreeMap<u32, BTreeMap<Vec<Cond>, u32>>, nr: u32, new: Rule) -> bool {
     if rules.first().is_some_and(|first| first.conds.is_empty()) {
         return true;
@@ -625,7 +680,7 @@ fn compile_for(json: &str, caps: u64, kernel: Option<(u32, u32)>) -> io::Result<
     }
 
     let permissive = matches!(default & libc::SECCOMP_RET_ACTION_FULL, RET_ALLOW | RET_LOG | RET_TRACE) || default == RET_ERRNO | libc::ENOSYS as u32;
-    let insns = program(NATIVE.2, cfg!(target_arch = "x86_64"), default, newest.filter(|_| !permissive), &table);
+    let insns = program(NATIVE.2, cfg!(target_arch = "x86_64"), default, newest.filter(|_| !permissive), &table)?;
     if insns.len() > MAX_INSNS {
         return Err(bad(format!("compiles to {} instructions; the kernel takes up to {MAX_INSNS}", insns.len())));
     }
@@ -667,7 +722,7 @@ mod tests {
 
     /// Runs `probe` in a forked child under the host boundary and `filter`;
     /// true when it returned true. The test runner keeps neither filter.
-    fn enforced(filter: &Filter, probe: fn() -> bool) -> bool {
+    fn enforced(filter: &Filter, probe: impl FnOnce() -> bool) -> bool {
         // SAFETY: the child only installs filters, makes the probe's
         // syscalls and exits without returning into the test framework.
         unsafe {
@@ -730,7 +785,7 @@ mod tests {
         for (nr, conds, action) in rules {
             assert!(add(table.entry(nr).or_default(), &mut seen, nr, Rule { conds, action }));
         }
-        program(7, x32, RET_ALLOW, newest, &table)
+        program(7, x32, RET_ALLOW, newest, &table).unwrap()
     }
 
     fn cond(index: u32, op: Op, value: u64, two: u64) -> Cond {
@@ -744,6 +799,30 @@ mod tests {
         // Rules without a default action are a mistake, not an empty profile.
         assert!(compiled(json!({"syscalls": [{"names": ["getppid"], "action": "SCMP_ACT_ERRNO"}]})).is_err());
         assert!(compiled(json!({"defaultAction": "SCMP_ACT_ALLOW"})).unwrap().is_some());
+    }
+
+    /// The proved action values are the kernel's.
+    #[test]
+    fn action_values_are_the_kernels() {
+        assert_eq!(RET_KILL, libc::SECCOMP_RET_KILL_THREAD);
+        assert_eq!(super::action_value::RET_KILL_PROCESS, libc::SECCOMP_RET_KILL_PROCESS);
+        assert_eq!(super::action_value::RET_TRAP, libc::SECCOMP_RET_TRAP);
+        assert_eq!(RET_ERRNO, libc::SECCOMP_RET_ERRNO);
+        assert_eq!(RET_TRACE, libc::SECCOMP_RET_TRACE);
+        assert_eq!(RET_LOG, libc::SECCOMP_RET_LOG);
+        assert_eq!(RET_ALLOW, libc::SECCOMP_RET_ALLOW);
+        assert_eq!(super::action_value::EPERM, libc::EPERM as u64);
+        // The wrapper's names, and the default errno it passes on.
+        assert_eq!(action("SCMP_ACT_KILL", None).unwrap(), libc::SECCOMP_RET_KILL_THREAD);
+        assert_eq!(action("SCMP_ACT_KILL_THREAD", None).unwrap(), libc::SECCOMP_RET_KILL_THREAD);
+        assert_eq!(action("SCMP_ACT_KILL_PROCESS", None).unwrap(), libc::SECCOMP_RET_KILL_PROCESS);
+        assert_eq!(action("SCMP_ACT_TRAP", None).unwrap(), libc::SECCOMP_RET_TRAP);
+        assert_eq!(action("SCMP_ACT_ERRNO", None).unwrap(), libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
+        assert_eq!(action("SCMP_ACT_TRACE", Some(9)).unwrap(), libc::SECCOMP_RET_TRACE | 9);
+        assert_eq!(action("SCMP_ACT_LOG", None).unwrap(), libc::SECCOMP_RET_LOG);
+        assert_eq!(action("SCMP_ACT_ALLOW", None).unwrap(), libc::SECCOMP_RET_ALLOW);
+        assert!(action("SCMP_ACT_NOTIFY", None).is_err());
+        assert!(action("scmp_act_allow", None).is_err());
     }
 
     #[test]
@@ -896,6 +975,32 @@ mod tests {
         assert!(enforced(&filter, || errno_of(unsafe { libc::syscall(libc::SYS_getppid) }) == 0));
     }
 
+    /// A runtime-spec `linux.seccomp`, as a containerd client puts it in an
+    /// OCI spec, is a subset of this format with the same meanings: the
+    /// daemon passes it on as is (crates/asagiri/src/daemon/spec.rs).
+    #[test]
+    fn a_runtime_spec_profile_is_built_as_docker_reads_it() {
+        let filter = compiled(json!({
+            "defaultAction": "SCMP_ACT_ERRNO", "defaultErrnoRet": 38,
+            "architectures": [NATIVE.0],
+            "flags": ["SECCOMP_FILTER_FLAG_SPEC_ALLOW"],
+            "syscalls": [
+                {"names": ["getppid", "getpid"], "action": "SCMP_ACT_ALLOW"},
+                {"names": ["personality"], "action": "SCMP_ACT_ALLOW", "args": [{"index": 0, "op": "SCMP_CMP_EQ", "value": 8, "valueTwo": 0}]},
+                {"names": ["umask"], "action": "SCMP_ACT_ERRNO", "errnoRet": 13},
+            ],
+        })).unwrap().unwrap();
+        assert_eq!(filter.flags, libc::SECCOMP_FILTER_FLAG_SPEC_ALLOW);
+        let nr = |n: libc::c_long| n as u32;
+        let at = |n: libc::c_long, arg0: u64| verdict(&filter.insns, NATIVE.2, nr(n), [arg0, 0, 0, 0, 0, 0]);
+        assert_eq!(at(libc::SYS_getppid, 0), RET_ALLOW);
+        assert_eq!(at(libc::SYS_getpid, 0), RET_ALLOW);
+        assert_eq!(at(libc::SYS_personality, 8), RET_ALLOW);
+        assert_eq!(at(libc::SYS_personality, 9), RET_ERRNO | 38, "the default, with its errno");
+        assert_eq!(at(libc::SYS_umask, 0), RET_ERRNO | 13);
+        assert_eq!(at(libc::SYS_getuid, 0), RET_ERRNO | 38);
+    }
+
     #[test]
     fn argument_conditions_are_enforced() {
         // personality(0xffffffff) only reads; two conditions on one argument
@@ -1018,9 +1123,10 @@ mod tests {
         for miss in [[2, 0, 0x1_0000_0001, 0, 0, 0x2f], [1, 0, 0x1_0000_0000, 0, 0, 0x2f], [1, 0, 0x1_0000_0001, 0, 0, 0x3f]] {
             assert_eq!(verdict(&p, 7, 9, miss), RET_ALLOW);
         }
-        // A rule that does not apply leaves the syscall to the next one.
+        // The rule starting at argument 1 wins over the rule starting at
+        // argument 0, even when both rules match.
         assert_eq!(verdict(&p, 7, 9, [2, 7, 0, 0, 0, 0]), RET_KILL);
-        assert_eq!(verdict(&p, 7, 9, [1, 7, 0x1_0000_0001, 0, 0, 0x2f]), ERRNO);
+        assert_eq!(verdict(&p, 7, 9, [1, 7, 0x1_0000_0001, 0, 0, 0x2f]), RET_KILL);
     }
 
     #[test]
@@ -1225,6 +1331,71 @@ mod tests {
             {"index": 0, "op": "SCMP_CMP_EQ", "value": 0}, {"index": 0, "op": "SCMP_CMP_EQ", "value": 1}, {"index": 1, "op": "SCMP_CMP_EQ", "value": 9},
         ]});
         assert_eq!(verdicts(profile(json!([either]))), [ERRNO; 2]);
+    }
+
+    #[test]
+    fn overlapping_socket_rules_match_docker_in_both_orders() {
+        let domain = json!({"names": ["socket"], "action": "SCMP_ACT_ERRNO", "errnoRet": 13,
+            "args": [{"index": 0, "op": "SCMP_CMP_EQ", "value": libc::AF_INET6}]});
+        let kind = json!({"names": ["socket"], "action": "SCMP_ACT_ERRNO", "errnoRet": 95,
+            "args": [{"index": 1, "op": "SCMP_CMP_MASKED_EQ", "value": 15, "valueTwo": libc::SOCK_DGRAM}]});
+        let mut matches = [false; 2];
+        for (index, rules) in [[domain.clone(), kind.clone()], [kind, domain]].into_iter().enumerate() {
+            let filter = compiled(json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": rules})).unwrap().unwrap();
+            matches[index] = enforced(&filter, || {
+                let mut observed = [0; 4];
+                for (result, (family, kind)) in observed.iter_mut().zip([
+                    (libc::AF_INET6, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC),
+                    (libc::AF_INET6, libc::SOCK_STREAM),
+                    (libc::AF_INET, libc::SOCK_DGRAM),
+                    (libc::AF_INET, libc::SOCK_STREAM),
+                ]) {
+                    // SAFETY: open an ordinary unconnected socket and close it if allowed.
+                    let fd = unsafe { libc::socket(family, kind, 0) };
+                    *result = errno_of(fd.into());
+                    if fd >= 0 {
+                        unsafe { libc::close(fd) };
+                    }
+                }
+                eprintln!("profile order {index}: {observed:?}");
+                observed == [95, 13, 95, 0]
+            });
+        }
+        assert_eq!(matches, [true; 2]);
+    }
+
+
+    #[test]
+    fn overlapping_operators_follow_docker_precedence() {
+        let threshold = 1_u64 << 32;
+        let make = |op, value, errno| json!({"names": ["getppid"], "action": "SCMP_ACT_ERRNO", "errnoRet": errno,
+            "args": [{"index": 0, "op": op, "value": value}]});
+        let equal = make("SCMP_CMP_EQ", threshold, 13);
+        let greater = make("SCMP_CMP_GE", threshold - 1, 95);
+        for rules in [[equal.clone(), greater.clone()], [greater, equal]] {
+            let filter = compiled(json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": rules})).unwrap().unwrap();
+            let nr = syscall_table::number("getppid").unwrap();
+            for (argument, expected) in [(threshold - 2, RET_ALLOW), (threshold - 1, RET_ERRNO | 95),
+                (threshold, RET_ERRNO | 13), (threshold + 1, RET_ERRNO | 95), (u64::MAX, RET_ERRNO | 95)] {
+                assert_eq!(verdict(&filter.insns, NATIVE.2, nr, [argument, 0, 0, 0, 0, 0]), expected, "{argument:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_prefix_conflicts_follow_docker_insertion_order() {
+        let short = json!({"names": ["getppid"], "action": "SCMP_ACT_ERRNO", "errnoRet": 13,
+            "args": [{"index": 0, "op": "SCMP_CMP_EQ", "value": 10}]});
+        let long = json!({"names": ["getppid"], "action": "SCMP_ACT_ERRNO", "errnoRet": 95,
+            "args": [{"index": 0, "op": "SCMP_CMP_EQ", "value": 10}, {"index": 1, "op": "SCMP_CMP_EQ", "value": 2}]});
+        let profile = |rules| json!({"defaultAction": "SCMP_ACT_ALLOW", "syscalls": rules});
+        let filter = compiled(profile([short.clone(), long.clone()])).unwrap().unwrap();
+        let nr = syscall_table::number("getppid").unwrap();
+        for (first, second, expected) in [(10, 2, RET_ERRNO | 13), (10, 3, RET_ERRNO | 13), (11, 2, RET_ALLOW)] {
+            assert_eq!(verdict(&filter.insns, NATIVE.2, nr, [first, second, 0, 0, 0, 0]), expected);
+        }
+        let error = compiled(profile([long, short])).err().expect("conflicting shared prefix");
+        assert!(error.to_string().contains("conflicting conditional rules"), "{error}");
     }
 
     #[test]

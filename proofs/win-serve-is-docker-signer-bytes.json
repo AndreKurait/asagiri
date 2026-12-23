@@ -1,0 +1,66 @@
+{
+  "summary": "An Authenticode signer name, already trimmed, is Docker's exactly when it is Docker Inc in any ASCII case followed only by dots, as trim_end_matches('.') then str::eq_ignore_ascii_case decide; every other byte string, including Evil Docker Inc, Docker Inc X and the empty name, is refused.",
+  "source": "crates/asagiri-win/src/serve/is_docker_signer_bytes.rs",
+  "signature": "pub(super) fn is_docker_signer_bytes(name: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": " {\n        end -= 1;",
+      "file": "proofs/win-serve-is-docker-signer-bytes-dots.txt"
+    },
+    {
+      "anchor": "    let mut i = 0;\n    while i < end {",
+      "file": "proofs/win-serve-is-docker-signer-bytes-compare.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "case-sensitive",
+      "before": "if matches!(name[i], b'A'..=b'Z') { name[i] + 32 } else { name[i] }",
+      "after": "name[i]"
+    },
+    {
+      "name": "dots-kept",
+      "before": "while end > 0 && name[end - 1] == b'.' {",
+      "after": "while end > 0 && name[end - 1] == b'!' {"
+    },
+    {
+      "name": "any-trailing-byte",
+      "before": "while end > 0 && name[end - 1] == b'.' {",
+      "after": "while end > 10 {"
+    },
+    {
+      "name": "prefix-only",
+      "before": "    if end != DOCKER_INC.len() {",
+      "after": "    if end < DOCKER_INC.len() {"
+    },
+    {
+      "name": "mismatch-ignored",
+      "before": "        if lower != DOCKER_INC[i] {\n            return false;\n        }\n",
+      "after": ""
+    },
+    {
+      "name": "other-signer",
+      "before": "b'k', b'e', b'r', b' ', b'i', b'n', b'c']",
+      "after": "b'k', b'e', b'r', b' ', b'i', b'n', b'k']"
+    },
+    {
+      "name": "review-dot-wildcard",
+      "before": "lower != DOCKER_INC[i]",
+      "after": "lower != DOCKER_INC[i] && name[i] != b'.'"
+    },
+    {
+      "name": "review-lowercase-shifted",
+      "before": "matches!(name[i], b'A'..=b'Z')",
+      "after": "matches!(name[i], b'A'..=b'z')"
+    }
+  ],
+  "retired_tests": []
+}

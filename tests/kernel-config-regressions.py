@@ -19,8 +19,9 @@ def options(text):
 class GuestKernelRequirements(unittest.TestCase):
     def test_reported_requirements_on_both_architectures(self):
         base = (KERNEL / "asagiri.config").read_text()
-        # Match build.sh's removal of Arm-only options before the x86 overlay.
-        x86 = re.sub(r"^CONFIG_(?:(?:ARM|ARM64)_.*|(?:RTC_DRV_PL031|PCI_HOST_GENERIC)=.*)\n",
+        # Match build.sh's removal of Arm-only options (and the Arm-only nested
+        # virtualization, CONFIG_VIRTUALIZATION and CONFIG_KVM) before the x86 overlay.
+        x86 = re.sub(r"^CONFIG_(?:(?:ARM|ARM64)_.*|(?:RTC_DRV_PL031|PCI_HOST_GENERIC|VIRTUALIZATION|KVM)=.*)\n",
                      "", base, flags=re.MULTILINE)
         requirements = {
             14: "NFT_REJECT NFT_REJECT_INET NFT_REJECT_IPV4 NFT_REJECT_IPV6 "

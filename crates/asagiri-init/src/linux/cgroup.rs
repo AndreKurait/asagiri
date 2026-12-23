@@ -10,25 +10,40 @@ use asagiri_proto::{ContainerStats, Limits};
 
 use super::sys;
 
+mod keyed_value;
+mod limit_values;
+mod memory_numbers;
+
+use keyed_value::keyed_value;
+use limit_values::{Limit, LimitValues, limit_values};
+use memory_numbers::memory_numbers;
+
 /// Writes the limits into the cgroup. Zero fields mean "no limit".
 pub fn apply_limits(dir: &Path, l: &Limits) -> io::Result<()> {
-    validate_limits(l)?;
-    write_limits(dir, l)
+    let values = validate_limits(l)?;
+    write_limits(dir, l, &values)
 }
 
 pub fn update_limits(dir: &Path, l: &Limits) -> io::Result<()> {
-    validate_limits(l)?;
-    transactional_limits(dir, l)
+    let values = validate_limits(l)?;
+    transactional_limits(dir, l, &values)
 }
 
-fn validate_limits(l: &Limits) -> io::Result<()> {
-    if l.memory_swap > 0 && (l.memory_max == 0 || (l.memory_swap as u64) < l.memory_max) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "MemorySwap must be at least Memory"));
+/// The values to write (proved: proofs/init-cgroup-limit-values.rs), or the
+/// refusal of a swap request below the memory limit.
+fn validate_limits(l: &Limits) -> io::Result<LimitValues> {
+    limit_values(l.memory_max, l.memory_swap, l.cpu_quota, l.cpu_period, l.cpu_weight, l.pids_max)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "MemorySwap must be at least Memory"))
+}
+
+fn limit_text(limit: Limit) -> String {
+    match limit {
+        Limit::Max => "max".into(),
+        Limit::Value(value) => value.to_string(),
     }
-    Ok(())
 }
 
-fn transactional_limits(dir: &Path, l: &Limits) -> io::Result<()> {
+fn transactional_limits(dir: &Path, l: &Limits, values: &LimitValues) -> io::Result<()> {
     // Roll back the kernel state if a controller rejects any part of an update.
     let mut files = vec!["memory.max", "memory.low", "cpu.max", "cpu.weight", "pids.max"];
     if dir.join("memory.swap.max").exists() { files.push("memory.swap.max"); }
@@ -36,7 +51,7 @@ fn transactional_limits(dir: &Path, l: &Limits) -> io::Result<()> {
     if !l.cpuset_cpus.is_empty() { files.push("cpuset.cpus"); }
     // A failed snapshot must not turn an error into an untracked partial update.
     let old: Vec<_> = files.into_iter().map(|file| fs::read_to_string(dir.join(file)).map(|value| (file, value))).collect::<io::Result<_>>()?;
-    if let Err(error) = write_limits(dir, l) {
+    if let Err(error) = write_limits(dir, l, values) {
         let mut failed = Vec::new();
         for (file, value) in old.into_iter().rev() {
             if let Err(rollback) = fs::write(dir.join(file), value) { failed.push(format!("{file}: {rollback}")); }
@@ -49,48 +64,54 @@ fn transactional_limits(dir: &Path, l: &Limits) -> io::Result<()> {
     Ok(())
 }
 
-fn write_limits(dir: &Path, l: &Limits) -> io::Result<()> {
+fn write_limits(dir: &Path, l: &Limits, values: &LimitValues) -> io::Result<()> {
     let write = |file: &str, value: String| fs::write(dir.join(file), value).map_err(|e| io::Error::new(e.kind(), format!("{file}: {e}")));
-    write("memory.max", if l.memory_max == 0 { "max".into() } else { l.memory_max.to_string() })?;
-    let swap = if l.memory_swap < 0 || (l.memory_swap == 0 && l.memory_max == 0) { "max".into() }
-        else if l.memory_swap == 0 { l.memory_max.to_string() }
-        else { (l.memory_swap as u64 - l.memory_max).to_string() };
+    write("memory.max", limit_text(values.memory_max))?;
     // A kernel without swap accounting has no such file: the memory limit
     // then stands alone, as it does under Docker.
-    if dir.join("memory.swap.max").exists() { write("memory.swap.max", swap)?; }
+    if dir.join("memory.swap.max").exists() { write("memory.swap.max", limit_text(values.memory_swap_max))?; }
     write("memory.low", l.memory_reservation.to_string())?;
     for (file, value) in [("cpuset.mems", l.cpuset_mems), ("cpuset.cpus", l.cpuset_cpus)] {
         if !value.is_empty() { write(file, value.to_owned())?; }
     }
-    let period = if l.cpu_period == 0 { 100_000 } else { l.cpu_period };
-    write("cpu.max", if l.cpu_quota == 0 { format!("max {period}") } else { format!("{} {period}", l.cpu_quota) })?;
-    write("cpu.weight", if l.cpu_weight == 0 { "100".into() } else { l.cpu_weight.clamp(1, 10_000).to_string() })?;
-    write("pids.max", if l.pids_max == 0 { "max".into() } else { l.pids_max.to_string() })?;
+    write("cpu.max", format!("{} {}", limit_text(values.cpu_quota), values.cpu_period))?;
+    write("cpu.weight", values.cpu_weight.to_string())?;
+    write("pids.max", limit_text(values.pids_max))?;
+    Ok(())
+}
+
+/// Applies allowlisted extra cgroup v2 unified control files (`memory.oom.group`,
+/// `memory.min`, `memory.low`, `memory.high`, `memory.swap.max`, `cpu.weight`,
+/// `cpuset.cpus`, `cpuset.mems`, `hugetlb.<size>.max`).
+/// Missing or unsupported files on a given kernel/cgroup hierarchy are skipped
+/// gracefully rather than blocking container start.
+pub fn apply_unified(dir: &Path, entries: &[(String, String)]) -> io::Result<()> {
+    use std::io::Write;
+    if entries.is_empty() || !dir.is_dir() {
+        return Ok(());
+    }
+    for (key, val) in entries {
+        if !super::hostopts::is_allowed_unified(key, val) {
+            continue;
+        }
+        match fs::OpenOptions::new().write(true).truncate(true).open(dir.join(key)) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(val.as_bytes()) {
+                    if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::Unsupported) {
+                        return Err(io::Error::new(e.kind(), format!("{key}: {e}")));
+                    }
+                }
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::Unsupported) => {}
+            Err(e) => return Err(io::Error::new(e.kind(), format!("{key}: {e}"))),
+        }
+    }
     Ok(())
 }
 
 /// Freezes or thaws every process in the cgroup, and waits until it is so.
 pub fn freeze(dir: &Path, frozen: bool) -> io::Result<()> {
-    let control = dir.join("cgroup.freeze");
-    let previous = fs::read_to_string(&control)?;
-    let previous = match previous.trim() {
-        "0" => false,
-        "1" => true,
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid cgroup freezer state")),
-    };
-    fs::write(&control, if frozen { "1" } else { "0" })?;
-    if let Err(error) = wait_frozen(dir, frozen) {
-        // A timed-out request can still take effect after the caller reports failure.
-        if previous != frozen {
-            fs::write(&control, if previous { "1" } else { "0" }).and_then(|()| wait_frozen(dir, previous))
-                .map_err(|rollback| io::Error::other(format!("{error}; could not restore previous freezer state: {rollback}")))?;
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
-fn wait_frozen(dir: &Path, frozen: bool) -> io::Result<()> {
+    fs::write(dir.join("cgroup.freeze"), if frozen { "1" } else { "0" })?;
     let want = if frozen { "frozen 1" } else { "frozen 0" };
     for _ in 0..200 {
         if fs::read_to_string(dir.join("cgroup.events"))?.lines().any(|l| l == want) {
@@ -98,11 +119,50 @@ fn wait_frozen(dir: &Path, frozen: bool) -> io::Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    Err(io::Error::new(io::ErrorKind::TimedOut, format!("container did not reach {want} in time")))
+    Err(io::Error::new(io::ErrorKind::TimedOut, "the container did not freeze in time"))
+}
+
+/// As [`freeze`], but a request that timed out is taken back: a capture's
+/// caller must not have it take effect after it was told of the failure.
+pub fn freeze_or_undo(dir: &Path, frozen: bool) -> io::Result<()> {
+    let previous = match fs::read_to_string(dir.join("cgroup.freeze"))?.trim() {
+        "0" => false,
+        "1" => true,
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid cgroup freezer state")),
+    };
+    freeze(dir, frozen).map_err(|error| {
+        if previous == frozen {
+            return error;
+        }
+        match freeze(dir, previous) {
+            Ok(()) => error,
+            Err(undo) => io::Error::other(format!("{error}; could not restore the previous freezer state: {undo}")),
+        }
+    })
+}
+
+/// Whether everything in the cgroup is frozen, by its own freeze or one above it.
+pub fn is_frozen(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("cgroup.events")).is_ok_and(|s| s.lines().any(|l| l == "frozen 1"))
+}
+
+/// The value on the first line of `text` that starts with `key` and a space,
+/// as `str::trim` and `str::parse::<u64>` read it (proved:
+/// proofs/init-cgroup-keyed-value.rs).
+fn keyed_opt(text: &str, key: &str) -> Option<u64> {
+    keyed_value(text.as_bytes(), key.as_bytes(), super::str_trim, super::decimal_u64)
 }
 
 fn keyed(text: &str, key: &str) -> u64 {
-    text.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix(' '))).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+    keyed_opt(text, key).unwrap_or(0)
+}
+
+/// CPU throttling counters from `cpu.stat`: `(nr_periods, nr_throttled, throttled_usec)`.
+/// cgroup v2 reports `throttled_usec` in microseconds; cgroup v1 reports
+/// `throttled_time` in nanoseconds.
+fn cpu_throttling(cpu_stat: &str) -> (u64, u64, u64) {
+    let throttled_usec = keyed_opt(cpu_stat, "throttled_usec").unwrap_or_else(|| keyed(cpu_stat, "throttled_time") / 1000);
+    (keyed(cpu_stat, "nr_periods"), keyed(cpu_stat, "nr_throttled"), throttled_usec)
 }
 
 /// What the cgroup holds and cannot give back, in bytes: anonymous, shared
@@ -125,25 +185,12 @@ pub fn memory(dir: &Path) -> Option<Memory> {
 }
 
 fn memory_from(stat: &str) -> Memory {
-    // "kernel" sums the rest since 5.18; before that, add them up.
-    let kernel = match keyed(stat, "kernel") {
-        0 => ["kernel_stack", "pagetables", "percpu", "sock", "vmalloc", "slab"].iter()
-            .fold(0u64, |sum, k| sum.saturating_add(keyed(stat, k))),
-        k => k,
-    };
-    let shmem = keyed(stat, "shmem");
-    let held = keyed(stat, "anon").saturating_add(shmem).saturating_add(kernel);
-    // file includes shmem, already in held. Active and mapped file pages
-    // overlap, so reserve their maximum rather than adding both. Mapped
-    // pages matter for databases even before they reach the active LRU.
-    // Bound that reservation by non-shmem file cache to avoid counting the
-    // full mapped/shmem totals twice. Cold, unmapped cache remains reclaimable.
-    let cache = keyed(stat, "file").saturating_sub(shmem);
-    let working_cache = keyed(stat, "active_file").max(keyed(stat, "file_mapped")).min(cache);
-    Memory {
-        held, working_set: held.saturating_add(working_cache),
-        refaults: keyed(stat, "workingset_refault_file"),
-    }
+    let kernel_parts = ["kernel_stack", "pagetables", "percpu", "sock", "vmalloc", "slab"].map(|key| keyed(stat, key));
+    let (held, working_set) = memory_numbers(
+        keyed(stat, "anon"), keyed(stat, "shmem"), keyed(stat, "kernel"), kernel_parts,
+        keyed(stat, "file"), keyed(stat, "active_file"), keyed(stat, "file_mapped"),
+    );
+    Memory { held, working_set, refaults: keyed(stat, "workingset_refault_file") }
 }
 
 #[cfg(test)]
@@ -198,6 +245,7 @@ pub fn stats(dir: &Path, pid: libc::pid_t) -> io::Result<ContainerStats> {
     let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap_or_default();
     let cpu = read("cpu.stat");
     let mem_stat = read("memory.stat");
+    let (cpu_periods, cpu_throttled_periods, cpu_throttled_usec) = cpu_throttling(&cpu);
     let mut s = ContainerStats {
         read_ns: sys::boottime_ns(),
         mem_current: read("memory.current").trim().parse().unwrap_or(0),
@@ -206,6 +254,9 @@ pub fn stats(dir: &Path, pid: libc::pid_t) -> io::Result<ContainerStats> {
         cpu_usage_usec: keyed(&cpu, "usage_usec"),
         cpu_user_usec: keyed(&cpu, "user_usec"),
         cpu_system_usec: keyed(&cpu, "system_usec"),
+        cpu_periods,
+        cpu_throttled_periods,
+        cpu_throttled_usec,
         pids: read("pids.current").trim().parse().unwrap_or(0),
         // SAFETY: sysconf has no preconditions.
         online_cpus: unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as u32,
@@ -260,7 +311,8 @@ fn pids(dir: &Path, out: &mut Vec<libc::pid_t>) {
 /// `docker top`: one tab-separated line per process. The first seven fields
 /// are `ps -ef`'s (user pid ppid c stime tty time); then what other `ps_args`
 /// columns need (comm stat rss-KiB vsz-KiB %cpu %mem elapsed-secs cpu-secs
-/// uid); the command line last. The host picks and formats the columns.
+/// uid, then `-l`'s F, kernel priority, nice and SZ in pages); the command
+/// line last. The host picks and formats the columns.
 pub fn top(dir: &Path) -> Vec<String> {
     let mut list = Vec::new();
     pids(dir, &mut list);
@@ -330,7 +382,19 @@ pub fn top(dir: &Path) -> Vec<String> {
         let rss = num(21).max(0) as u64 * page_kib;
         let vsz = num(20).max(0) as u64 / 1024;
         let mem = rss as f64 * 100.0 / mem_kib as f64;
-        out.push(format!("{user}\t{pid}\t{ppid}\t{c}\t{stime}\t{tty}\t{time}\t{comm}\t{stat_col}\t{rss}\t{vsz}\t{cpu:.1}\t{mem:.1}\t{}\t{secs}\t{uid}\t{cmd}", elapsed as u64));
+        // ps's F: forked but not exec'd (1), used superuser privileges (4).
+        let flags = (f[6].parse::<u64>().unwrap_or(0) >> 6) & 7;
+        let prio = num(15);
+        // ps prints no nice value for a real-time policy (not OTHER or BATCH).
+        let ni = match f.get(38).map(|p| p.parse::<i64>().unwrap_or(0)) {
+            Some(p) if p != 0 && p != 3 => "-".to_owned(),
+            _ => nice.to_string(),
+        };
+        let sz = vsz / page_kib;
+        out.push(format!(
+            "{user}\t{pid}\t{ppid}\t{c}\t{stime}\t{tty}\t{time}\t{comm}\t{stat_col}\t{rss}\t{vsz}\t{cpu:.1}\t{mem:.1}\t{}\t{secs}\t{uid}\t{flags}\t{prio}\t{ni}\t{sz}\t{cmd}",
+            elapsed as u64
+        ));
     }
     out
 }
@@ -346,7 +410,7 @@ mod tests {
         for (previous, events, requested) in [("0", "frozen 0", true), ("1", "frozen 1", false)] {
             fs::write(dir.join("cgroup.freeze"), previous).unwrap();
             fs::write(dir.join("cgroup.events"), events).unwrap();
-            assert_eq!(freeze(&dir, requested).unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(freeze_or_undo(&dir, requested).unwrap_err().kind(), io::ErrorKind::TimedOut);
             assert_eq!(fs::read_to_string(dir.join("cgroup.freeze")).unwrap(), previous);
         }
         fs::remove_dir_all(dir).unwrap();
@@ -391,5 +455,69 @@ mod tests {
     fn oom_kills_come_from_their_line() {
         assert_eq!(keyed("low 0\nhigh 0\nmax 3\noom 2\noom_kill 1\noom_group_kill 0\n", "oom_kill"), 1);
         assert_eq!(keyed("pgfault 9\noom_kill 0\n", "oom_kill"), 0);
+    }
+
+    fn temp_cgroup(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("asagiri-cg-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn apply_limits_writes_all_files_when_controllers_exist() {
+        let dir = temp_cgroup("all");
+        for f in ["memory.max", "memory.swap.max", "cpu.max", "cpu.weight", "pids.max"] {
+            fs::write(dir.join(f), "").unwrap();
+        }
+        let lim = Limits { memory_max: 67_108_864, cpu_quota: 50_000, cpu_period: 100_000, cpu_weight: 250, pids_max: 64, memory_swap: 134_217_728, ..Limits::default() };
+        apply_limits(&dir, &lim).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("memory.max")).unwrap(), "67108864");
+        assert_eq!(fs::read_to_string(dir.join("memory.swap.max")).unwrap(), "67108864");
+        assert_eq!(fs::read_to_string(dir.join("cpu.max")).unwrap(), "50000 100000");
+        assert_eq!(fs::read_to_string(dir.join("cpu.weight")).unwrap(), "250");
+        assert_eq!(fs::read_to_string(dir.join("pids.max")).unwrap(), "64");
+
+        // Zero swap (`--memory-swap == --memory`) and unlimited swap (`-1`).
+        apply_limits(&dir, &Limits { memory_swap: 67_108_864, ..lim }).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("memory.swap.max")).unwrap(), "0");
+        apply_limits(&dir, &Limits { memory_swap: -1, ..lim }).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("memory.swap.max")).unwrap(), "max");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_limits_skips_missing_swap_file_when_memory_exists() {
+        // Kernel without swap accounting (or VM kernel with no swap): memory.max
+        // exists, memory.swap.max does not.
+        let dir = temp_cgroup("no-swap");
+        fs::write(dir.join("memory.max"), "").unwrap();
+        let lim = Limits { memory_max: 67_108_864, memory_swap: 100_663_296, ..Limits::default() };
+        apply_limits(&dir, &lim).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("memory.max")).unwrap(), "67108864");
+        assert!(!dir.join("memory.swap.max").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cpu_throttling_reads_v2_and_v1_formats() {
+        let v2 = "usage_usec 12345\nuser_usec 10000\nsystem_usec 2345\nnr_periods 12\nnr_throttled 5\nthrottled_usec 43210\n";
+        assert_eq!(cpu_throttling(v2), (12, 5, 43_210));
+
+        let v2_zero = "usage_usec 500\nnr_periods 4\nnr_throttled 0\nthrottled_usec 0\n";
+        assert_eq!(cpu_throttling(v2_zero), (4, 0, 0));
+
+        let v1 = "nr_periods 12\nnr_throttled 5\nthrottled_time 43210000\n";
+        assert_eq!(cpu_throttling(v1), (12, 5, 43_210));
+
+        assert_eq!(cpu_throttling(""), (0, 0, 0));
+    }
+
+    #[test]
+    fn apply_limits_errors_when_cgroup_dir_is_missing() {
+        let missing = std::env::temp_dir().join(format!("asagiri-cg-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&missing);
+        let err = apply_limits(&missing, &Limits { memory_max: 67_108_864, ..Limits::default() }).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 }

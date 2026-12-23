@@ -1,0 +1,6 @@
+    while dash < version.len() && version[dash] != b'-'
+        invariant
+            0 <= dash <= version@.len(),
+            first(version@, b'-', 0) == first(version@, b'-', dash as int),
+        decreases version@.len() - dash,
+    {

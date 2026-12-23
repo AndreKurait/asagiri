@@ -11,6 +11,12 @@ use serde_json::{Value, json};
 
 use crate::engine::{emit, notice, tr, trf};
 
+mod memory_as_set;
+mod size_mib;
+
+use memory_as_set::as_set;
+use size_mib::size_mib;
+
 fn path() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".wslconfig"))
 }
@@ -84,6 +90,9 @@ static WSL_SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Applies the current WSL integration settings to all enabled distros and updates
 /// the daemon's per-distro sockets in `/mnt/wsl/asagiri/sockets/<NAME>/docker.sock`.
 fn apply_wsl_integration(background: bool) -> io::Result<()> {
+    if background && crate::serve::is_stopped() {
+        return Ok(());
+    }
     let _guard = WSL_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (enabled, pending) = integration_settings()?;
     reconcile_integration(&enabled, &pending, background)
@@ -166,7 +175,7 @@ fn reconcile_integration(enabled: &[String], pending: &[String], background: boo
 /// Re-applies enabled WSL distros in the background when Asagiri starts or
 /// reconnects to the engine (handling `wsl --shutdown`).
 pub fn sync_wsl_integration_soon() {
-    std::thread::spawn(|| {
+    crate::win::spawn_logged("asagiri-wsl-sync", || {
         if let Err(e) = apply_wsl_integration(true) {
             crate::serve::log(&format!("wsl integration sync: {e}"));
         }
@@ -199,15 +208,7 @@ fn record_distro_selection(distro: &str, on: bool) -> io::Result<(Vec<String>, V
 fn mib(v: &str) -> Option<u64> {
     let v = v.trim().to_ascii_uppercase();
     let digits = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
-    let n: u64 = v[..digits].parse().ok()?;
-    match v[digits..].trim().trim_end_matches('B') {
-        "T" => Some(n << 20),
-        "G" => Some(n << 10),
-        "M" => Some(n),
-        "K" => Some(n >> 10),
-        "" => Some(n >> 20),
-        _ => None,
-    }
+    size_mib(&v.as_bytes()[..digits], v[digits..].trim().trim_end_matches('B').as_bytes())
 }
 
 /// A key's value under `[wsl2]`.
@@ -273,7 +274,7 @@ fn physical_mib() -> u64 {
 /// (MemTotal; see `as_set`). None while Asagiri's engine isn't running, so
 /// that Settings never starts WSL.
 fn running() -> Option<(u64, u64)> {
-    if !crate::client::alive() {
+    if crate::serve::is_stopped() || !crate::client::alive() {
         return None;
     }
     let mut cmd = crate::win::tool("wsl.exe");
@@ -287,19 +288,6 @@ fn running() -> Option<(u64, u64)> {
     let cpus: u64 = lines.next()?.trim().parse().ok()?;
     let kib: u64 = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
     Some((cpus, kib >> 10))
-}
-
-/// The memory the VM runs with, as Settings shows it. Linux reports less
-/// than WSL gave it: the kernel keeps some back, 1.2 GB of 64 GB, more than
-/// rounding up to a whole GB makes good, and Settings said "up to 63 GB"
-/// and offered a restart that changed nothing. Up to a sixteenth under
-/// the setting is the setting; anything else is rounded up to a whole GB.
-fn as_set(running_mib: u64, set_mib: u64) -> u64 {
-    if running_mib <= set_mib && running_mib + set_mib / 16 >= set_mib {
-        set_mib
-    } else {
-        running_mib.div_ceil(1024) * 1024
-    }
 }
 
 fn event() -> Value {
@@ -347,7 +335,7 @@ fn save(body: &Value) -> io::Result<()> {
 
 /// Reads (or saves, then reads) the CPUs, memory and WSL integration for Settings.
 pub fn resources(body: Option<Value>) {
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("asagiri-wsl-resources", move || {
         if let Some(b) = &body
             && let Some(distro) = b["wsl_distro"].as_str()
         {
@@ -360,9 +348,10 @@ pub fn resources(body: Option<Value>) {
         }
         let saved = body.map(|b| save(&b));
         let ev = event();
+        let running = ev["awake"] == true || !crate::serve::is_stopped();
         match saved {
-            // While Asagiri's engine runs, the toast offers to restart WSL now.
-            Some(Ok(())) => emit(json!({"type": "notice", "kind": "ok", "text": tr("Saved in .wslconfig. WSL uses these from its next start"), "act": if ev["awake"] == true { "restartvm" } else { "" }}).to_string()),
+            // While Asagiri's engine is on, the toast offers to restart WSL now.
+            Some(Ok(())) => emit(json!({"type": "notice", "kind": "ok", "text": tr("Saved in .wslconfig. WSL uses these from its next start"), "act": if running { "restartvm" } else { "" }}).to_string()),
             Some(Err(e)) => emit(notice("error", &trf("Could not save .wslconfig: {error}", &[("error", &e)]))),
             None => {}
         }
@@ -372,18 +361,24 @@ pub fn resources(body: Option<Value>) {
 
 /// Restart to apply: WSL stops and Asagiri's engine starts again.
 pub fn restart() {
-    std::thread::spawn(|| {
+    crate::win::spawn_logged("asagiri-wsl-restart", || {
+        emit(json!({"type": "state", "state": "stopping"}).to_string());
         let mut cmd = crate::win::tool("wsl.exe");
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-        let r = cmd.arg("--shutdown").status().and_then(|s| if s.success() { Ok(()) } else { Err(io::Error::other("wsl --shutdown failed")) }).and_then(|()| crate::engine::ensure_daemon());
+        let r = cmd.arg("--shutdown").status().and_then(|s| if s.success() { Ok(()) } else { Err(io::Error::other("wsl --shutdown failed")) }).and_then(|()| {
+            emit(json!({"type": "state", "state": "booting"}).to_string());
+            crate::engine::ensure_daemon()
+        });
         if r.is_ok() {
             let _ = apply_wsl_integration(true);
         }
+        emit(json!({"type": "vmrestarted", "ok": r.is_ok()}).to_string());
         emit(match r {
             Ok(()) => notice("ok", &tr("WSL restarted with the new resources")),
             Err(e) => notice("error", &trf("Could not restart WSL: {error}", &[("error", &e)])),
         });
         emit(event().to_string());
+        crate::engine::send(crate::engine::Cmd::Refresh);
     });
 }
 
@@ -392,21 +387,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_vm_running_as_set_shows_its_setting() {
-        // WSL given 64 GB: Linux's MemTotal is 65843312 kB.
-        assert_eq!(as_set(65843312 >> 10, 65536), 65536);
-        assert_eq!(as_set(8000, 8192), 8192);
-        // Given less, or more, than the setting now says: what it has.
-        assert_eq!(as_set(65843312 >> 10, 32768), 63 * 1024);
-        assert_eq!(as_set(16000, 65536), 16 * 1024);
-    }
-
-    #[test]
     fn reads_sizes() {
         assert_eq!(mib("32GB"), Some(32768));
         assert_eq!(mib("8192MB"), Some(8192));
         assert_eq!(mib("4g"), Some(4096));
         assert_eq!(mib("lots"), None);
+        // Too big for u64 MiB: no size (WSL's default, half the PC), not a wrapped one.
+        assert_eq!(mib("17592186044416T"), None);
+        assert_eq!(mib("18014398509481985GB"), None);
+        assert_eq!(mib("17592186044415T"), Some(18_446_744_073_708_503_040));
     }
 
     #[test]

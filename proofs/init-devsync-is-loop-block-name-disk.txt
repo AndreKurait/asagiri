@@ -1,0 +1,9 @@
+    let mut index = 4;
+    while index < bytes.len() && matches!(bytes[index], b'0'..=b'9')
+        invariant
+            5 <= bytes@.len() <= 32,
+            bytes@[0] == b'l' && bytes@[1] == b'o' && bytes@[2] == b'o' && bytes@[3] == b'p',
+            4 <= index <= bytes@.len(),
+            forall|i: int| 4 <= i < index ==> digit(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

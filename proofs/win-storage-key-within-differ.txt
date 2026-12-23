@@ -1,0 +1,7 @@
+    proof {
+        assert(child@.subrange(0, n as int) =~= parent@);
+        if child@.len() == n {
+            assert(child@ =~= parent@);
+        }
+    }
+    child.len() == n

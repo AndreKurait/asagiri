@@ -37,6 +37,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod closed_output;
+mod command_label;
 pub mod console;
 #[cfg(target_os = "macos")]
 mod daemon_output;
@@ -47,26 +49,9 @@ pub mod report;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod firewall;
 
+use closed_output::closed_output;
+pub use command_label::{Part, command_label};
 pub use report::run;
-
-/// Which process is writing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Part {
-    Ui,
-    Daemon,
-    Cli,
-}
-
-/// A useful action name without retaining arbitrary command-line arguments.
-pub fn command_label(command: Option<&str>, part: Part) -> &str {
-    match command {
-        None if part == Part::Ui => "app-launch",
-        None => "unknown",
-        Some(command) if !command.is_empty() && command.len() <= 20
-            && command.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => command,
-        _ => "invalid-command",
-    }
-}
 
 impl Part {
     pub const ALL: [Part; 3] = [Part::Daemon, Part::Ui, Part::Cli];
@@ -329,6 +314,22 @@ fn echo(text: &str) {
     let _ = f.write_all(format!("{text}\n").as_bytes());
 }
 
+/// A fresh descriptor for the original stderr [`capture_stderr`] saved, so a
+/// re-spawned window process does not inherit this process's closing pipe.
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+pub fn dup_original_stderr() -> Option<File> {
+    let fd = ECHO.load(Ordering::Relaxed);
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` is the saved stderr descriptor owned for the life of the
+    // process; `F_DUPFD_CLOEXEC` creates an independent descriptor, and
+    // `Command::stderr(Stdio::from(file))` clears CLOEXEC in the child when
+    // duplicating it onto fd 2.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    (copy >= 0).then(|| unsafe { File::from_raw_fd(copy) })
+}
+
 /// Sends fd 2 through a pipe: every line written to stderr (an
 /// `eprintln!`, a library's complaint, a child's output) lands in this
 /// part's log with a timestamp, and goes on to the original stderr with one.
@@ -514,14 +515,6 @@ fn install_panic_hook() {
     }));
 }
 
-/// Whether a panic is Rust's `print!`/`eprint!` failing because the other
-/// end of stdout or stderr went away: a broken pipe (EPIPE, os error 32 on
-/// Unix; 109 on Windows) or Windows' "the pipe is being closed" (232).
-fn closed_output(message: &str) -> bool {
-    (message.starts_with("failed printing to stdout") || message.starts_with("failed printing to stderr"))
-        && ["Broken pipe", "(os error 32)", "(os error 109)", "(os error 232)"].iter().any(|m| message.contains(m))
-}
-
 /// What a crash file holds.
 pub fn crash_text(t: SystemTime, thread: &str, at: &str, message: &str, backtrace: &str) -> String {
     // The subcommand only: arguments can carry values (`-e KEY=VALUE`).
@@ -572,26 +565,6 @@ pub fn save_crash(dir: &Path, t: SystemTime, part: Part, text: &str) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn command_labels_identify_app_launch_without_logging_arguments() {
-        assert_eq!(command_label(None, Part::Ui), "app-launch");
-        assert_eq!(command_label(None, Part::Cli), "unknown");
-        assert_eq!(command_label(Some("ui"), Part::Ui), "ui");
-        assert_eq!(command_label(Some("container"), Part::Cli), "container");
-        for value in ["", "password=secret", "run\nforged", "é", "a-command-name-that-is-too-long"] {
-            assert_eq!(command_label(Some(value), Part::Cli), "invalid-command");
-        }
-    }
-
-    #[test]
-    fn closed_output_is_not_a_crash() {
-        assert!(closed_output("failed printing to stderr: Broken pipe (os error 32)"));
-        assert!(closed_output("failed printing to stdout: The pipe is being closed. (os error 232)"));
-        assert!(closed_output("failed printing to stdout: The pipe has been ended. (os error 109)"));
-        assert!(!closed_output("failed printing to stdout: No space left on device (os error 28)"));
-        assert!(!closed_output("called `Result::unwrap()` on an `Err` value: Broken pipe (os error 32)"));
-    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("asagiri-diag-{name}-{}", std::process::id()));

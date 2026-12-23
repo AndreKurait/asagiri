@@ -1,0 +1,43 @@
+{
+  "summary": "A VM that was put to sleep slept, one stopped while the daemon shut down shut down, and only one nobody asked to stop crashed.",
+  "source": "crates/asagiri/src/daemon/engine/vm_end.rs",
+  "signature": "pub(super) fn vm_end(sleeping: bool, shutting_down: bool) -> VmEnd {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "shutdown-first",
+      "before": "if sleeping {",
+      "after": "if sleeping && !shutting_down {"
+    },
+    {
+      "name": "shutdown-is-a-crash",
+      "before": "    } else if shutting_down {\n        VmEnd::ShutDown",
+      "after": "    } else if shutting_down {\n        VmEnd::Crashed"
+    },
+    {
+      "name": "crash-is-a-shutdown",
+      "before": "    } else {\n        VmEnd::Crashed",
+      "after": "    } else {\n        VmEnd::ShutDown"
+    },
+    {
+      "name": "flags-swapped",
+      "before": "if sleeping {",
+      "after": "if shutting_down {"
+    },
+    {
+      "name": "shutdown-negated",
+      "before": "} else if shutting_down {",
+      "after": "} else if !shutting_down {"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::engine::vm_end_tests::only_an_unrequested_vm_end_is_an_error",
+      "covered_by": "ensures sleeping ==> Slept (true,false and true,true), !sleeping && shutting_down ==> ShutDown (false,true), !sleeping && !shutting_down ==> Crashed (false,false)"
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+    // The line may not grow past `room`.
+    proof { assert(line_cut(buf@, n as int, done)); }

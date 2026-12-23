@@ -1,0 +1,13 @@
+        while slash < len && url[slash] != b'/'
+            invariant
+                len == url@.len(),
+                8 <= slash <= len,
+                forall|i: int| 0 <= i < len ==> url_byte(#[trigger] url@[i]),
+                !file,
+                file == (debug && file_scheme(url@)),
+                https_scheme(url@),
+                forall|i: int| 8 <= i < len ==> !query(#[trigger] url@[i]),
+                forall|k: int| 8 <= k < slash ==> #[trigger] url@[k] != b'/',
+                userinfo == exists|i: int| 8 <= i < slash && #[trigger] url@[i] == b'@',
+            decreases len - slash,
+        {

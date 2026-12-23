@@ -1,0 +1,7 @@
+        while end < b.len() && b[end] != b'/'
+            invariant
+                start <= end <= b@.len(),
+                comp_end(b@, start as int) == comp_end(b@, end as int),
+                all_digits == (forall|i: int| start <= i < end ==> digit(#[trigger] b@[i])),
+            decreases b@.len() - end,
+        {

@@ -1,0 +1,4 @@
+    let second = &b[starts[1]..ends[1]];
+    proof {
+        assert(second@ =~= comp(b@, 1));
+    }

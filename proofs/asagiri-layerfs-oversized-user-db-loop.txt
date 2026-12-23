@@ -1,0 +1,7 @@
+    while index < layers.len()
+        invariant
+            0 <= index <= layers@.len(),
+            passwd == passwd_upto(layers@, index as int),
+            group == group_upto(layers@, index as int),
+        decreases layers@.len() - index,
+    {

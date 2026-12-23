@@ -1,0 +1,17 @@
+                proof {
+                    assert forall|k: int| !split_at(rel@, k) by {
+                        if split_at(rel@, k) {
+                            if index == 12 {
+                                assert(k != 12);
+                                assert(digit(rel@[12]));
+                            } else if k == dot {
+                                assert(digit(rel@[index as int]));
+                            } else {
+                                assert(digit(rel@[dot as int]));
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            dot = index;

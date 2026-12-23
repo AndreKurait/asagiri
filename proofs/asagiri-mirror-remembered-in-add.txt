@@ -1,0 +1,6 @@
+    while k < now.len()
+        invariant
+            0 <= k <= now@.len(),
+            views(seen@) == added(views(old(seen)@), views(now@), k as int),
+        decreases now@.len() - k,
+    {

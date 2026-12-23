@@ -1,0 +1,6 @@
+    while index < s.len()
+        invariant
+            index <= s@.len(),
+            forall|k: int| 0 <= k < index ==> !separator(#[trigger] s@[k]),
+        decreases s@.len() - index,
+    {

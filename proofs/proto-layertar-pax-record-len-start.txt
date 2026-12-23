@@ -1,0 +1,6 @@
+    let mut rest = base;
+    proof {
+        lemma_digits_fit(base as nat);
+        lemma_digits_fit((base + digits(base as nat)) as nat);
+        lemma_two_steps(base as nat);
+    }

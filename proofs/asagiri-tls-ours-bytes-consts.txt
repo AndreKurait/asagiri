@@ -1,0 +1,5 @@
+    // their letters in either case.
+    proof {
+        assert(LOCAL@ =~= local_suffix());
+        assert(LOCALHOST@ =~= localhost_suffix());
+    }

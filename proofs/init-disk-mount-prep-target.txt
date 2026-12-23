@@ -1,0 +1,4 @@
+    let target_blocks = bytes / block_size;
+    proof {
+        whole_blocks_fit(bytes, blocks, block_size);
+    }

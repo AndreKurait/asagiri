@@ -1,0 +1,81 @@
+{
+  "summary": "A balloon sample moves the target to the larger sample plus 256 MiB (within min(256 MiB, ceiling)..ceiling), at least one 1 GiB step under pressure, at most 128 MiB down and only after the quiet period, reports only changes of 64 MiB or more, drops a target above the ceiling to it at once, and restarts the quiet period exactly under pressure or growth.",
+  "source": "crates/asagiri/src/daemon/balloon/next_target.rs",
+  "signature": "pub(super) fn next_target(target: u64, used: u64, working_set: u64, ceiling: u64, pressure: bool, quiet: bool) -> (u64, Option<u64>, bool) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut restart = false;\n",
+      "file": "proofs/asagiri-balloon-next-target-consts.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "shrink-ignores-quiet",
+      "before": "        if quiet {\n            return (target, None, restart);\n        }\n",
+      "after": ""
+    },
+    {
+      "name": "shrink-unlimited",
+      "before": "want = want.max(target.saturating_sub(SHRINK));",
+      "after": "want = want.max(0);"
+    },
+    {
+      "name": "ceiling-not-applied",
+      "before": "if target > ceiling {",
+      "after": "if target > ceiling && quiet {"
+    },
+    {
+      "name": "growth-above-ceiling",
+      "before": "want = want.max(target.saturating_add(GROW).min(ceiling));",
+      "after": "want = want.max(target.saturating_add(GROW));"
+    },
+    {
+      "name": "min-change-inclusive",
+      "before": "if change < MIN_CHANGE {",
+      "after": "if change <= MIN_CHANGE {"
+    },
+    {
+      "name": "growth-keeps-quiet",
+      "before": "    } else if want > target {\n        restart = true;",
+      "after": "    } else if want > target {\n        restart = false;"
+    },
+    {
+      "name": "no-headroom",
+      "before": "HEADROOM: u64 = 256 << 20",
+      "after": "HEADROOM: u64 = 128 << 20"
+    },
+    {
+      "name": "pressure-no-growth",
+      "before": "GROW: u64 = 1 << 30",
+      "after": "GROW: u64 = 0"
+    },
+    {
+      "name": "floor-above-ceiling",
+      "before": "clamp(FLOOR.min(ceiling), ceiling)",
+      "after": "clamp(FLOOR, ceiling.max(FLOOR))"
+    },
+    {
+      "name": "review-pressure-keeps-quiet",
+      "before": "    if pressure {\n        restart = true;",
+      "after": "    if pressure {\n        restart = quiet;"
+    },
+    {
+      "name": "review-reports-old-target",
+      "before": "(want, Some(want), restart)",
+      "after": "(want, Some(target), restart)"
+    },
+    {
+      "name": "review-lowered-ceiling-no-restart",
+      "before": "return (ceiling, Some(ceiling), restart);",
+      "after": "return (ceiling, Some(ceiling), false);"
+    }
+  ],
+  "retired_tests": []
+}

@@ -19,6 +19,19 @@ cargo xtask qemu      # import verified source-built Intel emulator products
 cargo xtask host      # target/release/asagiri, signed with the virtualization entitlement
 ```
 
+`cargo xtask app-dev <feature>` makes `target/dev/Asagiri <Feature>.app`, a second
+Asagiri with its own engine, for trying a change. It builds the host with
+`[profile.fast]`: optimized, but on every core and incremental, so the first
+build takes about half a minute and a rebuild after an edit a few seconds.
+The binary is bigger and a little slower than a release one; `app`, `release`
+and speed checks keep `[profile.release]`. The docker CLI, Compose and buildx
+downloads are cached once for every checkout, in `~/Library/Caches/asagiri-build/cli`
+(`ASAGIRI_CLI_CACHE` to move it), and checked against their pinned SHA-256 each time.
+
+`cargo xtask linux` builds the static Linux engine (`asagiri`, `asagiri-init`) in a
+Rust container into `target/linux/release`; `cargo xtask linux-dev` builds the
+same with `[profile.fast]` into `target/linux/fast`, for testing a change.
+
 For Intel Macs add `--arch x86_64` to `kernel`, `guest`, `host`, `app`,
 `dmg` and `release`: an x86-64 guest in `guest/out/x86_64` (a `bzImage`,
 cross-compiled on Apple Silicon), the host for `x86_64-apple-darwin`
@@ -36,12 +49,13 @@ a checkout elsewhere). Without it, images with no amd64 build are refused
 with that reason rather than failing later with `exec format error`.
 
 On Windows, `cargo xtask windows-dev` builds the Linux engine, Asagiri Linux and
-Docker tools into `target/asagiri-windows-x86_64` with a debug `asagiri-win.exe`.
+Docker tools into `target/asagiri-windows-x86_64` with a debug `asagiri-win.exe`,
+and the engine with `[profile.fast]`.
 `cargo run -p asagiri-win` uses that bundle automatically. Use `cargo xtask
 windows` for the release bundle and `cargo xtask msi` for the installer.
 Add `--arch arm64` to any of the three for Windows on Arm
 (`target/asagiri-windows-aarch64`, `Asagiri-<version>-arm64.msi`); testing it in
-a VM on a Mac is in [docs/testing-windows-arm.md](docs/testing-windows-arm.md).
+a VM on a Mac is in [docs/testing-windows-arm.md](testing-windows-arm.md).
 
 ## Use
 
@@ -52,7 +66,7 @@ docker --context asagiri run --rm alpine echo hello
 docker buildx create --name asagiri-build --driver docker-container \
   --driver-opt default-load=true --use asagiri    # for docker build
 ./target/release/asagiri bench         # Asagiri vs OrbStack vs Docker Desktop
-SOAK=600 tests/e2e.sh               # every check, then 600 runs watching for leaks
+E2E_USE_DOT_ASAGIRI=1 SOAK=600 tests/e2e.sh   # every check, then 600 runs watching for leaks
 ```
 
 Docker's commands also work as `asagiri` commands, always on Asagiri whatever
@@ -64,6 +78,25 @@ that boot their own guest are `asagiri raw run|pull|images|rmi`.
 
 `asagiri` keeps its data in `~/Library/Application Support/Asagiri` (override with
 `ASAGIRI_DATA_DIR`). It does not touch `/usr/local/bin/docker`.
+
+On macOS the VM starts with a sparse 64 GiB data disk. Change its size in
+Settings → Resources (saved as `"disk_gb"` in `~/.asagiri/vm.json`), or set
+`ASAGIRI_DISK_GB` for the daemon to override it on the next VM start, for example
+`ASAGIRI_DISK_GB=128 ./target/release/asagiri daemon`. The backing file grows before
+the VM opens it, and the guest grows ext4 online before starting containers. No
+Homebrew tools are needed. Existing images and volumes are kept; lowering or
+removing the setting never shrinks an existing disk. The extra capacity uses
+space on the Mac only as it is written. Linux and WSL use their host's storage
+instead of this disk image.
+
+The VM also keeps a swap file on that disk, 1 GiB unless Settings → Resources
+says otherwise (`"swap_mib"` in `~/.asagiri/vm.json`, 0 for none) or `ASAGIRI_SWAP_MIB`
+overrides it. The guest makes, resizes or removes `/var/lib/asagiri/swapfile` at
+boot; freed swap is discarded, so it too uses space on the Mac only while in use.
+
+`python3 tests/disk-grow.py` checks growth and data preservation across
+restarts in a disposable VM, after building the host and guest above.
+
 `/var/run/docker.sock` changes only when you ask: `asagiri setup --docker-socket`
 (or the password prompt for `*.asagiri.local` names) links it to Asagiri's socket
 when no other engine has it, after macOS asks for an administrator password,
@@ -102,7 +135,12 @@ The Linux kernel that runs containers must allow `clone3` with
 `CLONE_INTO_CGROUP`. This lets Asagiri create the container process directly
 in its target cgroup. If the kernel or a host policy blocks that operation,
 Asagiri stops startup before the workload runs. The error distinguishes an
-unavailable syscall (`ENOSYS`) from permission denial (`EPERM`).
+unavailable syscall (`ENOSYS`) from permission denial (`EPERM`). Hosts whose
+seccomp policy blocks `clone3`, such as Droidspaces on Android, are therefore
+unsupported. Upstream Kiri falls back to `clone(2)` and moves the process into
+its cgroup afterwards ([Kiri #785](https://github.com/libracoder/kiri/pull/785));
+Asagiri deliberately does not, so a container is never briefly outside its
+limits ([#267](https://github.com/AndreKurait/asagiri/issues/267)).
 
 Host–agent control requests have a 1 MiB frame budget, including the header.
 Custom seccomp JSON shares that budget with arguments, environment variables,
@@ -120,16 +158,53 @@ Streamed layer bodies travel outside the control frame.
 | `crates/asagiri-init` | guest PID 1, agent and container runtime |
 | `crates/asagiri-proto` | host ↔ guest wire protocol (no_std, no allocation per message) |
 | `crates/asagiri-image` | image references, registry client, blob store, archives |
+| `asagiri-forge` | Forge, an optional build engine: a separate program that is not in this repository and that Asagiri does not bundle and has no download address for; it is off by default and used only when it is turned on and a local copy is found or a feed is configured (docs/features.md). The client side is `crates/asagiri/src/forge_mgr.rs` and `forge_rpc.rs`; the engine implements its plug-in points in `crates/asagiri/src/daemon/buildports.rs` |
 | `guest/kernel` | kernel config and patches |
 | `tests/e2e.sh` | ~350 checks through the real `docker` CLI, plus a leak soak (`K8S=1` adds Kubernetes) |
 | `tests/linux-host.sh` | the Linux host build, driven in a privileged container |
+| `tests/apparmor-probes.sh` | AppArmor on a Linux host: the same probes on Asagiri and on Docker Engine, side by side |
 | `tests/finder-mount.sh` | the Mac's Finder mount at `~/Asagiri`: covers only an empty folder or its own old mount, never your files or another mount |
+| `tests/test-data.pin` | the commit of the image builder's test data (golden vectors and recorded traffic, kept in the builder test data repository, which needs access to fetch) the tests use; `scripts/fetch-test-data.sh` fetches it into `tests/data-cache/` from the address in `ASAGIRI_TEST_DATA_URL` or the untracked `tests/test-data.local` (copy `tests/test-data.local.example`); the tests look in `ASAGIRI_TEST_DATA` first, then in `tests/data-cache/`. Without the data, the tests that need it (`crates/asagiri/tests/golden_run.rs`) print `SKIPPED: needs the builder test data` and pass; `ASAGIRI_TEST_DATA_REQUIRED=1` makes that a failure. Nothing in Asagiri's CI fetches it |
 | `contrib/` | systemd unit, WSL2 and Windows install scripts |
 | `installer/windows` | the Windows MSI (WiX 5): `asagiri.wxs`, licence, dialog bitmaps |
 | `packaging/` | Linux `.deb` and `.rpm` (`asagiri` with the docker CLI, `asagiri-lite` engine only), the Homebrew plan |
 | `xtask` | build tasks |
 | `bench/results.json` | measured results; the website keeps a copy |
 | `brand/` | brand (the website and raw benchmark output live outside this repository) |
+
+## Test suites
+
+`tests/e2e.sh` runs on macOS, on a Linux host and in WSL 2, and asks the
+engine which one it is talking to. A check for a feature another system has
+alone (Finder, Rosetta) is marked `only mac` and skipped elsewhere; one that
+needs something the setup may lack (a terminal, buildx, Finder access from
+this session, an amd64 emulator, a kernel module on a Linux host) is marked
+`needs ...` and skipped while it is missing. Where the right answer differs
+by system (the default bridge's nameserver, `--network host`'s address), the
+check expects each system's. The summary counts the skips by reason. Set
+`ASAGIRI_TEST_STRICT=1` for a run that should have everything: what the setup
+lacks then fails instead of being skipped. `ASAGIRI_TEST_ONLY='^udp-'` runs
+only the `tests/e2e.sh` checks whose names match.
+
+The test suites never pull from Docker Hub, which allows only 100 anonymous
+pulls an hour for a whole network. Each image they run comes from
+`ASAGIRI_TEST_REGISTRY` (default `public.ecr.aws/docker/library`, the same
+official images; `mirror.gcr.io/library` is tried when it fails) and is tagged
+with its plain name, so a second run fetches nothing. The list and the
+fetching are in `tests/lib/images.sh`; `python3 tests/lib/check-images.py`
+fails when a script names an image the list lacks. `tests/e2e.sh` ends with
+`Docker Hub allowance used during the run (whole network): N`, which should
+be 0; other machines on the same network count against it too.
+
+Every bug fix adds a check that fails without the fix and passes with it (a
+line in `tests/e2e.sh` or `tests/linux-host.sh`, a case in `tests/stress.sh`,
+or a unit test). `tests/stress.sh` runs the races (starts beside
+`docker system df`, `rm -f` against `docker run --rm` and against starts, a
+minute of churn) in two to five minutes; `ASAGIRI_STRESS_ROUNDS` and
+`ASAGIRI_STRESS_SECONDS` make it longer. On a Linux test host,
+`sudo ASAGIRI_TEST_ALLOW_HOST_CHANGES=1 ASAGIRI_ENGINE_RESTART='...' tests/wsl-shape.sh`
+runs the DNS checks with the host shaped like WSL 2 (its resolver an address
+of its own on `lo`) and puts the host back afterwards.
 
 ## Unexpected VM stops
 
@@ -141,10 +216,12 @@ log line names this file. The console stays local; crash reports do not send it.
 
 After a guest crash, Asagiri automatically boots a new VM when containers were
 running with `always` or `unless-stopped`, then restarts them and increments
-their `RestartCount`. Repeated losses back off from 100 ms to one minute. A
-manual stop, kill or removal wins, including during that wait; `no`,
-`on-failure` and containers that never ran stay down. If the automatic boot
-fails, the next request that needs the VM retries recovery.
+their `RestartCount`. Crashes in a row back off from 100 ms to one minute;
+a VM that ran ten seconds starts the backoff over. A manual stop, kill or
+removal wins, including during that wait, and so does Asagiri's Stop (Start
+brings them back); `no`, `on-failure` and containers that never ran stay
+down. If the new VM does not boot, recovery tries again, waiting longer
+each time up to a minute.
 
 Before a replacement opens the data disk, Asagiri confirms that the previous
 VM has stopped and releases its resources, even if relay threads still
@@ -163,11 +240,14 @@ containers, `ASAGIRI_GUEST_DIR` pointing to matching guest assets, and
 
 ### Concurrent Docker API clients
 
-The daemon admits 2048 concurrent API connections by default. Long-lived
+The daemon admits 2048 concurrent API connections by default in each of two
+pools: one for callers on the host and in WSL, one for containers, so
+containers that fill theirs never take the host's slots. Long-lived
 container waits, log followers and attached sessions each occupy a connection,
 including when no data is flowing. For larger fleets, set the daemon's startup
 `ASAGIRI_MAX_CONNECTIONS` environment variable to a decimal integer from 1 to
-4096, for example `ASAGIRI_MAX_CONNECTIONS=4096`. Invalid values fail startup.
+4096, for example `ASAGIRI_MAX_CONNECTIONS=4096`. Each pool admits that many,
+so the total can reach twice the value. Invalid values fail startup.
 Changing it requires restarting the daemon; it does not change socket access.
 
 The Linux and WSL systemd services set `TasksMax=infinity`: their cgroups

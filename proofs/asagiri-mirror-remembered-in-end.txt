@@ -1,0 +1,11 @@
+
+    proof {
+        assert(views(seen@).take(seen@.len() as int) =~= views(seen@));
+        added_facts(views(old(seen)@), views(now@), now@.len() as int);
+        evicted_facts(added(views(old(seen)@), views(now@), now@.len() as int), views(now@));
+        assert forall|x: Seq<char>| views(now@).contains(x) && x != hub() implies views(seen@).contains(x) by {
+            let t = choose|t: int| 0 <= t < views(now@).len() && views(now@)[t] == x;
+            assert(added(views(old(seen)@), views(now@), now@.len() as int).contains(views(now@)[t]));
+        }
+    }
+    names

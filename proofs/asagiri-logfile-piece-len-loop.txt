@@ -1,0 +1,9 @@
+
+        invariant
+            0 <= index <= rest@.len(),
+            index <= MAX_LINE,
+            MAX_LINE == 16384,
+            forall|i: int| 0 <= i && i + 1 < index ==> #[trigger] rest@[i] != b'\n',
+        decreases rest@.len() - index,
+    {
+        index += 1;

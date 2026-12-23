@@ -19,18 +19,15 @@ const BPF_PROG_ATTACH: i32 = 8;
 const BPF_PROG_TYPE_CGROUP_DEVICE: u32 = 15;
 const BPF_CGROUP_DEVICE: u32 = 6;
 
-/// One eBPF instruction: `code`, `dst`/`src` (4 bits each), signed `off`, `imm`.
-const fn insn(code: u8, dst: u8, src: u8, off: i16, imm: i32) -> u64 {
-    (code as u64)
-        | ((((src << 4) | (dst & 0xf)) as u64) << 8)
-        | (((off as u16) as u64) << 16)
-        | (((imm as u32) as u64) << 32)
-}
+/// One eBPF instruction: `code`, `dst`/`src` (4 bits each), signed `off`, `imm`
+/// (each field in its own bits; proved: proofs/init-devices-insn.rs).
+mod insn;
+use insn::insn;
 
-/// Access bits in `bpf_cgroup_dev_ctx.access_type >> 16`.
-pub const MKNOD: u32 = 1;
-pub const READ: u32 = 2;
-pub const WRITE: u32 = 4;
+/// Access bits in `bpf_cgroup_dev_ctx.access_type >> 16`, and `rwm` as them
+/// (proved: proofs/init-devices-access-bits.rs).
+mod access_bits;
+pub use access_bits::{MKNOD, READ, WRITE, access_bits};
 
 /// One allow rule, as `c 10:229 rwm` reads: `kind` 0 for any, 1 block,
 /// 2 char; `None` for `*`; `access` the bits it allows.
@@ -71,12 +68,22 @@ const DEFAULT_RULES: [Rule; 11] = [
 /// | type`. Each rule falls through to the next unless the device matches
 /// and every requested access bit is one it allows. Returns 1 to allow, 0
 /// to deny.
-fn program(extra: &[Rule]) -> Vec<u64> {
+/// Maximum extra device cgroup rules accepted: keeps eBPF jump offsets well
+/// inside signed `i16` (`total <= i16::MAX`, ~5,400 rules max).
+pub const MAX_EXTRA_RULES: usize = 2048;
+
+fn program(extra: &[Rule]) -> io::Result<Vec<u64>> {
+    if extra.len() > MAX_EXTRA_RULES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("too many device cgroup rules ({} > {MAX_EXTRA_RULES})", extra.len())));
+    }
     // Opcodes: LDX_W 0x61, MOV64_X 0xbf, AND32 0x54, RSH32 0x74, JEQ_K 0x15,
     // JNE_K 0x55, MOV64_K 0xb7, EXIT 0x95.
     let rules: Vec<&Rule> = DEFAULT_RULES.iter().chain(extra).collect();
     let len = |r: &Rule| usize::from(r.kind != 0) + usize::from(r.major.is_some()) + usize::from(r.minor.is_some()) + 3;
     let total = 6 + rules.iter().map(|r| len(r)).sum::<usize>() + 4;
+    if total > i16::MAX as usize {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("device cgroup BPF program too large ({total} insns)")));
+    }
     let allow = total - 2;
     let mut p = Vec::with_capacity(total);
     p.extend([
@@ -110,7 +117,7 @@ fn program(extra: &[Rule]) -> Vec<u64> {
         insn(0x95, 0, 0, 0, 0), //        exit
     ]);
     debug_assert_eq!(p.len(), total);
-    p
+    Ok(p)
 }
 
 /// `devrule` lines' fields (`c`, `10`, `229`, `rwm`) as a rule.
@@ -125,20 +132,6 @@ pub fn parse_rule(kind: &str, major: &str, minor: &str, perms: &str) -> Option<R
     // `a` is every device, whatever numbers come with it.
     let (major, minor) = if kind == 0 { (None, None) } else { (number(major)?, number(minor)?) };
     Some(Rule { kind, major, minor, access: access_bits(perms)? })
-}
-
-/// `rwm` as access bits.
-pub fn access_bits(perms: &str) -> Option<u32> {
-    let mut a = 0;
-    for c in perms.chars() {
-        a |= match c {
-            'r' => READ,
-            'w' => WRITE,
-            'm' => MKNOD,
-            _ => return None,
-        };
-    }
-    (a != 0).then_some(a)
 }
 
 // bpf(2) attr for BPF_PROG_LOAD; trailing fields of the union are left zero
@@ -172,7 +165,7 @@ struct ProgAttach {
 /// force before its first instruction. `extra`: rules beyond the default
 /// list. `Err` means the caller must reject an unprivileged container start.
 pub fn restrict(cgroup_fd: RawFd, extra: &[Rule]) -> io::Result<()> {
-    let prog = program(extra);
+    let prog = program(extra)?;
     let license = *b"GPL\0";
     let attr = ProgLoad {
         prog_type: BPF_PROG_TYPE_CGROUP_DEVICE,
@@ -239,7 +232,7 @@ mod tests {
 
     #[test]
     fn default_list_and_extra_rules() {
-        let p = program(&[]);
+        let p = program(&[]).unwrap();
         let rw = READ | WRITE;
         assert!(run(&p, 2, rw, 1, 3)); // null
         assert!(run(&p, 2, rw, 136, 7)); // a pty
@@ -248,14 +241,21 @@ mod tests {
         assert!(!run(&p, 1, READ, 8, 0)); // reading it
         assert!(!run(&p, 2, rw, 10, 229)); // fuse is not in the default list
         assert!(!run(&p, 2, READ | MKNOD, 1, 1)); // /dev/mem
-        let p = program(&[parse_rule("c", "10", "229", "rwm").unwrap(), parse_rule("b", "8", "*", "r").unwrap()]);
+        let p = program(&[parse_rule("c", "10", "229", "rwm").unwrap(), parse_rule("b", "8", "*", "r").unwrap()]).unwrap();
         assert!(run(&p, 2, rw, 10, 229));
         assert!(run(&p, 1, READ, 8, 16));
         assert!(!run(&p, 1, rw, 8, 16)); // read only
         assert!(!run(&p, 2, READ, 8, 16)); // char 8:16 is another device
-        let all = program(&[parse_rule("a", "*", "*", "rwm").unwrap()]);
+        let all = program(&[parse_rule("a", "*", "*", "rwm").unwrap()]).unwrap();
         assert!(run(&all, 1, rw, 8, 0));
         assert_eq!(parse_rule("c", "x", "1", "r"), None);
-        assert_eq!(access_bits("rwx"), None);
+    }
+
+    #[test]
+    fn program_caps_extra_rules_to_prevent_bpf_jump_overflow() {
+        let rule = parse_rule("c", "1", "3", "r").unwrap();
+        let too_many = vec![rule; MAX_EXTRA_RULES + 1];
+        let err = program(&too_many).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }

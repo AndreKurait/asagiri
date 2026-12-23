@@ -1,0 +1,4 @@
+        let n = (first & 0x7f) as usize;
+        proof {
+            assert(first & 0x7f == first - 128) by (bit_vector) requires first >= 128u8;
+        }

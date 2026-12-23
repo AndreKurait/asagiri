@@ -1,0 +1,4 @@
+        proof {
+            assert(kind@ == utf8("nfs") || kind@ == utf8("nfs4"));
+        }
+        let mut colon = false;

@@ -1,0 +1,7 @@
+    proof {
+        if open_fds@.len() > 0 {
+            let j = choose|j: int| 0 <= j < open_fds@.len() && #[trigger] open_fds@[j] == highest->0;
+            assert(is_max(open_fds@, j));
+        }
+    }
+    let base = highest

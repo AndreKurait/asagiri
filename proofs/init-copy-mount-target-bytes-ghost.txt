@@ -1,0 +1,2 @@
+    let mut cleaned = vec![b'/'];
+    let ghost mut kept: Seq<Seq<u8>> = Seq::empty();

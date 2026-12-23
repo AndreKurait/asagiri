@@ -13,12 +13,12 @@ pub(super) const MEDIA_TYPE: &str = "application/vnd.oci.image.layer.v1.tar";
 
 pub(super) fn prepare(images: &Path, top_first: &[String]) -> io::Result<()> {
     let root = images.join("rootfs");
-    fs::create_dir(&root)?;
+    super::create_private_dir(&root)?;
     let manifest = serde_json::json!({
         "baseLayers": top_first.iter().rev().collect::<Vec<_>>(),
         "mediaType": MEDIA_TYPE,
     });
-    serde_json::to_writer(File::create_new(root.join("manifest.json"))?, &manifest)?;
+    serde_json::to_writer(super::create_private(&root.join("manifest.json"))?, &manifest)?;
     Ok(())
 }
 
@@ -47,8 +47,8 @@ pub(super) fn capture(container: &Path, images: &Path) -> io::Result<()> {
     let upper = container.join("upper");
     let part = root.join("layer.partial");
     let list = root.join("paths.partial");
-    let mut names = BufWriter::new(File::create_new(&list)?);
-    let mut markers = tar::Builder::new(File::create_new(&part)?);
+    let mut names = BufWriter::new(super::create_private(&list)?);
+    let mut markers = tar::Builder::new(super::create_private(&part)?);
     let mut pending = vec![PathBuf::from(".")];
     while let Some(rel) = pending.pop() {
         let path = upper.join(&rel);

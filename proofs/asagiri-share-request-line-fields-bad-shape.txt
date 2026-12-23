@@ -1,0 +1,8 @@
+!= HTTP_SLASH {
+        proof {
+            assert forall|e: int, m: int, p: int| !fields(b@, e, m, p) by {
+                if fields(b@, e, m, p) {
+                    lemma_unique(b@, e, m, p, end as int, method_end as int, path_end as int);
+                }
+            }
+        }

@@ -25,6 +25,11 @@
 //!            target/asagiri-windows-aarch64 and Asagiri-<version>-arm64.msi
 //!   docker-win-arm64  only the arm64 docker.exe, built from docker/cli's
 //!            source (Docker publishes none), checked against its pin
+//!   mac-docker <folder>  the docker CLI and Compose the Mac app ships, each
+//!            checked against its pin, as <folder>/bin/docker and
+//!            <folder>/cli-plugins/docker-compose (for a test run)
+//!   protos   regenerate crates/asagiri-api-proto/src/gen from the vendored
+//!            containerd and CRI protos (pure Rust, no protoc)
 //!   all      guest + host
 //!
 //! `--arch x86_64` (or `intel`) makes guest, kernel, host, app, app-lite,
@@ -40,6 +45,32 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod wsl;
+
+/// How the host binary is compiled. `Release` is what ships: one whole-program
+/// pass on one core, the smallest and fastest binary. `Fast` is for feature
+/// builds (`app-dev`, `linux-dev`, `windows-dev`): Cargo.toml's [profile.fast], on every core and
+/// incremental, so a rebuild after an edit takes seconds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Profile {
+    Release,
+    Fast,
+}
+
+impl Profile {
+    fn dir(self) -> &'static str {
+        match self {
+            Profile::Release => "release",
+            Profile::Fast => "fast",
+        }
+    }
+
+    fn cargo_args(self) -> [&'static str; 2] {
+        match self {
+            Profile::Release => ["--profile", "release"],
+            Profile::Fast => ["--profile", "fast"],
+        }
+    }
+}
 
 /// Which Mac a build is for. Asagiri ships one app per architecture rather
 /// than a universal one: the bundled docker CLI, Compose and buildx are most
@@ -90,11 +121,23 @@ impl Arch {
         Ok(out)
     }
 
-    /// Where the host binary lands: target/release when it is this Mac's own
+    /// Where the host binary lands: target/<profile> when it is this Mac's own
     /// architecture (so `cargo run` and the Apple Silicon build stay as they
-    /// were), target/<triple>/release when cross-built.
-    fn host_bin(self, root: &Path) -> PathBuf {
-        if self.native() { root.join("target/release/asagiri") } else { root.join("target").join(self.host_target()).join("release/asagiri") }
+    /// were), target/<triple>/<profile> when cross-built.
+    fn host_bin(self, root: &Path, profile: Profile) -> PathBuf {
+        let base = target_dir(root);
+        let p = profile.dir();
+        if self.native() { base.join(p).join("asagiri") } else { base.join(self.host_target()).join(p).join("asagiri") }
+    }
+
+    fn socket_helper_bin(self, root: &Path, profile: Profile) -> PathBuf {
+        let base = target_dir(root);
+        let p = profile.dir();
+        if self.native() {
+            base.join(p).join("asagiri-docker-socket")
+        } else {
+            base.join(self.host_target()).join(p).join("asagiri-docker-socket")
+        }
     }
 
     fn native(self) -> bool {
@@ -136,8 +179,11 @@ fn main() -> ExitCode {
         "qemu" => qemu(&root, arch),
         "kernel" => kernel(&root, arch),
         "disk" => disk(&root),
-        "host" => host(&root, arch),
-        "linux" => linux(&root),
+        "protos" => protos(&root),
+        "host" => host(&root, arch, Profile::Release),
+        "linux" => linux(&root, Profile::Release),
+        // The same Linux build with the fast profile, for testing a change.
+        "linux-dev" => linux(&root, Profile::Fast),
         "windows" | "windows-dev" | "msi" | "msi-pack" => match WinArch::from_args() {
             Ok(win) => match task.as_str() {
                 "windows" => windows(&root, false, win),
@@ -148,26 +194,30 @@ fn main() -> ExitCode {
             Err(e) => Err(e),
         },
         "docker-win-arm64" => docker_cli_arm64(&root.join("target/cli-cache")).map(|p| println!("{}", p.display())),
-        "app" => app(&root, arch, false).map(drop),
-        "app-lite" => app(&root, arch, true).map(drop),
+        "mac-docker" => match folder_arg(&std::env::args().skip(2).collect::<Vec<_>>()) {
+            Some(folder) => mac_docker(&root, arch, Path::new(folder)),
+            None => Err(io::Error::other("mac-docker needs the folder to put bin/docker and cli-plugins/docker-compose in")),
+        },
+        "app" => app(&root, arch, false, Profile::Release).map(drop),
+        "app-lite" => app(&root, arch, true, Profile::Release).map(drop),
         // `app-dev builds`: Asagiri Builds.app, a Asagiri Dev of its own for one feature.
         "app-dev" => match std::env::args().nth(2) {
             Some(f) if f.is_empty() || !f.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) || f == "dev" => {
                 eprintln!("a feature name is lower-case letters and digits, not `dev`");
                 return ExitCode::FAILURE;
             }
-            feature => app(&root, Arch::Arm64, false).and_then(|a| app_dev(&root, &a, feature.as_deref())),
+            feature => app(&root, Arch::Arm64, false, Profile::Fast).and_then(|a| app_dev(&root, &a, feature.as_deref())),
         },
         // The disk image of the app already built, signed but not notarized (to look at it).
         "dmg" => dmg(&root, &root.join(arch.app_dir(false)), arch, false).map(|d| println!("{}", d.display())),
-        "release" => app(&root, arch, false).and_then(|a| release(&root, &a, arch)),
+        "release" => app(&root, arch, false, Profile::Release).and_then(|a| release(&root, &a, arch)),
         // Signs the app already built (on a Mac without the identity).
-        "sign" => sign_app(&root, &root.join(arch.app_dir(false)), arch, false),
+        "sign" => sign_app(&root, &root.join(arch.app_dir(false)), arch, false, Profile::Release),
         // Packs the app already built, without rebuilding it.
         "pack" => release(&root, &root.join(arch.app_dir(false)), arch),
-        "all" => guest(&root, arch).and_then(|()| host(&root, arch)),
+        "all" => guest(&root, arch).and_then(|()| host(&root, arch, Profile::Release)),
         _ => {
-            eprintln!("usage: cargo xtask <guest|qemu|kernel|disk|host|linux|windows|windows-dev|msi|msi-pack|docker-win-arm64|app|app-lite|app-dev|release|sign|pack|all> [--arch arm64]");
+            eprintln!("usage: cargo xtask <guest|qemu|kernel|disk|protos|host|linux|linux-dev|windows|windows-dev|msi|msi-pack|docker-win-arm64|mac-docker|app|app-lite|app-dev|release|sign|pack|all> [--arch arm64]");
             return ExitCode::FAILURE;
         }
     };
@@ -188,6 +238,13 @@ fn run(cmd: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
+fn target_dir(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"))
+}
+
 fn guest(root: &Path, arch: Arch) -> io::Result<()> {
     let target = arch.guest_target();
     // asagiri-init is pure Rust: rust-lld links it against Rust's own musl, as
@@ -197,11 +254,12 @@ fn guest(root: &Path, arch: Arch) -> io::Result<()> {
         .current_dir(root)
         .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
         .args(["build", "--release", "-p", "asagiri-init", "--target", target]))?;
-    let init = fs::read(root.join("target").join(target).join("release/asagiri-init"))?;
+    let init = fs::read(target_dir(root).join(target).join("release/asagiri-init"))?;
+    let tools = guest_fs_tools(root, arch)?;
 
     // Uncompressed on purpose: it is small, and the kernel skips decompression.
     let mut cpio = Cpio::default();
-    for dir in ["dev", "proc", "sys", "run", "tmp", "etc"] {
+    for dir in ["dev", "proc", "sys", "run", "tmp", "etc", "sbin", "lib", "usr", "usr/lib"] {
         cpio.dir(dir);
     }
     // The kernel opens /dev/console for PID 1 before any filesystem is mounted.
@@ -226,6 +284,9 @@ fn guest(root: &Path, arch: Arch) -> io::Result<()> {
             }
             cpio.tree("bundle", runtime, machine)?;
         }
+    }
+    for (dest, bytes) in &tools {
+        cpio.file(dest, 0o755, bytes);
     }
     let path = arch.guest_out(root)?.join("initramfs.cpio");
     fs::write(&path, cpio.finish())?;
@@ -252,6 +313,132 @@ fn qemu(root: &Path, arch: Arch) -> io::Result<()> {
     let bin = out.join("qemu-aarch64");
     println!("{} ({} KiB)", bin.display(), fs::metadata(&bin)?.len() / 1024);
     Ok(())
+}
+
+/// Fetches, SHA-256 checks and extracts the pinned Alpine `e2fsck`, `resize2fs`
+/// and musl runtime closure for `arch` into `(dest_in_initramfs, bytes)` pairs.
+fn guest_fs_tools(root: &Path, arch: Arch) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
+    let (alpine_arch, pins) = match arch {
+        Arch::Arm64 => ("aarch64", cli_pins::GUEST_FS_TOOLS_AARCH64),
+        Arch::X86_64 => ("x86_64", cli_pins::GUEST_FS_TOOLS_X86_64),
+    };
+    let cache = shared_cli_cache(root)
+        .join(format!("alpine-{}", cli_pins::ALPINE_GUEST_BRANCH))
+        .join(alpine_arch);
+    let mut out = Vec::new();
+    for pin in pins {
+        let apk = fetch(&cache, pin.apk, &cli_pins::alpine_main_apk_url(alpine_arch, pin.apk))?;
+        verify(&apk, pin.sha256)?;
+        let tar_bytes = gunzip_all(&apk)?;
+        for &(src_member, dest) in pin.files {
+            let bytes = tar_extract_file(&tar_bytes, src_member)
+                .ok_or_else(|| io::Error::other(format!("{}: missing member {src_member}", apk.display())))?;
+            out.push((dest, bytes));
+        }
+    }
+    Ok(out)
+}
+
+/// Decompresses all concatenated gzip streams of `path` (such as an Alpine `.apk`).
+fn gunzip_all(path: &Path) -> io::Result<Vec<u8>> {
+    let out = Command::new("gzip").args(["-dc"]).arg(path).output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "gzip -dc {} failed: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// Extracts a regular file `wanted` from a USTAR/PAX tar byte slice.
+fn tar_extract_file(tar: &[u8], wanted: &str) -> Option<Vec<u8>> {
+    let wanted = wanted.trim_start_matches("./");
+    let mut pos = 0usize;
+    let mut pax_path: Option<String> = None;
+    let mut gnu_long_name: Option<String> = None;
+    while pos + 512 <= tar.len() {
+        let hdr = &tar[pos..pos + 512];
+        pos += 512;
+        if hdr.iter().all(|&b| b == 0) {
+            break;
+        }
+        let size = parse_tar_octal(&hdr[124..136])?;
+        let padded = size.checked_add(511)? & !511;
+        let data = tar.get(pos..pos.checked_add(size)?)?;
+        pos = pos.checked_add(padded)?;
+        let typeflag = hdr[156];
+        if typeflag == b'x' {
+            pax_path = parse_pax_path(data);
+            continue;
+        }
+        if typeflag == b'L' {
+            let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+            gnu_long_name = std::str::from_utf8(&data[..end]).ok().map(str::to_owned);
+            continue;
+        }
+        if typeflag == b'g' {
+            continue;
+        }
+        // A name that is not UTF-8 cannot be `wanted`: skip that member, not the search.
+        let Some(raw_name) = pax_path.take().or_else(|| gnu_long_name.take()).or_else(|| parse_ustar_name(hdr)) else {
+            continue;
+        };
+        let clean = raw_name.trim_start_matches("./");
+        if matches!(typeflag, 0 | b'0') && clean == wanted {
+            return Some(data.to_vec());
+        }
+    }
+    None
+}
+
+fn parse_tar_octal(field: &[u8]) -> Option<usize> {
+    if field.first().copied() == Some(0x80) {
+        let mut n = 0usize;
+        for &b in &field[1..] {
+            // checked_shl only checks the shift count; checked_mul reports a value past usize.
+            n = n.checked_mul(256)?.checked_add(usize::from(b))?;
+        }
+        return Some(n);
+    }
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    let text = std::str::from_utf8(&field[..end]).ok()?.trim();
+    // from_str_radix would take a leading '+', which tar's octal fields never carry.
+    if text.is_empty() { Some(0) } else if text.starts_with('+') { None } else { usize::from_str_radix(text, 8).ok() }
+}
+
+fn parse_ustar_name(hdr: &[u8]) -> Option<String> {
+    fn nul_str(b: &[u8]) -> Option<&str> {
+        let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        std::str::from_utf8(&b[..end]).ok()
+    }
+    let name = nul_str(&hdr[..100])?;
+    let is_ustar = &hdr[257..262] == b"ustar";
+    let prefix = if is_ustar { nul_str(&hdr[345..500])? } else { "" };
+    if prefix.is_empty() {
+        Some(name.to_owned())
+    } else {
+        Some(format!("{prefix}/{name}"))
+    }
+}
+
+fn parse_pax_path(mut data: &[u8]) -> Option<String> {
+    let mut found = None;
+    while !data.is_empty() {
+        let sp = data.iter().position(|&b| b == b' ')?;
+        let len: usize = std::str::from_utf8(&data[..sp]).ok()?.parse().ok()?;
+        if len <= sp + 1 || len > data.len() {
+            break;
+        }
+        let rec = &data[sp + 1..len];
+        let rec = rec.strip_suffix(b"\n").unwrap_or(rec);
+        if let Some(val) = rec.strip_prefix(b"path=") {
+            found = std::str::from_utf8(val).ok().map(str::to_owned);
+        }
+        data = &data[len..];
+    }
+    found
 }
 
 /// The arm64 kernel builds in the cached tree in the `asagiri-kbuild` volume;
@@ -301,41 +488,84 @@ fn disk(root: &Path) -> io::Result<()> {
         "-c",
         "set -e; apt-get update -qq >/dev/null && apt-get install -y -qq e2fsprogs >/dev/null; \
          rm -f /out/data.img; truncate -s 64G /out/data.img; \
-         mkfs.ext4 -q -F -m 0 -L asagiri-data -E lazy_itable_init=1,lazy_journal_init=1 /out/data.img",
+         mkfs.ext4 -q -F -m 0 -O ^sparse_super2 -L asagiri-data -E lazy_itable_init=1,lazy_journal_init=1 /out/data.img",
     ]))?;
-    let meta = fs::metadata(out.join("data.img"))?;
-    println!("{} ({} GiB sparse)", out.join("data.img").display(), meta.len() >> 30);
+    let img = out.join("data.img");
+    verify_ext4_template(&img)?;
+    let meta = fs::metadata(&img)?;
+    println!("{} ({} GiB sparse)", img.display(), meta.len() >> 30);
     Ok(())
 }
 
-fn host(root: &Path, arch: Arch) -> io::Result<()> {
+/// Verifies that a freshly formatted `data.img` has a clean ext4 superblock
+/// with `resize_inode` enabled and `sparse_super2` disabled (so both offline
+/// `resize2fs` and online `EXT4_IOC_RESIZE_FS` work).
+fn verify_ext4_template(path: &Path) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path)?;
+    f.seek(SeekFrom::Start(1024))?;
+    let mut sb = [0u8; 1024];
+    f.read_exact(&mut sb)?;
+    check_ext4_template_superblock(&sb, path)
+}
+
+fn check_ext4_template_superblock(sb: &[u8; 1024], path: &Path) -> io::Result<()> {
+    let why = match ext4_template_flaw(sb) {
+        None => return Ok(()),
+        Some(Ext4Flaw::BadMagic(magic)) => format!("unexpected ext4 superblock magic 0x{magic:04x}"),
+        Some(Ext4Flaw::ErrorState(state)) => format!("ext4 template superblock has error state 0x{state:04x}"),
+        Some(Ext4Flaw::SparseSuper2(compat)) => format!("ext4 template must not enable sparse_super2 (compat 0x{compat:08x})"),
+        Some(Ext4Flaw::NoResizeInode(compat)) => format!("ext4 template is missing resize_inode (compat 0x{compat:08x})"),
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: {why}", path.display())))
+}
+
+const MACOS_MIN_VERSION: &str = "12.3";
+
+fn host(root: &Path, arch: Arch, profile: Profile) -> io::Result<()> {
     let mut build = Command::new(env!("CARGO"));
-    build.current_dir(root).args(["build", "--release", "-p", "asagiri"]);
+    build.current_dir(root).arg("build").args(profile.cargo_args()).args(["-p", "asagiri"]);
+    if cfg!(target_os = "macos") {
+        // Match the minimum supported macOS version for C/C++ build scripts (cc, ring) as well as rustc.
+        build.env("MACOSX_DEPLOYMENT_TARGET", MACOS_MIN_VERSION);
+    }
     if !arch.native() {
         build.args(["--target", arch.host_target()]);
     }
     run(&mut build)?;
-    let bin = arch.host_bin(root);
+    let bin = arch.host_bin(root, profile);
+    let socket_helper = arch.socket_helper_bin(root, profile);
     if cfg!(target_os = "macos") {
         // Virtualization.framework refuses to start a VM without this entitlement.
         run(Command::new("codesign").args(["--force", "--sign", "-", "--entitlements"])
             .arg(root.join("crates/asagiri/asagiri.entitlements"))
             .arg(&bin))?;
+        run(Command::new("codesign")
+            .args(["--force", "--sign", "-", "--identifier", "dev.asagiri.docker-socket"])
+            .arg(&socket_helper))?;
     }
     println!("{} ({} KiB)", bin.display(), fs::metadata(&bin)?.len() / 1024);
     Ok(())
 }
 
+/// The containerd and CRI code in crates/asagiri-api-proto/src/gen, from its
+/// protos. The generator is a workspace of its own, so ordinary builds never
+/// compile protox or prost-build; the generated files are checked in.
+fn protos(root: &Path) -> io::Result<()> {
+    run(Command::new(env!("CARGO")).args(["run", "--quiet", "--locked", "--manifest-path"]).arg(root.join("crates/asagiri-api-proto/codegen/Cargo.toml")))
+}
+
 /// The Linux host build: native, in a Rust container, so C dependencies
 /// (ring) find a compiler. The cargo registry is cached in a volume.
 /// `--arch amd64` builds x86-64 binaries (on Apple silicon the container
-/// runs under Rosetta), for Linux PCs and WSL2 on Windows.
-fn linux(root: &Path) -> io::Result<()> {
+/// runs under Rosetta), for Linux PCs and WSL2 on Windows. `linux-dev`
+/// builds with the fast profile, into target/linux/fast.
+fn linux(root: &Path, profile: Profile) -> io::Result<()> {
     let amd64 = std::env::args().skip(2).collect::<Vec<_>>().windows(2).any(|w| w[0] == "--arch" && (w[1] == "amd64" || w[1] == "x86_64"));
-    linux_build(root, amd64)
+    linux_build(root, amd64, profile)
 }
 
-fn linux_build(root: &Path, amd64: bool) -> io::Result<()> {
+fn linux_build(root: &Path, amd64: bool, profile: Profile) -> io::Result<()> {
     let (platform, out, cache) = if amd64 { ("linux/amd64", "linux-x86_64", "asagiri-cargo-amd64") } else { ("linux/arm64", "linux", "asagiri-cargo") };
     run(Command::new("docker").args(["run", "--rm", "--platform", platform, "-v"]).arg(format!("{}:/src", root.display())).args([
         "-v",
@@ -350,10 +580,10 @@ fn linux_build(root: &Path, amd64: bool) -> io::Result<()> {
         "rust:1-alpine",
         "sh",
         "-c",
-        "apk add -q musl-dev && cargo build --release -p asagiri -p asagiri-init",
+        &format!("apk add -q musl-dev && cargo build --profile {} -p asagiri -p asagiri-init", profile.dir()),
     ]))?;
     for b in ["asagiri", "asagiri-init"] {
-        let p = root.join("target").join(out).join("release").join(b);
+        let p = root.join("target").join(out).join(profile.dir()).join(b);
         println!("{} ({} KiB)", p.display(), fs::metadata(&p)?.len() / 1024);
     }
     Ok(())
@@ -432,7 +662,8 @@ fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
     // The static (musl) engine, which runs in Asagiri Linux and in Ubuntu, and
     // Asagiri Linux itself (scripts/asagiri-linux.sh), built in WSL: on Windows,
     // a user distro with Rust installed. zig cross-compiles, so
-    // either architecture builds in either WSL.
+    // either architecture builds in either WSL. `windows-dev` builds the
+    // engine with the fast profile; the release bundle with the release one.
     // Release CI builds and tests the Linux engine on a native Linux runner.
     // Reuse that job's complete input bundle without needing WSL on the
     // Windows packaging runner. Local builds keep the WSL path below.
@@ -451,7 +682,12 @@ fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
         fs::create_dir_all(&linux)?;
         let distro = wsl::distro()?;
         let (src, out_dir) = (wsl::path(&distro, root)?, wsl::path(&distro, &linux)?);
-        run(wsl::command(&distro, "bash").args([&format!("{src}/scripts/windows-engine.sh"), &src, &out_dir, arch.linux()]))?;
+        let profile = if debug { Profile::Fast } else { Profile::Release };
+        run(wsl::command(&distro, "bash").args([&format!("{src}/scripts/windows-engine.sh"), &src, &out_dir, arch.linux(), profile.dir()]))?;
+        // A locally built asagiri-forge, if there is one; nothing is downloaded.
+        if let Some(forge_bin) = find_forge_for(root, &format!("{}-unknown-linux-musl", arch.linux()), profile, false) {
+            fs::copy(&forge_bin, linux.join("asagiri-forge"))?;
+        }
         run(wsl::command(&distro, "sh").args([&format!("{src}/scripts/asagiri-linux.sh"), &src, &out_dir, &format!("{out_dir}/asagiri-linux.tar.gz"), arch.linux()]))?;
     }
     // Assemble the bundle first: the engine, Asagiri Linux, the docker CLI,
@@ -463,6 +699,10 @@ fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
     fs::create_dir_all(out.join("bin/cli-plugins"))?;
     for b in ["asagiri", "asagiri-init", "asagiri-linux.tar.gz"] {
         fs::copy(linux.join(b), out.join(b))?;
+    }
+    let has_forge = linux.join("asagiri-forge").is_file();
+    if has_forge {
+        fs::copy(linux.join("asagiri-forge"), out.join("asagiri-forge"))?;
     }
     let cache = root.join("target/cli-cache");
     if arch == WinArch::Arm64 {
@@ -514,7 +754,10 @@ fn windows(root: &Path, debug: bool, arch: WinArch) -> io::Result<()> {
     fs::copy(windows_exe(root, debug, arch, "asagiri", None)?, out.join("bin/asagiri.exe"))?;
 
     // `name=sha256;…` for every file setup uses or asagiri-win runs, embedded in asagiri-win.exe.
-    let hashed = ["asagiri", "asagiri-init", "asagiri-linux.tar.gz", "install.sh", "asagiri.ps1", "setup-tools.ps1", "asagiri-admin.ps1", "bin/docker.exe", "bin/asagiri.exe", "bin/cli-plugins/docker-compose.exe", "bin/cli-plugins/docker-buildx.exe"];
+    let mut hashed = vec!["asagiri", "asagiri-init", "asagiri-linux.tar.gz", "install.sh", "asagiri.ps1", "setup-tools.ps1", "asagiri-admin.ps1", "bin/docker.exe", "bin/asagiri.exe", "bin/cli-plugins/docker-compose.exe", "bin/cli-plugins/docker-buildx.exe"];
+    if has_forge {
+        hashed.push("asagiri-forge");
+    }
     let mut manifest = Vec::new();
     for f in hashed {
         manifest.push(format!("{f}={}", sha256(&out.join(f))?));
@@ -706,6 +949,9 @@ fn msi(root: &Path, arch: WinArch) -> io::Result<()> {
     if drawn {
         wix.arg("-d").arg(format!("Assets={}", assets.display()));
     }
+    if bundle.join("asagiri-forge").is_file() {
+        wix.arg("-d").arg("HasForge=1");
+    }
     run(wix.args(["-loc", "asagiri.wxl", "-o"]).arg(&out).arg("asagiri.wxs"))?;
     // The update feed entry asagiri-win reads (crates/asagiri-win/src/update.rs),
     // as `release` writes the Mac's.
@@ -725,18 +971,98 @@ fn msi(root: &Path, arch: WinArch) -> io::Result<()> {
 /// as download.docker.com served it), checked before anything is bundled.
 #[path = "../../crates/asagiri/src/cli_pins.rs"]
 mod cli_pins;
+mod ext4_template_flaw;
+mod guest_elf;
+mod json_escape_bytes;
+mod macho;
+use ext4_template_flaw::{Ext4Flaw, ext4_template_flaw};
+use guest_elf::guest_elf;
+use json_escape_bytes::json_escape_bytes;
 use cli_pins::{WIN_ARM64_BUILDX, WIN_ARM64_COMPOSE, WIN_ARM64_DOCKER_SRC, WIN_BUILDX, WIN_COMPOSE, WIN_DOCKER_CLI};
 
 /// Downloads `url` into the cache once; returns the cached path.
+/// Where a Mac architecture's CLI downloads are kept. Intel downloads have a
+/// folder of their own: the docker tarball has the same name for both
+/// architectures. The cache is one every checkout shares (each file is
+/// checked against its pinned SHA-256), so a new worktree doesn't fetch the
+/// same 150 MB again.
+fn mac_cli_cache(root: &Path, arch: Arch) -> PathBuf {
+    shared_cli_cache(root).join(if arch == Arch::X86_64 { "x86_64" } else { "arm64" })
+}
+
+/// The docker CLI and Compose the Mac app ships (cli_pins.rs), each checked
+/// against its pinned SHA-256: the `docker` binary, unpacked in this
+/// checkout, and the Compose plugin in the download cache.
+fn mac_docker_and_compose(root: &Path, arch: Arch) -> io::Result<(PathBuf, PathBuf)> {
+    let cache = mac_cli_cache(root, arch);
+    let mac = arch.cli();
+    let [(docker_v, docker_sum), (compose_v, compose_sum), _] = mac.tools();
+    let tgz = fetch(&cache, &format!("docker-{docker_v}.tgz"), &mac.docker_url(docker_v))?;
+    verify(&tgz, docker_sum)?;
+    let unpacked = root.join(if arch == Arch::X86_64 { "target/cli-unpacked/x86_64" } else { "target/cli-unpacked/arm64" });
+    fs::create_dir_all(&unpacked)?;
+    run(Command::new("tar").args(["-xzf"]).arg(&tgz).arg("-C").arg(&unpacked).arg("docker/docker"))?;
+    let compose = fetch(&cache, &format!("docker-compose-darwin-{}-{compose_v}", mac.compose_arch()), &mac.compose_url(compose_v))?;
+    verify(&compose, compose_sum)?;
+    Ok((unpacked.join("docker/docker"), compose))
+}
+
+/// `mac-docker <folder>`: that docker CLI as `<folder>/bin/docker` and that
+/// Compose as `<folder>/cli-plugins/docker-compose`, so a test run finds them
+/// with `<folder>/bin` on PATH and DOCKER_CONFIG=`<folder>`. Nothing outside
+/// the folder is touched.
+fn mac_docker(root: &Path, arch: Arch, folder: &Path) -> io::Result<()> {
+    let (docker, compose) = mac_docker_and_compose(root, arch)?;
+    for (from, to) in [(docker, "bin/docker"), (compose, "cli-plugins/docker-compose")] {
+        let to = folder.join(to);
+        fs::create_dir_all(to.parent().expect("a file in a folder"))?;
+        fs::copy(from, &to)?;
+        run(Command::new("chmod").arg("755").arg(&to))?;
+    }
+    Ok(())
+}
+
+/// The folder a task was given: its first argument that is neither `--arch`
+/// nor the value after it.
+fn folder_arg(args: &[String]) -> Option<&str> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--arch" {
+            i += 2;
+        } else {
+            return Some(&args[i]);
+        }
+    }
+    None
+}
+
 fn fetch(cache: &Path, name: &str, url: &str) -> io::Result<PathBuf> {
     let path = cache.join(name);
     if !path.is_file() {
         fs::create_dir_all(cache)?;
-        let tmp = cache.join(format!("{name}.part"));
-        run(Command::new("curl").args(["-fsSL", "--retry", "3", "-o"]).arg(&tmp).arg(url))?;
+        // Per process: two checkouts filling the shared cache at once each
+        // write their own part, and the rename is atomic.
+        let tmp = cache.join(format!("{name}.{}.part", std::process::id()));
+        run(Command::new("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "-o"]).arg(&tmp).arg(url))?;
         fs::rename(&tmp, &path)?;
     }
     Ok(path)
+}
+
+/// The download cache all checkouts share: `ASAGIRI_CLI_CACHE`, else the user's
+/// cache folder (~/Library/Caches/asagiri-build/cli on a Mac,
+/// $XDG_CACHE_HOME or ~/.cache/asagiri-build/cli elsewhere), else target/cli-cache.
+fn shared_cli_cache(root: &Path) -> PathBuf {
+    if let Some(dir) = std::env::var_os("ASAGIRI_CLI_CACHE").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Library/Caches"))
+    } else {
+        std::env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| home.map(|h| h.join(".cache")))
+    };
+    base.map_or_else(|| root.join("target/cli-cache"), |b| b.join("asagiri-build/cli"))
 }
 
 fn sha256(path: &Path) -> io::Result<String> {
@@ -760,11 +1086,30 @@ fn verify(file: &Path, want: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn find_forge_for(root: &Path, target: &str, profile: Profile, native: bool) -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("ASAGIRI_FORGE_BIN").filter(|p| !p.is_empty()).map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(explicit);
+    }
+    let target_base = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
+    let p = profile.dir();
+    let mut candidates = vec![target_base.join(target).join(p).join("asagiri-forge")];
+    if native {
+        candidates.push(target_base.join(p).join("asagiri-forge"));
+        candidates.push(target_base.join("release/asagiri-forge"));
+    }
+    candidates.into_iter().find(|c| c.is_file())
+}
+
+fn find_forge_bin(root: &Path, arch: Arch, profile: Profile) -> Option<PathBuf> {
+    find_forge_for(root, arch.host_target(), profile, arch.native())
+}
+
 /// target/Asagiri.app, signed with the virtualization entitlement. `lite`:
 /// target/lite/Asagiri.app, without the docker CLI, Compose and buildx, which
 /// Asagiri Lite downloads on first launch (src/tools.rs).
-fn app(root: &Path, arch: Arch, lite: bool) -> io::Result<PathBuf> {
-    host(root, arch)?;
+fn app(root: &Path, arch: Arch, lite: bool, profile: Profile) -> io::Result<PathBuf> {
+    guest(root, arch)?;
+    host(root, arch, profile)?;
     let version = env!("CARGO_PKG_VERSION");
     // Apple's version fields stay numeric. AsagiriVersion retains the full
     // release identity for preview updates and package verification.
@@ -773,13 +1118,15 @@ fn app(root: &Path, arch: Arch, lite: bool) -> io::Result<PathBuf> {
     let _ = fs::remove_dir_all(&app);
     let contents = app.join("Contents");
     let (macos, res) = (contents.join("MacOS"), contents.join("Resources"));
-    for d in [&macos, &res.join("guest")] {
+    for d in [&macos, &res.join("guest"), &res.join("bin")] {
         fs::create_dir_all(d)?;
     }
     if !lite {
         fs::create_dir_all(res.join("bin/cli-plugins"))?;
     }
-    fs::copy(arch.host_bin(root), macos.join("asagiri"))?;
+    fs::copy(arch.host_bin(root, profile), macos.join("asagiri"))?;
+    fs::copy(arch.socket_helper_bin(root, profile), res.join("bin/asagiri-docker-socket"))?;
+    run(Command::new("chmod").arg("755").arg(res.join("bin/asagiri-docker-socket")))?;
     // In Resources, not loose in Contents: codesign refuses a file there
     // ("code object is not signed at all ... In subcomponent: Contents/LICENSE").
     fs::copy(root.join("LICENSE"), res.join("LICENSE"))?;
@@ -808,24 +1155,23 @@ fn app(root: &Path, arch: Arch, lite: bool) -> io::Result<PathBuf> {
     run(Command::new("tar").args(["-cSzf"]).arg(res.join("guest/data.img.tgz")).arg("-C").arg(Arch::Arm64.guest_out(root)?).arg("data.img"))?;
 
     if !lite {
-        // Intel downloads in their own folder: the docker tarball has the
-        // same name for both architectures.
-        let cache = root.join(if arch == Arch::X86_64 { "target/cli-cache/x86_64" } else { "target/cli-cache" });
-        let mac = arch.cli();
-        let [(docker_v, docker_sum), (compose_v, compose_sum), (buildx_v, buildx_sum)] = mac.tools();
-        let tgz = fetch(&cache, &format!("docker-{docker_v}.tgz"), &mac.docker_url(docker_v))?;
-        verify(&tgz, docker_sum)?;
-        run(Command::new("tar").args(["-xzf"]).arg(&tgz).arg("-C").arg(&cache).arg("docker/docker"))?;
-        fs::copy(cache.join("docker/docker"), res.join("bin/docker"))?;
-        let compose = fetch(&cache, &format!("docker-compose-darwin-{}-{compose_v}", mac.compose_arch()), &mac.compose_url(compose_v))?;
-        verify(&compose, compose_sum)?;
+        let (docker, compose) = mac_docker_and_compose(root, arch)?;
+        fs::copy(&docker, res.join("bin/docker"))?;
         fs::copy(&compose, res.join("bin/cli-plugins/docker-compose"))?;
-        let buildx = fetch(&cache, &mac.buildx_name(buildx_v), &mac.buildx_url(buildx_v))?;
+        let mac = arch.cli();
+        let (buildx_v, buildx_sum) = mac.tools()[2];
+        let buildx = fetch(&mac_cli_cache(root, arch), &mac.buildx_name(buildx_v), &mac.buildx_url(buildx_v))?;
         verify(&buildx, buildx_sum)?;
         fs::copy(&buildx, res.join("bin/cli-plugins/docker-buildx"))?;
         for f in ["bin/docker", "bin/cli-plugins/docker-compose", "bin/cli-plugins/docker-buildx"] {
             run(Command::new("chmod").arg("755").arg(res.join(f)))?;
         }
+    }
+    // A locally built asagiri-forge, if there is one; nothing is downloaded.
+    if let Some(forge_bin) = find_forge_bin(root, arch, profile) {
+        fs::create_dir_all(res.join("bin"))?;
+        fs::copy(&forge_bin, res.join("bin/asagiri-forge"))?;
+        run(Command::new("chmod").arg("755").arg(res.join("bin/asagiri-forge")))?;
     }
 
     // The icon, from the brand PNGs.
@@ -857,7 +1203,7 @@ fn app(root: &Path, arch: Arch, lite: bool) -> io::Result<PathBuf> {
   <key>CFBundleShortVersionString</key><string>{plain}</string>
   <key>CFBundleVersion</key><string>{plain}</string>
   <key>AsagiriVersion</key><string>{version}</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>{MACOS_MIN_VERSION}</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Asagiri lets containers reach devices and services on your network, and serves the ports they publish.</string>
@@ -871,7 +1217,7 @@ fn app(root: &Path, arch: Arch, lite: bool) -> io::Result<PathBuf> {
 "#
         ),
     )?;
-    sign_app(root, &app, arch, lite)?;
+    sign_app(root, &app, arch, lite, profile)?;
     let size = Command::new("du").args(["-sh"]).arg(&app).output()?;
     println!("{} ({})", app.display(), String::from_utf8_lossy(&size.stdout).split_whitespace().next().unwrap_or("?"));
     Ok(app)
@@ -900,22 +1246,43 @@ fn app_dev(root: &Path, built: &Path, feature: Option<&str>) -> io::Result<()> {
         .replace("<string>dev.asagiri.app</string>", &format!("<string>{id}</string>"));
     fs::write(contents.join("Info.plist"), plist)?;
 
-    let png = root.join("target/asagiri-dev-icon.png");
-    run(Command::new("swift").arg(root.join("xtask/dev-icon.swift")).arg(root.join("brand/icon/png/asagiri-app-icon-1024.png")).arg(&png).arg(&band))?;
-    let iconset = root.join("target/AsagiriDev.iconset");
-    let _ = fs::remove_dir_all(&iconset);
-    fs::create_dir_all(&iconset)?;
-    for (size, scale) in [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)] {
-        let name = if scale == 1 { format!("icon_{size}x{size}.png") } else { format!("icon_{size}x{size}@2x.png") };
-        let px = (size * scale).to_string();
-        run(Command::new("sips").args(["-z", &px, &px]).arg(&png).arg("--out").arg(iconset.join(name)).stdout(std::process::Stdio::null()))?;
+    // The banded icon is drawn once per band and kept: the Swift script and
+    // ten resizes take seconds, and the icon only changes with its inputs.
+    let icns = root.join(format!("target/dev-icon-{band}.icns"));
+    let (script, source) = (root.join("xtask/dev-icon.swift"), root.join("brand/icon/png/asagiri-app-icon-1024.png"));
+    let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    if modified(&icns).is_none_or(|i| [&script, &source].iter().any(|p| modified(p).is_none_or(|m| m > i))) {
+        let png = root.join("target/dev-icon.png");
+        run(Command::new("swift").arg(&script).arg(&source).arg(&png).arg(&band))?;
+        let iconset = root.join("target/AsagiriDev.iconset");
+        let _ = fs::remove_dir_all(&iconset);
+        fs::create_dir_all(&iconset)?;
+        for (size, scale) in [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)] {
+            let name = if scale == 1 { format!("icon_{size}x{size}.png") } else { format!("icon_{size}x{size}@2x.png") };
+            let px = (size * scale).to_string();
+            run(Command::new("sips").args(["-z", &px, &px]).arg(&png).arg("--out").arg(iconset.join(name)).stdout(std::process::Stdio::null()))?;
+        }
+        run(Command::new("iconutil").args(["-c", "icns", "-o"]).arg(&icns).arg(&iconset))?;
+        fs::remove_dir_all(&iconset)?;
     }
-    run(Command::new("iconutil").args(["-c", "icns", "-o"]).arg(contents.join("Resources/Asagiri.icns")).arg(&iconset))?;
-    fs::remove_dir_all(&iconset)?;
+    fs::copy(&icns, contents.join("Resources/Asagiri.icns"))?;
+
+    // An executable UUID of its own (macho.rs): macOS's Local Network
+    // permission follows it, and the copies of one build would share it.
+    let exe = contents.join("MacOS/asagiri");
+    let mut bin = fs::read(&exe)?;
+    macho::restamp_uuid(&mut bin, &id)?;
+    fs::write(&exe, &bin)?;
 
     let identity = signing_identity();
     let entitlements = root.join("crates/asagiri/asagiri.entitlements");
-    for target in [contents.join("MacOS/asagiri"), app.clone()] {
+    let socket_helper = contents.join("Resources/bin/asagiri-docker-socket");
+    if socket_helper.is_file() {
+        run(Command::new("codesign")
+            .args(["--force", "--sign", &identity, "--identifier", "dev.asagiri.docker-socket"])
+            .arg(&socket_helper))?;
+    }
+    for target in [exe, app.clone()] {
         run(Command::new("codesign").args(["--force", "--sign", &identity, "--entitlements"]).arg(&entitlements).arg(target))?;
     }
     run(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(&app))?;
@@ -963,19 +1330,33 @@ fn sign(identity: &str, entitlements: Option<&Path>) -> Command {
 /// Signs an app `app` built (here, or on a Mac without the Developer ID
 /// identity, such as the Intel CI Mac), and notarizes it if
 /// ASAGIRI_NOTARY_PROFILE names a profile.
-fn sign_app(root: &Path, app: &Path, arch: Arch, lite: bool) -> io::Result<()> {
+fn sign_app(root: &Path, app: &Path, arch: Arch, lite: bool, profile: Profile) -> io::Result<()> {
     let (macos, res) = (app.join("Contents/MacOS"), app.join("Contents/Resources"));
     // Inside out: the helper binaries first, then the app with the
-    // entitlement Virtualization.framework requires.
-    let identity = signing_identity();
+    // entitlement Virtualization.framework requires. A feature build is
+    // never notarized, so it is signed ad hoc: no hardened runtime and no
+    // timestamp, which asks Apple's server once per file. app_dev signs the
+    // finished app with the identity afterwards.
+    let identity = if profile == Profile::Fast { "-".to_owned() } else { signing_identity() };
     if !lite {
         for f in ["bin/docker", "bin/cli-plugins/docker-compose", "bin/cli-plugins/docker-buildx"] {
             run(sign(&identity, None).arg(res.join(f)))?;
         }
     }
+    if res.join("bin/asagiri-forge").is_file() {
+        run(sign(&identity, None).arg(res.join("bin/asagiri-forge")))?;
+    }
+    if res.join("bin/asagiri-docker-socket").is_file() {
+        run(sign(&identity, None)
+            .args(["--identifier", "dev.asagiri.docker-socket"])
+            .arg(res.join("bin/asagiri-docker-socket")))?;
+    }
     run(sign(&identity, Some(&root.join("crates/asagiri/asagiri.entitlements"))).arg(macos.join("asagiri")))?;
     run(sign(&identity, Some(&root.join("crates/asagiri/asagiri.entitlements"))).arg(app))?;
     run(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(app))?;
+    if profile == Profile::Fast {
+        return Ok(());
+    }
     println!("signed: {}", if identity == "-" { "ad hoc (no Developer ID identity found)" } else { identity.as_str() });
     if let Some(profile) = std::env::var("ASAGIRI_NOTARY_PROFILE").ok().filter(|p| !p.is_empty()) {
         notarize(root, app, &profile, arch, lite)?;
@@ -1026,25 +1407,194 @@ fn notarize(root: &Path, app: &Path, profile: &str, arch: Arch, lite: bool) -> i
 }
 
 /// A string's JSON form, without the quotes.
+///
+/// Every escape is ASCII and replaces one ASCII byte, and a UTF-8 sequence's
+/// bytes are all 0x80 or above and copied, so the result is UTF-8 again.
 fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out += "\\\"",
-            '\\' => out += "\\\\",
-            '\n' => out += "\\n",
-            '\r' => out += "\\r",
-            '\t' => out += "\\t",
-            c if (c as u32) < 0x20 => out += &format!("\\u{:04x}", c as u32),
-            c => out.push(c),
+    String::from_utf8(json_escape_bytes(s.as_bytes())).expect("JSON escaping keeps UTF-8 intact")
+}
+
+/// A release's announcement as the feed carries it: the file's JSON object,
+/// as written. It is checked to be whole JSON first: the feed is one JSON
+/// file, and a broken announcement would break updates for everyone.
+fn announce_json(text: &str) -> Result<&str, String> {
+    let t = text.trim();
+    let b = t.as_bytes();
+    if b.first() != Some(&b'{') {
+        return Err("an announcement is a JSON object".into());
+    }
+    let end = json_value(b, 0, 0)?;
+    if end != b.len() {
+        return Err(format!("text after the JSON object, at byte {end}"));
+    }
+    if !(t.contains("\"blocks\"") && (t.contains("\"narrow\"") || t.contains("\"wide\""))) {
+        return Err("an announcement has \"style\" (\"narrow\" or \"wide\") and \"blocks\"".into());
+    }
+    Ok(t)
+}
+
+/// Reads one JSON value starting at `i` and returns where it ends. xtask has
+/// no dependencies, so this is the whole reader: enough to say the text is
+/// JSON, nothing more.
+fn json_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
+    let ws = |mut i: usize| {
+        while b.get(i).is_some_and(|c| b" \t\r\n".contains(c)) {
+            i += 1;
+        }
+        i
+    };
+    let bad = |i: usize| format!("not JSON at byte {i}");
+    if depth > 32 {
+        return Err("nested too deep".into());
+    }
+    let i = ws(i);
+    match b.get(i) {
+        Some(b'{') | Some(b'[') => {
+            let (object, close) = (b[i] == b'{', if b[i] == b'{' { b'}' } else { b']' });
+            let mut j = ws(i + 1);
+            if b.get(j) == Some(&close) {
+                return Ok(j + 1);
+            }
+            loop {
+                if object {
+                    if b.get(j) != Some(&b'"') {
+                        return Err(bad(j));
+                    }
+                    j = ws(json_value(b, j, depth + 1)?);
+                    if b.get(j) != Some(&b':') {
+                        return Err(bad(j));
+                    }
+                    j += 1;
+                }
+                j = ws(json_value(b, j, depth + 1)?);
+                match b.get(j) {
+                    Some(b',') => j = ws(j + 1),
+                    Some(c) if *c == close => return Ok(j + 1),
+                    _ => return Err(bad(j)),
+                }
+            }
+        }
+        Some(b'"') => {
+            let mut j = i + 1;
+            loop {
+                match b.get(j) {
+                    Some(b'"') => return Ok(j + 1),
+                    Some(b'\\') => match b.get(j + 1) {
+                        // A UTF-16 surrogate escape is whole only as a high one
+                        // followed by a low one; the feed's readers refuse the rest.
+                        Some(b'u') => match json_hex4(b, j + 2).ok_or_else(|| bad(j))? {
+                            0xd800..=0xdbff => {
+                                let low = if b.get(j + 6..j + 8) == Some(&b"\\u"[..]) { json_hex4(b, j + 8) } else { None };
+                                if !low.is_some_and(|l| (0xdc00..=0xdfff).contains(&l)) {
+                                    return Err(bad(j));
+                                }
+                                j += 12;
+                            }
+                            0xdc00..=0xdfff => return Err(bad(j)),
+                            _ => j += 6,
+                        },
+                        Some(c) if b"\"\\/bfnrt".contains(c) => j += 2,
+                        _ => return Err(bad(j)),
+                    },
+                    Some(c) if *c >= 0x20 => j += 1,
+                    _ => return Err(bad(j)),
+                }
+            }
+        }
+        Some(_) => {
+            for word in [&b"true"[..], b"false", b"null"] {
+                if b[i..].starts_with(word) {
+                    return Ok(i + word.len());
+                }
+            }
+            let mut j = i + usize::from(b[i] == b'-');
+            let digits = |mut j: usize| {
+                let from = j;
+                while b.get(j).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                }
+                (j > from).then_some(j)
+            };
+            let int = j;
+            j = digits(j).ok_or_else(|| bad(i))?;
+            // JSON's integer part is 0 or starts with 1-9: the feed's readers refuse 007.
+            if b[int] == b'0' && j > int + 1 {
+                return Err(bad(int));
+            }
+            if b.get(j) == Some(&b'.') {
+                j = digits(j + 1).ok_or_else(|| bad(j))?;
+            }
+            if b.get(j).is_some_and(|c| *c == b'e' || *c == b'E') {
+                let k = j + 1 + usize::from(b.get(j + 1).is_some_and(|c| *c == b'+' || *c == b'-'));
+                j = digits(k).ok_or_else(|| bad(j))?;
+            }
+            Ok(j)
+        }
+        None => Err(bad(i)),
+    }
+}
+
+/// The UTF-16 code unit of the four hex digits at `at` in a JSON `\u` escape.
+fn json_hex4(b: &[u8], at: usize) -> Option<u16> {
+    b.get(at..at.checked_add(4)?)?
+        .iter()
+        .try_fold(0u16, |unit, &c| Some((unit << 4) | char::from(c).to_digit(16)? as u16))
+}
+
+#[cfg(test)]
+mod announce_tests {
+    use super::announce_json;
+
+    #[test]
+    fn an_announcement_is_whole_json_with_a_style_and_blocks() {
+        let good = r#" {"style": "wide", "blocks": [{"type": "title", "text": "Asagiri \"Forge\" \u00d7 2"}, {"type": "figures", "items": [{"value": "23×", "n": -1.5e3, "ok": true, "x": null}]}, []]} "#;
+        assert_eq!(announce_json(good).unwrap(), good.trim());
+        for bad in [
+            "",
+            "[]",
+            r#"{"style": "wide", "blocks": [}"#,
+            r#"{"style": "wide", "blocks": [1,]}"#,
+            r#"{"style": "wide", "blocks": []} trailing"#,
+            r#"{"style": "wide", "blocks": ["unclosed]}"#,
+            r#"{"style": "wide", "blocks": ["bad \x escape"]}"#,
+            r#"{"style": "wide" "blocks": []}"#,
+            r#"{"style": "loud", "blocks": []}"#,
+            r#"{"style": "wide"}"#,
+        ] {
+            assert!(announce_json(bad).is_err(), "{bad}");
         }
     }
-    out
+
+    #[test]
+    fn a_number_with_a_leading_zero_is_not_json() {
+        for bad in [r#"{"style": "wide", "blocks": [], "n": 007}"#, r#"{"style": "wide", "blocks": [-01]}"#] {
+            assert!(announce_json(bad).is_err(), "{bad}");
+        }
+        let good = r#"{"style": "wide", "blocks": [0, -0, 0.5, 10, 0e1, 100]}"#;
+        assert_eq!(announce_json(good).unwrap(), good);
+    }
+
+    #[test]
+    fn an_unpaired_surrogate_escape_is_not_json() {
+        let wrap = |s: &str| format!(r#"{{"style": "wide", "blocks": ["{s}"]}}"#);
+        for ok in [r"\ud83e\udd80", r"\uD83E\uDD80 crab", r"\udbff\udfff", r"\ud800\udc00", r"\ud7ff", r"\ue000", r"\u00e9"] {
+            assert!(announce_json(&wrap(ok)).is_ok(), "{ok}");
+        }
+        for bad in [
+            r"\ud83e", r"\ud83e tail", r"\ud83e\u0041", r"\ud83e\ud83e", r"\ud83e\n", r"\ud83e\udd8",
+            r"\udd80", r"\udd80\ud83e", r"\udc00", r"\udfff", r"\u+123", r"\ud83e\u+d80",
+        ] {
+            assert!(announce_json(&wrap(bad)).is_err(), "{bad}");
+        }
+    }
 }
 
 /// What's new, for a feed (Mac's and Windows'): ASAGIRI_RELEASE_NOTES names a
 /// Markdown file ("## New", "- a line") shown in the window's What's new;
-/// ASAGIRI_RELEASE_NOTES_URL a andrekurait.github.io/asagiri page. Empty when neither is set.
+/// ASAGIRI_RELEASE_NOTES_URL a andrekurait.github.io/asagiri page or the release on GitHub;
+/// ASAGIRI_RELEASE_ANNOUNCE a JSON file, a big release's announcement (`style`
+/// "narrow" or "wide", and `blocks`: crates/asagiri/src/ui/announce.rs). Empty
+/// when none is set.
 fn feed_notes() -> io::Result<String> {
     let mut extra = String::new();
     if let Ok(path) = std::env::var("ASAGIRI_RELEASE_NOTES") {
@@ -1052,6 +1602,9 @@ fn feed_notes() -> io::Result<String> {
     }
     if let Ok(url) = std::env::var("ASAGIRI_RELEASE_NOTES_URL") {
         extra += &format!(",\"notes_url\":\"{}\"", json_escape(&url));
+    }
+    if let Ok(path) = std::env::var("ASAGIRI_RELEASE_ANNOUNCE") {
+        extra += &format!(",\"announce\":{}", announce_json(&fs::read_to_string(&path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {e}")))?);
     }
     Ok(extra)
 }
@@ -1116,10 +1669,6 @@ fn write_macos_archive(tarball: &Path, app_parent: &Path) -> io::Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn write_macos_archive(tarball: &Path, app_parent: &Path) -> io::Result<()> {
     run(Command::new("tar").args(["-cSzf"]).arg(tarball).arg("-C").arg(app_parent).arg("Asagiri.app"))
-}
-
-fn guest_elf(binary: &[u8], machine: u8) -> bool {
-    binary.starts_with(b"\x7fELF\x02\x01") && binary.get(18..20) == Some(&[machine, 0])
 }
 
 /// Minimal writer for the "newc" cpio format the kernel unpacks as initramfs.
@@ -1219,7 +1768,7 @@ impl Cpio {
             0, // gid
             nlink,
             0, // mtime: fixed, so builds are reproducible
-            data.len() as u32,
+            u32::try_from(data.len()).expect("a newc cpio member is under 4 GiB"),
             0, // devmajor
             0, // devminor
             rdev.0,
@@ -1324,5 +1873,174 @@ mod macos_archive_tests {
         assert_eq!(fs::read(&archive)?, b"previous archive");
         assert_eq!(fs::read_dir(root.path())?.count(), 1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_escape_keeps_utf8_and_escapes_ascii() {
+        assert_eq!(json_escape("é \"a\\b\"\n\u{1f}✓"), "é \\\"a\\\\b\\\"\\n\\u001f✓");
+        assert_eq!(json_escape(""), "");
+    }
+
+    #[test]
+    fn the_folder_argument_is_the_first_that_is_not_the_architecture() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(folder_arg(&args(&["out"])), Some("out"));
+        assert_eq!(folder_arg(&args(&["--arch", "x86_64", "out"])), Some("out"));
+        assert_eq!(folder_arg(&args(&["out", "--arch", "x86_64"])), Some("out"));
+        assert_eq!(folder_arg(&args(&["--arch", "x86_64"])), None);
+        assert_eq!(folder_arg(&args(&["--arch"])), None);
+        assert_eq!(folder_arg(&args(&[])), None);
+    }
+
+    #[test]
+    fn verify_accepts_the_pinned_sha256_and_removes_a_mismatch() {
+        let dir = std::env::temp_dir().join(format!("asagiri-xtask-verify-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("archive.tar.gz");
+        fs::write(&file, b"#!/bin/sh\necho forge-0.1.0\n").unwrap();
+
+        let sum = sha256(&file).unwrap();
+        verify(&file, &sum).unwrap();
+        assert!(file.exists());
+
+        // SHA-256 mismatch must error and remove the invalid cached file.
+        assert!(verify(&file, "0000000000000000000000000000000000000000000000000000000000000000").is_err());
+        assert!(!file.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guest_apk_pins_and_tar_extractor_cover_both_architectures() {
+        for (arch, pins) in [("aarch64", cli_pins::GUEST_FS_TOOLS_AARCH64), ("x86_64", cli_pins::GUEST_FS_TOOLS_X86_64)] {
+            let mut dests = Vec::new();
+            for pin in pins {
+                assert_eq!(pin.sha256.len(), 64, "{arch}: {}", pin.apk);
+                assert!(pin.sha256.bytes().all(|b| b.is_ascii_hexdigit()), "{arch}: {}", pin.apk);
+                let url = cli_pins::alpine_main_apk_url(arch, pin.apk);
+                assert!(url.starts_with("https://dl-cdn.alpinelinux.org/alpine/v3.24/main/"));
+                for &(_, dest) in pin.files {
+                    dests.push(dest);
+                }
+            }
+            assert!(dests.contains(&"sbin/e2fsck"));
+            assert!(dests.contains(&"sbin/resize2fs"));
+        }
+
+        let dir = std::env::temp_dir().join(format!("asagiri-xtask-apk-tar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("stage/sbin")).unwrap();
+        fs::write(dir.join("stage/sbin/e2fsck"), b"fake-e2fsck-binary").unwrap();
+        let tgz = dir.join("sample.tar.gz");
+        run(Command::new("tar").args(["-czf"]).arg(&tgz).arg("-C").arg(dir.join("stage")).arg("sbin/e2fsck")).unwrap();
+        let raw_tar = gunzip_all(&tgz).unwrap();
+        assert_eq!(tar_extract_file(&raw_tar, "sbin/e2fsck").as_deref(), Some(&b"fake-e2fsck-binary"[..]));
+        assert_eq!(tar_extract_file(&raw_tar, "sbin/missing"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tar_size_fields_that_overflow_or_carry_a_sign_are_refused() {
+        let mut big = [0u8; 12];
+        big[0] = 0x80;
+        big[1] = 0x01; // base-256 2^80: past usize
+        assert_eq!(parse_tar_octal(&big), None);
+        let mut fits = [0u8; 12];
+        fits[0] = 0x80;
+        fits[11] = 0x2a;
+        assert_eq!(parse_tar_octal(&fits), Some(42));
+        assert_eq!(parse_tar_octal(b"+0000000017\0"), None);
+        assert_eq!(parse_tar_octal(b"00000000017\0"), Some(15));
+    }
+
+    /// One ustar-less (v7) header: `name`, an octal `size`, a regular file.
+    fn tar_header(name: &[u8], size: usize) -> Vec<u8> {
+        let mut h = vec![0u8; 512];
+        h[..name.len()].copy_from_slice(name);
+        h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+        h[156] = b'0';
+        h
+    }
+
+    #[test]
+    fn tar_extraction_survives_a_huge_size_and_skips_an_unreadable_name() {
+        // A base-256 size of 2^64 - 512 after the first header: pos + size overflows.
+        let mut huge = tar_header(b"sbin/e2fsck", 0);
+        huge[124..136].fill(0);
+        huge[124] = 0x80;
+        huge[128..136].copy_from_slice(&(u64::MAX - 511).to_be_bytes());
+        huge.resize(2048, 0);
+        assert_eq!(tar_extract_file(&huge, "sbin/e2fsck"), None);
+
+        // A member whose name is not UTF-8, then the one wanted.
+        let mut tar = tar_header(&[0xff, 0xfe], 0);
+        tar.extend_from_slice(&tar_header(b"sbin/e2fsck", 3));
+        let mut data = b"abc".to_vec();
+        data.resize(512, 0);
+        tar.extend_from_slice(&data);
+        tar.resize(tar.len() + 1024, 0);
+        assert_eq!(tar_extract_file(&tar, "sbin/e2fsck").as_deref(), Some(&b"abc"[..]));
+    }
+
+    /// Which superblocks pass is proved for every input
+    /// (proofs/xtask-main-ext4-template-flaw.rs); this checks the wrapper's
+    /// mapping of each flaw to an InvalidData error naming the image.
+    #[test]
+    fn ext4_template_superblock_validator_checks_magic_state_and_features() {
+        let p = Path::new("data.img");
+        let mut sb = [0u8; 1024];
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: unexpected ext4 superblock magic 0x0000");
+
+        sb[0x38..0x3a].copy_from_slice(&0xEF53u16.to_le_bytes());
+        sb[0x3a..0x3c].copy_from_slice(&0x0001u16.to_le_bytes());
+        sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
+        check_ext4_template_superblock(&sb, p).unwrap();
+
+        // sparse_super2 (0x0200) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&(0x0010u32 | 0x0200u32).to_le_bytes());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template must not enable sparse_super2 (compat 0x00000210)");
+
+        // Missing resize_inode (0x0010) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&0u32.to_le_bytes());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template is missing resize_inode (compat 0x00000000)");
+
+        // Error state (0x0002) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
+        sb[0x3a..0x3c].copy_from_slice(&0x0003u16.to_le_bytes());
+        let err = check_ext4_template_superblock(&sb, p).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(err.to_string(), "data.img: ext4 template superblock has error state 0x0003");
+    }
+
+    #[test]
+    fn macos_bundle_targets_monterey_on_both_architectures() {
+        assert_eq!(MACOS_MIN_VERSION, "12.3");
+        let cargo_cfg = include_str!("../../.cargo/config.toml");
+        for target in ["[target.x86_64-apple-darwin]", "[target.aarch64-apple-darwin]"] {
+            let section = cargo_cfg
+                .split(target)
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing {target} in .cargo/config.toml"));
+            let body = section.split("\n[").next().unwrap_or(section);
+            assert!(
+                body.contains(&format!("-mmacosx-version-min={MACOS_MIN_VERSION}")),
+                "{target} must pass -mmacosx-version-min={MACOS_MIN_VERSION}: {body}"
+            );
+        }
+        let non_test_src = include_str!("main.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(non_test_src.contains("<key>LSMinimumSystemVersion</key><string>{MACOS_MIN_VERSION}</string>"));
+        assert!(non_test_src.contains("build.env(\"MACOSX_DEPLOYMENT_TARGET\", MACOS_MIN_VERSION)"));
     }
 }

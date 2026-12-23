@@ -1,0 +1,67 @@
+{
+  "summary": "A mount's flag words name at most one propagation: no propagation word gives none, words that all name the same one (repeats allowed, other words ignored) give it, and any two different propagation words are refused at the first word that disagrees with an earlier one.",
+  "source": "crates/asagiri-init/src/linux/container/propagation_word.rs",
+  "signature": "pub(super) fn propagation_word(flags: &[&str]) -> Result<Option<usize>, usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < flags.len() {",
+      "file": "proofs/init-container-propagation-parse-loop.txt"
+    },
+    {
+      "anchor": "        if kind < 6 {",
+      "file": "proofs/init-container-propagation-parse-conflict.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "conflict-accepted",
+      "before": "Some(previous) if previous != kind => return Err(index),",
+      "after": "Some(previous) if false => return Err(previous),"
+    },
+    {
+      "name": "slave-ignored",
+      "before": "} else if word == \"slave\" {",
+      "after": "} else if word == \"slaves\" {"
+    },
+    {
+      "name": "rslave-read-as-slave",
+      "before": "} else if word == \"rslave\" {\n            2\n",
+      "after": "} else if word == \"rslave\" {\n            3\n"
+    },
+    {
+      "name": "other-word-read-as-shared",
+      "before": "        } else {\n            6\n        };",
+      "after": "        } else {\n            5\n        };"
+    },
+    {
+      "name": "wrong-conflict-index",
+      "before": "return Err(index),",
+      "after": "return Err(0),"
+    },
+    {
+      "name": "last-word-dropped",
+      "before": "        index += 1;\n    }\n    Ok(found)",
+      "after": "        index += 1;\n    }\n    Ok(None)"
+    },
+    {
+      "name": "first-flag-skipped",
+      "before": "    let mut index = 0;",
+      "after": "    let mut index = 1;"
+    },
+    {
+      "name": "conflict-only-downward",
+      "before": "Some(previous) if previous != kind",
+      "after": "Some(previous) if previous > kind"
+    }
+  ],
+  "retired_tests": []
+}

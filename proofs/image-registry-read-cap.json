@@ -1,0 +1,21 @@
+{
+  "summary": "A blob read is capped at max, and with a declared size w below max at exactly w + 1 bytes, so a body longer than declared is seen; no input overflows.",
+  "source": "crates/asagiri-image/src/registry/read_cap.rs",
+  "signature": "pub(super) fn read_cap(max: u64, want: Option<u64>) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "no-byte-over", "before": "w.saturating_add(1)", "after": "w"},
+    {"name": "overflowing-add", "before": "w.saturating_add(1)", "after": "w + 1"},
+    {"name": "ignore-max", "before": "std::cmp::min(w.saturating_add(1), max)", "after": "w.saturating_add(1)"},
+    {"name": "ignore-want", "before": "std::cmp::min(w.saturating_add(1), max)", "after": "max"},
+    {"name": "two-bytes-over", "before": "w.saturating_add(1)", "after": "w.saturating_add(2)"},
+    {"name": "review-max-not-min", "before": "std::cmp::min(", "after": "std::cmp::max("},
+    {"name": "review-none-gives-zero", "before": "None => max,", "after": "None => 0,"}
+  ],
+  "retired_tests": []
+}

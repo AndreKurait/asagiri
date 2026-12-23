@@ -1,0 +1,54 @@
+{
+  "summary": "A trimmed ASAGIRI_NATIVE_BUILD value chooses nothing when empty, BuildKit for exactly 0, false or off (case-sensitive), and Forge for every other value.",
+  "source": "crates/asagiri/src/builderswitch/native_build.rs",
+  "signature": "pub(super) fn native_build(trimmed: &str) -> NativeBuild {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    if trimmed.is_empty() {",
+      "file": "proofs/asagiri-builderswitch-native-build-literals.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "off-means-forge",
+      "before": " || trimmed == \"off\"",
+      "after": ""
+    },
+    {
+      "name": "zero-means-forge",
+      "before": "trimmed == \"0\" || ",
+      "after": ""
+    },
+    {
+      "name": "empty-means-forge",
+      "before": "    if trimmed.is_empty() {\n        NativeBuild::Unset",
+      "after": "    if trimmed.is_empty() {\n        NativeBuild::Forge"
+    },
+    {
+      "name": "everything-else-buildkit",
+      "before": "    } else {\n        NativeBuild::Forge",
+      "after": "    } else {\n        NativeBuild::Buildkit"
+    },
+    {
+      "name": "no-means-buildkit",
+      "before": "trimmed == \"false\"",
+      "after": "trimmed == \"no\""
+    },
+    {
+      "name": "off-needs-trailing-space",
+      "before": "trimmed == \"off\"",
+      "after": "trimmed == \"off \""
+    },
+    {
+      "name": "false-gives-unset",
+      "before": "    } else if trimmed == \"0\" || trimmed == \"false\" || trimmed == \"off\" {\n        NativeBuild::Buildkit",
+      "after": "    } else if trimmed == \"0\" || trimmed == \"false\" || trimmed == \"off\" {\n        NativeBuild::Unset"
+    }
+  ],
+  "retired_tests": []
+}

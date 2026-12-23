@@ -1,0 +1,80 @@
+{
+  "summary": "A valid filesystem-change line is queued exactly when fewer than 8192 (MAX_PENDING) lines wait; otherwise it is dropped, arming the epoch expiry exactly when its UTF-8 bytes hold \\t/mnt/mac (so the queue never passes 8192 and no dropped Mac line goes unnoticed); Pending::add's queue itself is not proved.",
+  "source": "crates/asagiri-init/src/linux/fsnotify/pending_admit.rs",
+  "signature": "pub(super) fn pending_admit(queued: usize, line: &str) -> Admit {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 0;\n    while index < bytes.len() && bytes.len() - index >= 9 {",
+      "file": "proofs/init-fsnotify-pending-admit-loop.txt"
+    },
+    {
+      "anchor": "        {\n            return",
+      "file": "proofs/init-fsnotify-pending-admit-found.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/init-fsnotify-pending-admit-step.txt"
+    },
+    {
+      "anchor": "    }\n    Admit::",
+      "file": "proofs/init-fsnotify-pending-admit-exit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "queue-one-more",
+      "before": "if queued < MAX_PENDING {",
+      "after": "if queued <= MAX_PENDING {"
+    },
+    {
+      "name": "raise-limit",
+      "before": "MAX_PENDING: usize = 8192;",
+      "after": "MAX_PENDING: usize = 8193;"
+    },
+    {
+      "name": "mnt-misspelled",
+      "before": "&& bytes[index + 4] == b't'",
+      "after": "&& bytes[index + 4] == b'n'"
+    },
+    {
+      "name": "sibling-of-mac",
+      "before": "            && bytes[index + 8] == b'c'\n",
+      "after": ""
+    },
+    {
+      "name": "without-tab",
+      "before": "bytes[index] == b'\\t'\n",
+      "after": "bytes[index] != b'x'\n"
+    },
+    {
+      "name": "every-drop-expires",
+      "before": "Admit::Discard\n}",
+      "after": "Admit::Expire\n}"
+    },
+    {
+      "name": "mac-line-discarded",
+      "before": "            return Admit::Expire;",
+      "after": "            return Admit::Discard;"
+    },
+    {
+      "name": "review-mac-case-changed",
+      "before": "bytes[index + 6] == b'm'",
+      "after": "bytes[index + 6] == b'M'"
+    },
+    {
+      "name": "review-room-expires",
+      "before": "return Admit::Queue;",
+      "after": "return Admit::Expire;"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,14 @@
+        proof {
+            let base = root_len + 2;
+            let h = header(wsl_path@, root_len as int);
+            if c == 47 {
+                lemma_component(wsl_path@, base as int, old_start - base, index - base);
+                assert(out@ =~= h + norm(wsl_path@.subrange(base as int, index + 1)));
+            } else {
+                assert((old_out.len() > 3) == (norm(t).len() > 0));
+                assert(out@ =~= h + norm(wsl_path@.subrange(base as int, index + 1)));
+            }
+        }
+        index += 1;
+    }
+    let n = len - start;

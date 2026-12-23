@@ -247,6 +247,36 @@ def check(args):
         else:
             passed("mixed host and none endpoints reject before container or volume creation")
 
+        # Testcontainers' exposeHostPorts connects a created container to the
+        # network it is on (Kiri-1569). Only a running one is refused.
+        again = container("connect-again", {
+            "Entrypoint": [], "Cmd": ["sleep", "120"], "HostConfig": {"NetworkMode": net},
+            "NetworkingConfig": {"EndpointsConfig": {net: {"Aliases": ["first-" + nonce]}}},
+        })["Id"]
+
+        def connect_again(statuses):
+            return call("POST", "/networks/" + net + "/connect", {
+                "Container": again, "EndpointConfig": {"Aliases": ["second-" + nonce]},
+            }, statuses)
+
+        def unchanged():
+            joined = inspect(again)["NetworkSettings"]["Networks"]
+            assert set(joined) == {net}, joined
+            aliases = joined[net]["Aliases"] or []
+            assert "first-" + nonce in aliases and "second-" + nonce not in aliases, joined
+
+        connect_again((200,))
+        unchanged()
+        start(again)
+        refused = connect_again((403, 409))
+        assert "already exists in network" in refused["message"], refused
+        call("POST", "/containers/" + again + "/stop?t=0", statuses=(204,))
+        connect_again((200,))
+        unchanged()
+        start(again)
+        unchanged()
+        passed("connecting a stopped container to its own network again changes nothing")
+
         for pattern, expected in ((net_id[:12], [net_id]), ("^/?" + net_id + "$", [net_id]),
                                   (net_id[12:24], [net_id]), ("[", [])):
             filters = {"id": [pattern], "name": ["^" + net + "$"]}

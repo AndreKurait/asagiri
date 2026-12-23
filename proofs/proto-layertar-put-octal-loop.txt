@@ -1,0 +1,12 @@
+    while i > 0
+        invariant
+            field@.len() == old(field)@.len(),
+            1 <= field@.len() <= 22,
+            0 <= i <= field@.len() - 1,
+            v >= 0,
+            v as nat == drop_octal(octal_value(field@.len() as nat, x as int), (field@.len() - 1 - i) as nat),
+            drop_octal(octal_value(old(field)@.len() as nat, x as int), (old(field)@.len() - 1) as nat) == 0,
+            field@[field@.len() - 1] == if field@.len() == 1 { 48u8 } else { 0u8 },
+            forall|k: int| i <= k < field@.len() - 1 ==> #[trigger] field@[k] == 48 + octal_digit(octal_value(field@.len() as nat, x as int), (field@.len() - 2 - k) as nat),
+        decreases i,
+    {

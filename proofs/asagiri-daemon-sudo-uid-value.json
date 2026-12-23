@@ -1,0 +1,81 @@
+{
+  "summary": "SUDO_UID gives a uid exactly when it reads as str::parse::<u32> does (one optional leading +, then only digits, at least one, of a value that fits a u32) and that value is neither 0 nor u32::MAX; every other value, a second sign, a minus or an overflow gives none.",
+  "source": "crates/asagiri/src/daemon/sudo_uid_value.rs",
+  "signature": "pub(super) fn sudo_uid_value(raw: &[u8]) -> Option<u32> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < raw.len() {",
+      "file": "proofs/asagiri-daemon-sudo-uid-value-loop.txt"
+    },
+    {
+      "anchor": "            // A second sign, a space or a letter anywhere refuses the value.",
+      "file": "proofs/asagiri-daemon-sudo-uid-value-digit.txt"
+    },
+    {
+      "anchor": "            // A later digit cannot bring the value back into range.",
+      "file": "proofs/asagiri-daemon-sudo-uid-value-range.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "take-root",
+      "before": "if uid == 0 || uid == u32::MAX {",
+      "after": "if uid == u32::MAX {"
+    },
+    {
+      "name": "take-the-no-user-id",
+      "before": "if uid == 0 || uid == u32::MAX {",
+      "after": "if uid == 0 {"
+    },
+    {
+      "name": "refuse-the-plus",
+      "before": "raw[0] == b'+' { 1 }",
+      "after": "raw[0] == b'+' { 0 }"
+    },
+    {
+      "name": "take-a-bare-plus",
+      "before": "if start == raw.len() {\n        return None;",
+      "after": "if start > raw.len() {\n        return None;"
+    },
+    {
+      "name": "take-a-minus",
+      "before": "raw[0] == b'+'",
+      "after": "(raw[0] == b'+' || raw[0] == b'-')"
+    },
+    {
+      "name": "wrap-past-u32",
+      "before": "if next > u32::MAX as u64 {",
+      "after": "if next > u32::MAX as u64 + 1 {"
+    },
+    {
+      "name": "accept-colon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "drop-a-digit",
+      "before": "uid as u64 * 10 +",
+      "after": "uid as u64 +"
+    },
+    {
+      "name": "review-value-low-bit-set",
+      "before": "uid = next as u32;",
+      "after": "uid = (next as u32) | 1;"
+    },
+    {
+      "name": "review-overflow-on-last-digit-wraps",
+      "before": "if next > u32::MAX as u64 {",
+      "after": "if next > u32::MAX as u64 && index + 1 < raw.len() {"
+    }
+  ],
+  "retired_tests": []
+}

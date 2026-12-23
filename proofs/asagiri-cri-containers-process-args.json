@@ -1,0 +1,62 @@
+{
+  "summary": "A CRI container's process args are, for all inputs, the CRI command then args when a command is set, else the image entrypoint then the CRI args when args are set, else the image entrypoint then cmd, each element copied unchanged and in order.",
+  "source": "crates/asagiri/src/daemon/cri/containers/process_args.rs",
+  "signature": "pub(super) fn process_args(command: &[String], args: &[String], entrypoint: &[String], cmd: &[String]) -> Vec<String> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < first.len() {",
+      "file": "proofs/asagiri-cri-containers-process-args-first.txt"
+    },
+    {
+      "anchor": "    while index < second.len() {",
+      "file": "proofs/asagiri-cri-containers-process-args-second.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "command-keeps-entrypoint",
+      "before": "(command, args)",
+      "after": "(entrypoint, args)"
+    },
+    {
+      "name": "args-keep-cmd",
+      "before": "} else if !args.is_empty() {",
+      "after": "} else if args.is_empty() {"
+    },
+    {
+      "name": "command-drops-args",
+      "before": "(command, args)",
+      "after": "(command, cmd)"
+    },
+    {
+      "name": "second-part-skipped",
+      "before": "    index = 0;\n",
+      "after": "    index = second.len();\n"
+    },
+    {
+      "name": "skip-an-element",
+      "before": "        out.push(first[index].clone());\n        index += 1;",
+      "after": "        out.push(first[index].clone());\n        index += 2;"
+    },
+    {
+      "name": "review-second-reversed",
+      "before": "out.push(second[index].clone());",
+      "after": "out.push(second[second.len() - 1 - index].clone());"
+    },
+    {
+      "name": "review-one-word-command-ignored",
+      "before": "if !command.is_empty() {",
+      "after": "if command.len() > 1 {"
+    }
+  ],
+  "retired_tests": []
+}

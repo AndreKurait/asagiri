@@ -1,0 +1,8 @@
+        let value = (digit - b'0') as i32;
+        proof {
+            let d = digits_start(bytes@, field_start, end as int);
+            assert(decimal(bytes@, d, start as int + 1) == pid as int * 10 + value as int);
+            if digits(bytes@, d, end as int) {
+                lemma_decimal_grows(bytes@, d, start as int + 1, end as int);
+            }
+        }

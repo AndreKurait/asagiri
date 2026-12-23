@@ -1,0 +1,72 @@
+{
+  "summary": "The lexical walk behind asagiri-init's join_confined keeps exactly the names that '.' and '..' leave, by position and in order, and fails exactly when some prefix of the path has more '..' than names, so the joined path can never climb above its root.",
+  "source": "crates/asagiri-init/src/linux/localtime/kept_components.rs",
+  "signature": "pub(super) fn kept_components(steps: &[Step]) -> Option<Vec<usize>> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < steps.len() {",
+      "file": "proofs/init-localtime-kept-components-loop.txt"
+    },
+    {
+      "anchor": "    Some(stack)",
+      "file": "proofs/init-localtime-kept-components-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "parent-never-fails",
+      "before": "stack.pop()?;",
+      "after": "stack.pop();"
+    },
+    {
+      "name": "skip-is-a-name",
+      "before": "Step::Skip => {}",
+      "after": "Step::Skip => stack.push(index),"
+    },
+    {
+      "name": "parent-is-skipped",
+      "before": "Step::Parent => {\n                stack.pop()?;\n            }",
+      "after": "Step::Parent => {}"
+    },
+    {
+      "name": "names-dropped",
+      "before": "Step::Name => stack.push(index),",
+      "after": "Step::Name => {}"
+    },
+    {
+      "name": "wrong-position",
+      "before": "stack.push(index)",
+      "after": "stack.push(0)"
+    },
+    {
+      "name": "reviewer-skip-first-step",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "reviewer-parent-pops-two",
+      "before": "                stack.pop()?;\n",
+      "after": "                stack.pop()?;\n                stack.pop();\n"
+    },
+    {
+      "name": "reviewer-skip-pops",
+      "before": "Step::Skip => {}",
+      "after": "Step::Skip => {\n                stack.pop();\n            }"
+    },
+    {
+      "name": "reviewer-stops-after-two",
+      "before": "        index += 1;\n",
+      "after": "        index += 1;\n        if index == 2 {\n            break;\n        }\n"
+    }
+  ],
+  "retired_tests": []
+}

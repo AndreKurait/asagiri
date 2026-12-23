@@ -1,0 +1,7 @@
+    while index < id.len()
+        invariant
+            0 <= index <= id@.len(),
+            1 <= id@.len() <= 128,
+            forall|k: int| 0 <= k < index ==> id_byte(#[trigger] id@[k]),
+        decreases id@.len() - index,
+    {

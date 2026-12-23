@@ -1,5 +1,6 @@
-# CodeQL on every pull request, contributors' forks included, on every push
-# to main, and once a week (new queries find old code).
+# CodeQL on every pull request that changes more than documentation,
+# contributors' forks included, on every push to main, and once a week (new
+# queries find old code).
 #
 # GitHub's default setup for code scanning skips pull requests from forks, so
 # a contributor's change was first scanned after it was merged. This replaces
@@ -16,6 +17,18 @@ name: CodeQL
 
 on:
   pull_request:
+    # Skip PRs that change only documentation: the DOCS set in
+    # scripts/ci/change-scope.py with "!" flipped (tests/ci-change-scope.py
+    # checks they match). Main pushes are scanned unfiltered for the release gate.
+    paths:
+      - '**'
+      - '!docs/**/*.md'
+      - 'docs/releases/**'
+      - 'docs/issue-verification.md'
+      - 'docs/images/**'
+      - '!*.md'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.github/PULL_REQUEST_TEMPLATE.md'
   push:
     branches: [main]
   schedule:
@@ -45,12 +58,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
-      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
           output: sarif

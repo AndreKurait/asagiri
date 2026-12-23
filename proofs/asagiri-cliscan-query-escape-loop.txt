@@ -1,0 +1,7 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            out@ == escape(s@.subrange(0, index as int)),
+            forall|i: int| 0 <= i < out@.len() ==> unreserved(#[trigger] out@[i]) || out@[i] == 37u8,
+        decreases s@.len() - index,
+    {

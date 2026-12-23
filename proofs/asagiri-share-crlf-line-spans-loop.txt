@@ -1,0 +1,17 @@
+    while i < head.len()
+        invariant
+            0 <= start <= i <= head@.len(),
+            forall|j: int| start <= j < i ==> #[trigger] head@[j] != 13 && head@[j] != 10,
+            out@.len() == 0 ==> start == 0,
+            out@.len() > 0 ==> out@[0].0 == 0 && out@[out@.len() - 1].1 + 2 == start,
+            forall|k: int| 0 <= k < out@.len() ==> (#[trigger] out@[k]).0 < out@[k].1 && out@[k].1 + 2 <= start,
+            forall|k: int| 0 <= k < out@.len() - 1 ==> (#[trigger] out@[k]).1 + 2 == out@[k + 1].0,
+            forall|k: int| 0 <= k < out@.len() ==> head@[(#[trigger] out@[k]).1 as int] == 13 && head@[out@[k].1 + 1] == 10,
+            forall|k: int, j: int| 0 <= k < out@.len() && (#[trigger] out@[k]).0 <= j < out@[k].1 ==> #[trigger] head@[j] != 13 && head@[j] != 10,
+            start > 0 ==> head@[start - 1] == 10,
+            i > 0 ==> head@[0] != 13,
+            forall|p: int| 0 <= p < i && #[trigger] head@[p] == 13 ==> p + 1 < i && head@[p + 1] == 10,
+            forall|p: int| 0 <= p < i && #[trigger] head@[p] == 10 ==> p >= 1 && head@[p - 1] == 13,
+            forall|p: int| 0 <= p && p + 1 < i && #[trigger] head@[p] == 10 ==> head@[p + 1] != 13,
+        decreases head@.len() - i,
+    {

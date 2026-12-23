@@ -1,0 +1,6 @@
+            // A second sign, a space or a letter anywhere refuses the value.
+            proof {
+                if all_digits(raw@, start as int, raw@.len() as int) {
+                    digits_prefix(raw@, start as int, index as int, raw@.len() as int);
+                }
+            }

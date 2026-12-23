@@ -6,6 +6,8 @@ on:
   workflow_run: # zizmor: ignore[dangerous-triggers] same-repository main checks or official release; trusted workflow checkout, no artifact execution
     workflows: [Platform builds, UI tests, Security, Speed, CodeQL, Engine comparison, Release]
     types: [completed]
+    # Tag Release runs report the tag as their branch.
+    branches: [main, 'v*']
 
 permissions: {}
 

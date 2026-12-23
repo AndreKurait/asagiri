@@ -1,0 +1,16 @@
+        let ghost start = pos;
+        loop
+            invariant_except_break
+                name_end(msg@, pos as int) == name_end(msg@, start as int),
+            invariant
+                8 <= msg@.len() <= isize::MAX,
+                start <= msg@.len(),
+                pos <= msg@.len() + 255,
+                left < ancount,
+                ancount as int == be16(msg@, 6),
+                fake_from(msg@, start as int, (left + 1) as nat, host) == fake_from(msg@, question_end as int, ancount as nat, host),
+            ensures
+                name_end(msg@, start as int) == Some(pos as int),
+                pos <= msg@.len() + 1,
+            decreases msg@.len() + 256 - pos,
+        {

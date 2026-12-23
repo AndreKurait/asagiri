@@ -1,0 +1,4 @@
+    proof {
+        assert(bytes@.subrange(0, root@.len() as int) =~= root@);
+    }
+    let mut start = 0;

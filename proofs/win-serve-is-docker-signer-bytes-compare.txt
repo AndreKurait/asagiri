@@ -1,0 +1,16 @@
+    proof {
+        lemma_table();
+        assert(end == 0 || name@[end - 1] != 0x2e);
+    }
+    let mut i = 0;
+    while i < end
+        invariant
+            0 <= i <= end,
+            end == 10,
+            end <= name@.len(),
+            DOCKER_INC@.len() == 10,
+            forall|j: int| #![auto] end <= j < name@.len() ==> name@[j] == 0x2e,
+            forall|j: int| #![auto] 0 <= j < 10 ==> DOCKER_INC@[j] == lower(docker_inc()[j]),
+            forall|j: int| #![auto] 0 <= j < i ==> lower(name@[j]) == DOCKER_INC@[j],
+        decreases end - i,
+    {

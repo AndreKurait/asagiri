@@ -1,0 +1,4 @@
+    proof {
+        lemma_prefix_empty(comps_acc(dir@, d as int, d as int));
+    }
+    true

@@ -1,0 +1,8 @@
+        dev = bytes[at] == DEV[at];
+        proof {
+            if !dev {
+                if under(bytes@, dev_dir()) {
+                    assert(bytes@.subrange(0, 5)[at as int] == bytes@[at as int]);
+                }
+            }
+        }

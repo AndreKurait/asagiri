@@ -15,13 +15,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::Value;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
 use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole};
-use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
+mod listable_distro;
 #[path = "../../asagiri/src/ui/termwire.rs"]
 mod termwire;
+use listable_distro::listable_distro;
 use termwire::Shell;
 
 pub use termwire::{COPY_MAX, paste as paste_event, web_link};
@@ -59,6 +61,7 @@ struct Session {
 }
 
 static SESSIONS: Mutex<Option<HashMap<String, Session>>> = Mutex::new(None);
+static SHELL_CACHE: Mutex<Option<(std::time::Instant, Vec<Shell>)>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut HashMap<String, Session>) -> R) -> R {
     f(SESSIONS.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(HashMap::new))
@@ -68,17 +71,61 @@ fn live(id: &str, seq: u64) -> bool {
     with(|s| s.get(id).is_some_and(|s| s.seq == seq))
 }
 
+fn cached_shells(max_age: std::time::Duration) -> Option<Vec<Shell>> {
+    SHELL_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < max_age)
+        .map(|(_, list)| list.clone())
+}
+
+fn refresh_shells() -> Vec<Shell> {
+    let list = shells();
+    *SHELL_CACHE.lock().unwrap_or_else(PoisonError::into_inner) = Some((std::time::Instant::now(), list.clone()));
+    list
+}
+
+/// Resolves shells for `open` without spawning `wsl.exe -l -q` when opening a
+/// Windows host shell (`pwsh`, `powershell`, `cmd`) or when a recent WSL list
+/// is already cached.
+fn shells_for_open(asked: &str) -> Vec<Shell> {
+    if !asked.starts_with("wsl:") {
+        return host_shells();
+    }
+    if let Some(list) = cached_shells(std::time::Duration::from_secs(60))
+        && list.iter().any(|s| s.id == asked)
+    {
+        return list;
+    }
+    refresh_shells()
+}
+
 /// One `term` command from the page (copy, paste and links are engine.rs's).
 pub fn handle(action: &str, id: &str, value: &Value, emit: fn(String)) {
     match action {
         "shells" => {
-            std::thread::spawn(move || {
-                let list = shells();
+            if let Some(list) = cached_shells(std::time::Duration::from_secs(10)) {
+                let default = list.first().map_or_else(String::new, |s| s.id.clone());
+                emit(termwire::shells(&list, &default));
+                return;
+            }
+            // Answer at once with Windows' own shells so the first tab opens
+            // immediately without waiting 1–2 s for `wsl.exe -l -q`, then send
+            // the full list with WSL distros once `wsl.exe` answers.
+            let quick = host_shells();
+            let default = quick.first().map_or_else(String::new, |s| s.id.clone());
+            emit(termwire::shells(&quick, &default));
+            crate::win::spawn_logged("asagiri-term-shells", move || {
+                let list = refresh_shells();
                 let default = list.first().map_or_else(String::new, |s| s.id.clone());
                 emit(termwire::shells(&list, &default));
             });
         }
-        "open" if termwire::valid_id(id) => { drop(start_open(id, value, emit, shells)); }
+        "open" if termwire::valid_id(id) => {
+            let asked = value["shell"].as_str().unwrap_or("").to_owned();
+            drop(start_open(id, value, emit, move || shells_for_open(&asked)));
+        }
         "input" => {
             if let Some(bytes) = value.as_str().and_then(termwire::unb64) {
                 with(|s| {
@@ -132,7 +179,7 @@ fn end(s: Session) {
     end_running(console, process);
 }
 
-fn start_open(id: &str, value: &Value, emit: fn(String), list_shells: impl FnOnce() -> Vec<Shell> + Send + 'static) -> std::thread::JoinHandle<()> {
+fn start_open(id: &str, value: &Value, emit: fn(String), list_shells: impl FnOnce() -> Vec<Shell> + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
     let (cols, rows) = termwire::size(value);
     let asked = value["shell"].as_str().unwrap_or("").to_owned();
     let seq = NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -140,8 +187,9 @@ fn start_open(id: &str, value: &Value, emit: fn(String), list_shells: impl FnOnc
         end(old);
     }
     let id = id.to_owned();
+    let id_err = id.clone();
     // Listing WSL's distros runs wsl.exe: not on the window's thread.
-    std::thread::spawn(move || {
+    let opening = crate::win::spawn_thread("asagiri-term-open", move || {
         let list = list_shells();
         if !live(&id, seq) {
             return;
@@ -158,16 +206,26 @@ fn start_open(id: &str, value: &Value, emit: fn(String), list_shells: impl FnOnc
         {
             emit(termwire::exit(&id, None, Some(&e.to_string())));
         }
-    })
+    });
+    if opening.is_err() && with(|s| s.get(&id_err).is_some_and(|s| s.seq == seq) && s.remove(&id_err).is_some()) {
+        emit(termwire::exit(&id_err, None, Some("Could not start terminal thread")));
+    }
+    opening.ok()
 }
 
 fn end_running(console: Arc<Console>, process: Arc<OwnedHandle>) {
     // ClosePseudoConsole can wait for its output to be read: off the window's thread.
-    std::thread::spawn(move || {
+    let proc_fallback = process.clone();
+    let con_fallback = console.clone();
+    if !crate::win::spawn_logged("asagiri-term-close", move || {
         console.close();
         // SAFETY: the process handle is open while process holds it.
         unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
-    });
+    }) {
+        // SAFETY: the process handle is open while proc_fallback holds it.
+        unsafe { TerminateProcess(proc_fallback.as_raw_handle() as HANDLE, 1) };
+        con_fallback.close();
+    }
 }
 
 /// A program on its own pseudo console, for a sign-in that wants a terminal
@@ -197,31 +255,41 @@ pub fn captured(program: &std::path::Path, args: &[&str]) -> std::io::Result<(st
     };
     let (input, typed) = channel::<Vec<u8>>();
     let mut writer = File::from(typed_w);
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-term-cap-in", move || {
         for bytes in typed {
             if writer.write_all(&bytes).is_err() {
                 break;
             }
         }
-    });
+    }) {
+        // SAFETY: the process handle is open while process holds it.
+        unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+        console.close();
+        return Err(e);
+    }
     let (exit_tx, exit) = channel();
     {
-        let (console, process) = (console.clone(), process.clone());
-        std::thread::spawn(move || {
-            let h = process.as_raw_handle() as HANDLE;
+        let (console_w, process_w) = (console.clone(), process.clone());
+        if let Err(e) = crate::win::spawn_thread("asagiri-term-cap-wait", move || {
+            let h = process_w.as_raw_handle() as HANDLE;
             let mut c = 0u32;
-            // SAFETY: the handle stays open while process is held.
+            // SAFETY: the handle stays open while process_w is held.
             unsafe {
                 WaitForSingleObject(h, INFINITE);
                 GetExitCodeProcess(h, &mut c);
             }
-            console.close();
+            console_w.close();
             let _ = exit_tx.send(Some(c as i32));
-        });
+        }) {
+            // SAFETY: the process handle is open while process holds it.
+            unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+            console.close();
+            return Err(e);
+        }
     }
     let (out_tx, output) = channel();
     let mut screen = File::from(screen_r);
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-term-cap-out", move || {
         let mut buf = vec![0u8; 16 * 1024];
         loop {
             match screen.read(&mut buf) {
@@ -233,7 +301,12 @@ pub fn captured(program: &std::path::Path, args: &[&str]) -> std::io::Result<(st
                 }
             }
         }
-    });
+    }) {
+        // SAFETY: the process handle is open while process holds it.
+        unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+        console.close();
+        return Err(e);
+    }
     let stop = Box::new(move || {
         // SAFETY: the process handle is open while this closure holds it.
         unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
@@ -251,18 +324,24 @@ fn pwsh() -> Option<PathBuf> {
     installed.or_else(|| std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("pwsh.exe")).find(|p| p.is_file())))
 }
 
-/// The shells this PC has, the first one the default.
-fn shells() -> Vec<Shell> {
+/// Host shells on this PC (no `wsl.exe` spawn), the first one the default.
+fn host_shells() -> Vec<Shell> {
     let mut list = Vec::new();
     if pwsh().is_some() {
         list.push(Shell { id: "pwsh".into(), label: "PowerShell 7".into(), group: "" });
     }
     list.push(Shell { id: "powershell".into(), label: "Windows PowerShell".into(), group: "" });
     list.push(Shell { id: "cmd".into(), label: "Command Prompt".into(), group: "" });
+    list
+}
+
+/// The shells this PC has, the first one the default.
+fn shells() -> Vec<Shell> {
+    let mut list = host_shells();
     // Asagiri's own distro runs the engine; Docker Desktop's aren't for logging into.
-    for d in crate::setup::distros() {
-        let lower = d.to_ascii_lowercase();
-        if !lower.starts_with("asagiri") && !lower.starts_with("docker-desktop") && d.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+    // The names offered are listable_distro's (term/listable_distro.rs).
+    for d in crate::setup::distros().unwrap_or_default() {
+        if listable_distro(d.as_bytes()) {
             list.push(Shell { id: format!("wsl:{d}"), label: format!("WSL · {d}"), group: "WSL" });
         }
     }
@@ -348,56 +427,90 @@ fn open(id: &str, seq: u64, command: &str, emit: fn(String)) -> std::io::Result<
     let attached = with(|s| {
         let slot = s.get_mut(id).filter(|slot| slot.seq == seq)?;
         let State::Opening { size, pending } = &mut slot.state else { return None };
-        if *size != (cols, rows) {
-            console.resize(size.0, size.1);
-        }
+        let latest_size = *size;
         if !pending.is_empty() {
             let _ = input.send(std::mem::take(pending));
         }
         slot.state = State::Running { console: console.clone(), process: process.clone(), input };
-        Some(())
+        Some(latest_size)
     });
-    if attached.is_none() {
+    let Some(latest_size) = attached else {
         end_running(console, process);
         return Ok(());
+    };
+    if latest_size != (cols, rows) {
+        console.resize(latest_size.0, latest_size.1);
     }
 
     let mut writer = File::from(typed_w);
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-term-in", move || {
         for bytes in typed {
             if writer.write_all(&bytes).is_err() {
                 break;
             }
         }
-    });
+    }) {
+        end_running(console, process);
+        return Err(e);
+    }
 
     // The shell ending: close its console, which ends the screen pipe.
     let code = Arc::new(Mutex::new(None));
     let waiter = {
-        let (code, console, process) = (code.clone(), console.clone(), process.clone());
-        std::thread::spawn(move || {
-            let h = process.as_raw_handle() as HANDLE;
+        let (code, console_w, process_w) = (code.clone(), console.clone(), process.clone());
+        match crate::win::spawn_thread("asagiri-term-wait", move || {
+            let h = process_w.as_raw_handle() as HANDLE;
             let mut c = 0u32;
-            // SAFETY: the handle stays open while process is held.
+            // SAFETY: the handle stays open while process_w is held.
             unsafe {
                 WaitForSingleObject(h, INFINITE);
                 GetExitCodeProcess(h, &mut c);
             }
             *code.lock().unwrap_or_else(PoisonError::into_inner) = Some(c as i32);
-            console.close();
-        })
+            console_w.close();
+        }) {
+            Ok(h) => h,
+            Err(e) => {
+                end_running(console, process);
+                return Err(e);
+            }
+        }
     };
 
     let id = id.to_owned();
     let mut screen = File::from(screen_r);
-    std::thread::spawn(move || {
+    if let Err(e) = crate::win::spawn_thread("asagiri-term-out", move || {
         let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            match screen.read(&mut buf) {
+        'read: loop {
+            let mut filled = match screen.read(&mut buf) {
                 Ok(0) | Err(_) => break,
-                Ok(n) if live(&id, seq) => emit(termwire::data(&id, &buf[..n])),
+                Ok(n) if live(&id, seq) => n,
                 Ok(_) => break,
+            };
+            if filled >= 512 {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3);
+                while filled < buf.len() && !deadline.saturating_duration_since(std::time::Instant::now()).is_zero() {
+                    if !pipe_has_bytes(screen.as_raw_handle() as HANDLE) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        if !pipe_has_bytes(screen.as_raw_handle() as HANDLE) {
+                            break;
+                        }
+                    }
+                    match screen.read(&mut buf[filled..]) {
+                        Ok(0) | Err(_) => {
+                            if live(&id, seq) {
+                                emit(termwire::data(&id, &buf[..filled]));
+                            }
+                            break 'read;
+                        }
+                        Ok(n) => filled += n,
+                    }
+                }
             }
+            if !live(&id, seq) {
+                break;
+            }
+            emit(termwire::data(&id, &buf[..filled]));
         }
         let _ = waiter.join();
         let mine = with(|s| {
@@ -410,8 +523,17 @@ fn open(id: &str, seq: u64, command: &str, emit: fn(String)) -> std::io::Result<
         if mine {
             emit(termwire::exit(&id, *code.lock().unwrap_or_else(PoisonError::into_inner), None));
         }
-    });
+    }) {
+        end_running(console, process);
+        return Err(e);
+    }
     Ok(())
+}
+
+fn pipe_has_bytes(pipe: HANDLE) -> bool {
+    let mut avail = 0u32;
+    // SAFETY: `pipe` is held open by `screen` on this thread.
+    unsafe { PeekNamedPipe(pipe, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut()) != 0 && avail > 0 }
 }
 
 /// Starts `command` attached to the pseudo console `hpc`, in the user's folder.
@@ -469,7 +591,7 @@ pub fn paste(done: impl FnOnce(String) + Send + 'static) {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     const CF_UNICODETEXT: u32 = 13;
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("asagiri-term-paste", move || {
         // SAFETY: the clipboard is opened, read and closed here; the locked
         // memory is a NUL-terminated UTF-16 string while it stays locked.
         let text = unsafe {
@@ -592,8 +714,9 @@ mod tests {
         EVENTS.lock().unwrap().push(tx);
         handle("open", "w1", &serde_json::json!({"shell": "cmd", "cols": 100, "rows": 20}), record);
         let typed = |s: &str| handle("input", "w1", &Value::String(termwire::b64(s.as_bytes())), record);
-        // cmd prints its prompt once it's ready for input.
-        output_until(&rx, "w1", ">");
+        // cmd's banner: its prompt is the user's own (Clink's AutoRun draws `❯`, not `>`),
+        // and what is typed before it shows waits in the console's input.
+        output_until(&rx, "w1", "Microsoft Corporation");
         typed("set /a 40+2 & echo. & echo DONE\r");
         output_until(&rx, "w1", "42");
         typed("exit 7\r");
@@ -626,7 +749,7 @@ mod tests {
         entered1_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         handle("close", "w2", &serde_json::json!({}), record);
         release1.send(()).unwrap();
-        closed.join().unwrap();
+        closed.expect("terminal thread").join().unwrap();
         assert!(!with(|s| s.contains_key("w2")));
 
         // 2. Stale open#1 finishing after newer open#2 must not replace open#2; early input while opening arrives.
@@ -649,12 +772,12 @@ mod tests {
         entered_b_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         handle("input", "w3", &Value::String(termwire::b64(b"set /a 138*7\r")), record);
         release_b.send(()).unwrap();
-        newer.join().unwrap();
+        newer.expect("terminal thread").join().unwrap();
         output_until(&rx, "w3", "966");
 
         // Now release stale open#1 and verify open#2 still answers on w3.
         release_a.send(()).unwrap();
-        older.join().unwrap();
+        older.expect("terminal thread").join().unwrap();
         handle("input", "w3", &Value::String(termwire::b64(b"set /a 19+23\r")), record);
         output_until(&rx, "w3", "42");
         handle("close", "w3", &serde_json::json!({}), record);

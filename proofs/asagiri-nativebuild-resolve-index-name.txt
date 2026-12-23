@@ -1,0 +1,4 @@
+    proof {
+        assert(!unique(ids@, utf8(asked)));
+    }
+    if let Some(name) = by_name {

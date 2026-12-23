@@ -26,16 +26,18 @@ class RuntimeProofRunnerTests(unittest.TestCase):
         runner = load("verify-runtime")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            paths = {"scripts/ci/verify-ipam.py", "scripts/ci/verify-runtime.py", "scripts/ci/verus.json"}
-            for name, contract in runner.CONTRACTS.items():
-                paths.update((contract["source"], "proofs/" + name + ".rs"))
-                paths.update(contract.get("annotations", {}).values())
-            for path in paths:
+            # Every file the run fingerprints: runners, pin, contracts, templates,
+            # annotations, production sources, retired-test files and the index.
+            for path in runner.input_paths(runner.load_contracts()[0]):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / path, target)
+            # From here every file is read and fingerprinted in the copy. The contract
+            # list and retired-test paths keep resolving in the real checkout (their
+            # root is bound at import), which has the module files the copy leaves out.
             runner.ROOT = root
             tools = runner.support()
+            tools.ROOT = root
             calls = 0
 
             def verify(_binary, source, _output, _pin):
@@ -49,7 +51,7 @@ class RuntimeProofRunnerTests(unittest.TestCase):
                 # Actual proofs and negative controls still run with Verus in CI.
                 return (0 if production else 1), {
                     "success": production, "errors": 0 if production else 1,
-                    "verified": 10, "is-verifying-entire-crate": True,
+                    "verified": 1000, "is-verifying-entire-crate": True,
                     "encountered-vir-error": False,
                     "error_diagnostics": [] if production else ["postcondition not satisfied"],
                 }
@@ -91,8 +93,8 @@ class RuntimeProofRunnerTests(unittest.TestCase):
         self.assertEqual(record["status"], "failed")
 
     def test_editing_a_proof_or_toolchain_pin_fails_the_run(self):
-        for path in ["proofs/health-transition.rs", "proofs/http-number-loop.txt",
-                     "scripts/ci/verus.json"]:
+        for path in ["proofs/health-transition.rs", "proofs/health-transition.json",
+                     "proofs/http-number-loop.txt", "docs/verified-contracts.md", "scripts/ci/verus.json"]:
             with self.subTest(path=path):
                 error, record = self.run_fixture(path)
                 self.assertIsNotNone(error, "An edited proof input was silently accepted")

@@ -1,0 +1,11 @@
+        proof {
+            let c = b@[index as int];
+            lemma_digit(c / 16);
+            lemma_digit(c % 16);
+            assert(out@[2 * index] == digit(c / 16));
+            assert(out@[2 * index + 1] == digit(c % 16));
+            assert(digit_at(b@, 2 * index as int) == digit(c / 16));
+            assert(digit_at(b@, 2 * index as int + 1) == digit(c % 16));
+            assert(16 * value(out@[2 * index]) + value(out@[2 * index + 1]) == c);
+        }
+        index += 1;

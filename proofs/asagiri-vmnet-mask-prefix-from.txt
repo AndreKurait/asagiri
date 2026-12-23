@@ -1,0 +1,7 @@
+    proof {
+        vstd::arithmetic::power2::lemma2_to64();
+        if prefix != 0 {
+            lemma_shifted((32 - prefix) as u32);
+        }
+    }
+    if prefix == 0 {

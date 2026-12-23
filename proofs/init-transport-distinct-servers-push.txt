@@ -1,0 +1,11 @@
+        let ghost before = out@;
+        proof {
+            if skip {
+                if passes(ip, allow_loopback) {
+                    assert(before.contains(ip));
+                }
+            } else {
+                assert(!before.contains(ip));
+            }
+        }
+        if !skip {

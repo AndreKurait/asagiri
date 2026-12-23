@@ -1,0 +1,7 @@
+    while index < members.len()
+        invariant
+            0 <= index <= members@.len(),
+            primary_gid != group_gid,
+            forall|i: int| 0 <= i < index ==> (#[trigger] members@[i])@ != user@,
+        decreases members@.len() - index,
+    {

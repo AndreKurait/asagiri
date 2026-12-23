@@ -1,0 +1,8 @@
+        while kept > 0 && s[kept - 1] == b'/'
+            invariant
+                s@.len() > field@.len() >= 1,
+                0 <= kept <= field@.len() - 1,
+                slash_run_start(s@, kept as int) == slash_run_start(s@, field@.len() - 1),
+                field@.len() == old(field)@.len(),
+            decreases kept,
+        {

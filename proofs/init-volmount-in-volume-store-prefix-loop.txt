@@ -1,0 +1,9 @@
+    while index < root.len()
+        invariant
+            bytes@ == utf8(path),
+            root@ == store(),
+            bytes@.len() >= root@.len(),
+            0 <= index <= root@.len(),
+            forall|k: int| 0 <= k < index ==> bytes@[k] == root@[k],
+        decreases root@.len() - index,
+    {

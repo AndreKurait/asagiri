@@ -1,0 +1,9 @@
+    while index < value.len()
+        invariant
+            0 <= index <= value@.len(),
+            0 < value@.len() <= 255,
+            UNCONFINED@ == unconfined_word(),
+            unconfined == (value@.len() == 10 && forall|i: int| 0 <= i < index ==> #[trigger] value@[i] == UNCONFINED@[i]),
+            forall|i: int| 0 <= i < index ==> graphic(#[trigger] value@[i]),
+        decreases value@.len() - index,
+    {

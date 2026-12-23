@@ -1,0 +1,4 @@
+                // This line names its own Connection header.
+                proof {
+                    assert(names_at(extra@, start as int));
+                }

@@ -1,0 +1,9 @@
+    // Its value: an optional '+', then at least one digit.
+    proof {
+        assert(key_word(b@, from - 13, to as int));
+        assert forall|i: int, j: int| #[trigger] last_key_word(b@, i, j) implies i == from - 13 && j == to by {
+            assert(i <= from - 13);
+            assert(from - 13 <= i);
+            lemma_word_end(b@, i, j, to as int);
+        }
+    }

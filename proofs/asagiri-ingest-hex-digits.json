@@ -1,0 +1,66 @@
+{
+  "summary": "Hex encoding of an ingest key or digest gives exactly two lower-case ASCII hex digits per byte, high nibble first, so equal outputs mean equal bytes.",
+  "source": "crates/asagiri/src/daemon/ingest/hex_digits.rs",
+  "signature": "pub(super) fn hex_digits(b: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < b.len() {",
+      "file": "proofs/asagiri-ingest-hex-digits-loop.txt"
+    },
+    {
+      "anchor": "        let low = b[index] & 0x0f;",
+      "file": "proofs/asagiri-ingest-hex-digits-nibbles.txt"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-ingest-hex-digits-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "upper-case-letters",
+      "before": "b'a' + (high - 10)",
+      "after": "b'A' + (high - 10)"
+    },
+    {
+      "name": "ten-is-a-digit",
+      "before": "if low < 10",
+      "after": "if low <= 10"
+    },
+    {
+      "name": "low-nibble-first",
+      "before": "out.push(if high < 10 { b'0' + high } else { b'a' + (high - 10) });\n        out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });",
+      "after": "out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });\n        out.push(if high < 10 { b'0' + high } else { b'a' + (high - 10) });"
+    },
+    {
+      "name": "three-bit-shift",
+      "before": "b[index] >> 4",
+      "after": "b[index] >> 3"
+    },
+    {
+      "name": "letter-off-by-one",
+      "before": "b'a' + (low - 10)",
+      "after": "b'a' + (low - 9)"
+    },
+    {
+      "name": "reviewer-skip-first-byte",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "reviewer-low-digit-twice",
+      "before": "        out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });\n",
+      "after": "        out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });\n        out.push(if low < 10 { b'0' + low } else { b'a' + (low - 10) });\n"
+    }
+  ],
+  "retired_tests": []
+}

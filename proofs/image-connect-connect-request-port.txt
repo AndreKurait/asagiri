@@ -1,0 +1,15 @@
+    }
+    proof {
+        match address {
+            ConnectAddress::V4(_) => { assert(req@ =~= seq![5u8, 1u8, 0u8] + address_part(address)); }
+            ConnectAddress::V6(_) => { assert(req@ =~= seq![5u8, 1u8, 0u8] + address_part(address)); }
+            ConnectAddress::Domain(host) => {
+                let l = host.len();
+                assert(l as u8 == (l % 256) as u8) by (bit_vector);
+                assert(req@ =~= seq![5u8, 1u8, 0u8] + address_part(address));
+            }
+        }
+        assert((port >> 8u16) as u8 == (port / 256) as u8 && port as u8 == (port % 256) as u8) by (bit_vector);
+        assert(forall|a: u8, b: u8| #[trigger] req@.push(a).push(b) =~= seq![5u8, 1u8, 0u8] + address_part(address) + seq![a, b]);
+    }
+    req.push(

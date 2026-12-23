@@ -1,0 +1,133 @@
+{
+  "summary": "A path is on a WSL drive exactly when the automount root starts and ends with '/', the path has no newline, carriage return or NUL, starts with the root followed by an ASCII letter, and is that letter alone (when the drive root is allowed) or letter, '/', and parts none of which is '.' or '..', with a nonempty part unless the drive root is allowed.",
+  "source": "crates/asagiri/src/daemon/binds/is_wsl_drive_path.rs",
+  "signature": "pub fn is_wsl_drive_path(path_text: &str, automount_root: &str, allow_drive_root: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while scan < path.len() {",
+      "file": "proofs/asagiri-binds-is-wsl-drive-path-scan.txt"
+    },
+    {
+      "anchor": "    while matched < root.len() {",
+      "file": "proofs/asagiri-binds-is-wsl-drive-path-match.txt"
+    },
+    {
+      "anchor": "    loop {",
+      "file": "proofs/asagiri-binds-is-wsl-drive-path-parts.txt"
+    },
+    {
+      "anchor": "            let len = index - start;",
+      "file": "proofs/asagiri-binds-is-wsl-drive-path-len.txt"
+    },
+    {
+      "anchor": "            if index == path.len() {",
+      "file": "proofs/asagiri-binds-is-wsl-drive-path-end.txt"
+    },
+    {
+      "anchor": "            start = index + 1;",
+      "file": "proofs/asagiri-binds-is-wsl-drive-path-next.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "root-without-trailing-slash",
+      "before": " || root[root.len() - 1] != b'/'",
+      "after": ""
+    },
+    {
+      "name": "newline-allowed",
+      "before": "b'\\n' | b'\\r' | 0",
+      "after": "b'\\r' | 0"
+    },
+    {
+      "name": "prefix-not-checked",
+      "before": "path[matched] != root[matched]",
+      "after": "path[matched] != path[matched]"
+    },
+    {
+      "name": "drive-a-digit",
+      "before": "b'A'..=b'Z' | b'a'..=b'z'",
+      "after": "b'0'..=b'Z' | b'a'..=b'z'"
+    },
+    {
+      "name": "drive-root-always",
+      "before": "        return allow_drive_root;",
+      "after": "        return true;"
+    },
+    {
+      "name": "two-letter-drive",
+      "before": "if path[drive + 1] != b'/' {",
+      "after": "if path[drive + 1] == b'.' {"
+    },
+    {
+      "name": "dotdot-allowed",
+      "before": " || (len == 2 && path[start] == b'.' && path[start + 1] == b'.')",
+      "after": ""
+    },
+    {
+      "name": "dot-allowed",
+      "before": "(len == 1 && path[start] == b'.') || ",
+      "after": ""
+    },
+    {
+      "name": "dot-prefix-refused",
+      "before": "len == 2 && path[start]",
+      "after": "len >= 2 && path[start]"
+    },
+    {
+      "name": "empty-parts-count",
+      "before": "has_component || len > 0",
+      "after": "has_component || len >= 0"
+    },
+    {
+      "name": "drive-root-ignored",
+      "before": "return has_component || allow_drive_root;",
+      "after": "return has_component;"
+    },
+    {
+      "name": "review-scan-skips-bytes",
+      "before": "        scan += 1;",
+      "after": "        scan += 2;"
+    },
+    {
+      "name": "review-root-first-byte-unchecked",
+      "before": "let mut matched = 0usize;",
+      "after": "let mut matched = 1usize;"
+    },
+    {
+      "name": "root-read-from-path",
+      "before": "let root = automount_root.as_bytes();",
+      "after": "let root = path_text.as_bytes();"
+    },
+    {
+      "name": "path-read-from-root",
+      "before": "let path = path_text.as_bytes();",
+      "after": "let path = automount_root.as_bytes();"
+    },
+    {
+      "name": "review2-root-may-start-with-backslash",
+      "before": "root[0] != b'/'",
+      "after": "root[0] == b'\\\\'"
+    },
+    {
+      "name": "review2-only-last-part-counts",
+      "before": "has_component = has_component || len > 0;",
+      "after": "has_component = len > 0;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::binds::tests::wsl_drive_path_validation",
+      "covered_by": "result == drive_path(utf8(path_text), utf8(automount_root), allow_drive_root): the clause fixes the result for each of the nine (path, root, allow_drive_root) inputs of the test"
+    }
+  ]
+}

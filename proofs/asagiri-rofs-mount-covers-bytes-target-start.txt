@@ -1,0 +1,2 @@
+    let mut t = target.len();
+    proof { assert(target@.subrange(0, t as int) =~= target@); }

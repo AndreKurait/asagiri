@@ -1,0 +1,12 @@
+    // The closing quote.
+    proof {
+        assert(s@.take(s@.len() as int) == s@);
+        let word = seq!['"'] + escaped(s@) + seq!['"'];
+        assert(reads(seq!['"'], Seq::<char>::empty()));
+        lemma_reads_escaped(s@, seq!['"'], Seq::<char>::empty());
+        assert(s@ + Seq::<char>::empty() =~= s@);
+        assert(word.skip(1) =~= escaped(s@) + seq!['"']);
+        assert forall|v: Seq<char>| toml_string(word, v) implies v == s@ by {
+            lemma_reads_unique(word.skip(1), v, s@);
+        }
+    }

@@ -11,6 +11,14 @@ use std::os::fd::RawFd;
 
 use super::sys::child_fail;
 
+mod exit_code;
+mod inherited_ranges;
+mod one_by_one_end;
+
+use exit_code::exit_code;
+use inherited_ranges::inherited_ranges;
+use one_by_one_end::one_by_one_end;
+
 /// Adopt only orphaned descendants of this process. The agent uses this on
 /// Linux hosts, and --init uses it inside a shared PID namespace. The flag
 /// is not inherited by forked children; each supervisor registers itself.
@@ -35,13 +43,22 @@ const NOT_FORWARDED: [libc::c_int; 9] =
 pub(super) fn close_inherited(keep: Option<RawFd>) -> io::Result<()> {
     // The private setup reply must survive until final user/command setup.
     // The child closes it as soon as the supervisor is ready.
-    let keep = keep.filter(|fd| *fd >= 3).map(|fd| fd as u32);
-    if let Some(fd) = keep {
-        if fd > 3 { close_range(3, fd - 1)?; }
-        close_range(fd + 1, u32::MAX)
-    } else {
-        close_range(3, u32::MAX)
+    let (below, above) = inherited_ranges(keep);
+    if let Some((first, last)) = below {
+        close_range(first, last)?;
     }
+    close_range(above.0, above.1)
+}
+
+/// As [`close_inherited`] with several descriptors to keep (a container
+/// child's setup reply plus its report and hold pipes): every other
+/// descriptor from 3 up is closed, one by one where the kernel has no
+/// close_range, so none stays open into the container.
+pub(super) fn close_inherited_except(keep: &[RawFd]) -> io::Result<()> {
+    for (first, last) in super::sys::close_ranges(keep) {
+        close_range(first, last)?;
+    }
+    Ok(())
 }
 
 fn close_range(first: u32, last: u32) -> io::Result<()> {
@@ -65,10 +82,20 @@ fn close_inherited_one_by_one(first: u32, last: u32) -> io::Result<()> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    if limit.rlim_max == libc::RLIM_INFINITY {
-        return Err(io::Error::other("cannot bound inherited descriptors"));
-    }
-    let end = limit.rlim_max.min(libc::c_int::MAX as libc::rlim_t).min((last as libc::rlim_t).saturating_add(1));
+    close_one_by_one_below(first, last, limit.rlim_max)
+}
+
+/// The loop of `close_inherited_one_by_one` under the hard limit `hard`.
+/// Without one (RLIM_INFINITY), a range that ends below a kept descriptor
+/// is bounded by it, and one that runs to the end closes up to the bound
+/// upstream's `close_from_except` uses, so a start on a kernel before close_range
+/// (5.9) never fails here. The working directory check after the chdir
+/// stays the guard against a descriptor left open.
+fn close_one_by_one_below(first: u32, last: u32, hard: libc::rlim_t) -> io::Result<()> {
+    let Some(end) = one_by_one_end(last, hard, libc::RLIM_INFINITY) else {
+        super::sys::close_from_except(first.min(libc::c_int::MAX as u32) as RawFd, None);
+        return Ok(());
+    };
     for fd in (first as libc::rlim_t)..end {
         // SAFETY: only the child's inherited descriptor table is affected.
         if unsafe { libc::close(fd as libc::c_int) } != 0 {
@@ -136,6 +163,8 @@ pub fn run(exe: &CStr, argv: *const *const libc::c_char, envp: *const *const lib
             }
             super::sys::exec_fail(2, exe, err, true);
         }
+        // The agent's descriptors (DNS sockets, other containers' pipes) stay out of PID 1.
+        libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32);
 
         let wake = libc::timespec { tv_sec: 1, tv_nsec: 0 };
         loop {
@@ -146,6 +175,32 @@ pub fn run(exe: &CStr, argv: *const *const libc::c_char, envp: *const *const lib
             }
             if let Some(code) = reap(child) {
                 libc::_exit(code);
+            }
+        }
+    }
+}
+
+/// A CRI pod's holder (`run_flags::PAUSE`), what the `pause` image does:
+/// sleeps holding the pod's namespaces, reaps what is re-parented to it
+/// (it is PID 1 when the pod shares its PID namespace), and exits on
+/// SIGINT or SIGTERM. Every signal is blocked and taken here, so none can
+/// end it some other way except SIGKILL.
+pub fn pause() -> ! {
+    // SAFETY: signal-mask calls on local sets and non-blocking waitpid, in
+    // the single-threaded child; it only sleeps or exits.
+    unsafe {
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::sigprocmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
+        loop {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            match libc::sigwaitinfo(&all, &mut info) {
+                libc::SIGINT | libc::SIGTERM => libc::_exit(0),
+                libc::SIGCHLD => {
+                    let mut status = 0;
+                    while libc::waitpid(-1, &mut status, libc::WNOHANG) > 0 {}
+                }
+                _ => {}
             }
         }
     }
@@ -164,17 +219,6 @@ fn reap(child: libc::pid_t) -> Option<i32> {
         if pid == child {
             code = Some(exit_code(status));
         }
-    }
-}
-
-/// A wait status as a shell reports it: the exit code, or 128 + the signal.
-fn exit_code(status: libc::c_int) -> i32 {
-    if libc::WIFEXITED(status) {
-        libc::WEXITSTATUS(status)
-    } else if libc::WIFSIGNALED(status) {
-        128 + libc::WTERMSIG(status)
-    } else {
-        1
     }
 }
 
@@ -222,13 +266,13 @@ mod tests {
     }
 
     #[test]
-    fn statuses_read_as_a_shell_reports_them() {
-        assert_eq!(exit_code(3 << 8), 3);
-        assert_eq!(exit_code(libc::SIGTERM), 128 + 15);
-    }
-
-    #[test]
     fn inherited_descriptors_close_without_losing_stdio() {
+        // It runs alone in a process of its own: its child inherits every
+        // descriptor the process has open, and beside other tests those
+        // filled the room under the child's 128-descriptor limit.
+        if !crate::alone::rerun("linux::pid1::tests::inherited_descriptors_close_without_losing_stdio") {
+            return;
+        }
         for fallback in [false, true] {
             // SAFETY: the child changes only its own descriptor table and
             // exits directly, without running the test harness destructors.
@@ -260,8 +304,48 @@ mod tests {
         }
     }
 
+    /// Before close_range, an unlimited hard limit still closes everything
+    /// but stdio and the setup reply instead of failing the start.
+    #[test]
+    fn an_unlimited_hard_limit_still_closes_inherited_descriptors() {
+        // It runs alone in a process of its own: its child inherits every
+        // descriptor the process has open, and beside other tests those
+        // filled the room under the child's 128-descriptor limit.
+        if !crate::alone::rerun("linux::pid1::tests::an_unlimited_hard_limit_still_closes_inherited_descriptors") {
+            return;
+        }
+        // SAFETY: all descriptor changes happen in this test's child.
+        unsafe {
+            let child = libc::fork();
+            assert!(child >= 0);
+            if child == 0 {
+                let limit = libc::rlimit { rlim_cur: 128, rlim_max: 128 };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 { libc::_exit(1); }
+                let below = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 32);
+                let keep = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 64);
+                let above = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, keep + 1);
+                if below < 32 || keep < 64 || above <= keep { libc::_exit(2); }
+                let result = close_one_by_one_below(3, keep as u32 - 1, libc::RLIM_INFINITY)
+                    .and_then(|()| close_one_by_one_below(keep as u32 + 1, u32::MAX, libc::RLIM_INFINITY));
+                if result.is_err() || libc::fcntl(keep, libc::F_GETFD) < 0 { libc::_exit(3); }
+                if libc::fcntl(below, libc::F_GETFD) != -1 || libc::fcntl(above, libc::F_GETFD) != -1 { libc::_exit(4); }
+                if libc::fcntl(1, libc::F_GETFD) < 0 || libc::fcntl(2, libc::F_GETFD) < 0 { libc::_exit(5); }
+                libc::_exit(0);
+            }
+            let mut status = 0;
+            assert_eq!(libc::waitpid(child, &mut status, 0), child);
+            assert_eq!(status, 0);
+        }
+    }
+
     #[test]
     fn only_the_setup_reply_survives_until_init_is_ready() {
+        // It runs alone in a process of its own: its child inherits every
+        // descriptor the process has open, and beside other tests those
+        // filled the room under the child's 128-descriptor limit.
+        if !crate::alone::rerun("linux::pid1::tests::only_the_setup_reply_survives_until_init_is_ready") {
+            return;
+        }
         for fallback in [false, true] {
             // SAFETY: all descriptor changes happen in this test's child.
             unsafe {

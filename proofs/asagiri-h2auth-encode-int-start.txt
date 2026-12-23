@@ -1,0 +1,5 @@
+    proof {
+        lemma_shift(prefix_bits);
+    }
+    let ghost original = val;
+    let mask = (1usize << 

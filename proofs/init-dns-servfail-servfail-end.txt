@@ -1,0 +1,6 @@
+    r.extend_from_slice(question);
+    proof {
+        assert(0x80u8 | 1u8 == 0x81u8 && 0x80u8 | 0u8 == 0x80u8) by (bit_vector);
+        assert((id >> 8) as u8 == (id / 256) as u8 && id as u8 == (id % 256) as u8) by (bit_vector);
+        assert(r@ =~= header(id, rd, 0x82) + question@);
+    }

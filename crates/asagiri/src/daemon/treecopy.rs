@@ -18,11 +18,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+mod bytes_free;
+mod piece_len;
+mod unwritten_gaps;
+use bytes_free::bytes_free;
+use piece_len::piece_len;
+use unwritten_gaps::unwritten_gaps;
+
 /// How much is read at a time.
 const CHUNK: usize = 1 << 20;
-/// Zeros are skipped in runs of this size, at this alignment: what is left
-/// unwritten stays a hole on any filesystem with blocks up to 64 KiB.
-const BLOCK: usize = 64 << 10;
 
 /// Told the bytes just copied; an error it returns stops the copy.
 pub type Progress<'a> = dyn FnMut(u64) -> io::Result<()> + 'a;
@@ -51,15 +55,8 @@ pub fn copy_sparse(src: &Path, dst: &Path, progress: &mut Progress<'_>) -> io::R
 /// or short trailing zero blocks), and syncs to disk.
 fn finish_sparse(to: &File, len: u64, written: &[(u64, u64)]) -> io::Result<()> {
     to.set_len(len)?;
-    let mut cursor = 0u64;
-    for &(start, end) in written {
-        if start > cursor {
-            punch_hole(to, cursor, start - cursor);
-        }
-        cursor = cursor.max(end);
-    }
-    if len > cursor {
-        punch_hole(to, cursor, len - cursor);
+    for (offset, length) in unwritten_gaps(len, written) {
+        punch_hole(to, offset, length);
     }
     to.sync_all()
 }
@@ -128,9 +125,9 @@ fn copy_range(from: &File, to: &File, start: u64, end: u64, progress: &mut Progr
         }
         let mut off = 0;
         while off < n {
-            // Up to the next BLOCK boundary of the file, so holes line up.
+            // Up to the next 64 KiB boundary of the file, so holes line up.
             let file_off = at + off as u64;
-            let step = (BLOCK - (file_off % BLOCK as u64) as usize).min(n - off);
+            let step = piece_len(file_off, n - off);
             let piece = &buf[off..off + step];
             if piece.iter().any(|&b| b != 0) {
                 to.write_all_at(piece, file_off)?;
@@ -306,6 +303,10 @@ pub fn verify_tree(src: &Path, dst: &Path, skip: &[&str], progress: &mut Progres
         }
         let (s, d) = (entry.path(), dst.join(&name));
         let m = fs::symlink_metadata(&s)?;
+        if m.file_type().is_socket() {
+            // `copy_tree` leaves sockets out.
+            continue;
+        }
         let differs = |what: &str| io::Error::other(format!("the copy of {} {what}", s.display()));
         let got = fs::symlink_metadata(&d).map_err(|_| differs("is missing"))?;
         if m.is_dir() {
@@ -356,7 +357,7 @@ pub fn sha256(path: &Path) -> io::Result<String> {
 pub fn allocated(dir: &Path, skip: &[&str]) -> u64 {
     fn walk(dir: &Path, skip: &[&str], dev: u64, seen: &mut std::collections::HashSet<(u64, u64)>) -> u64 {
         let Ok(entries) = fs::read_dir(dir) else { return 0 };
-        let mut total = 0;
+        let mut total: u64 = 0;
         for entry in entries.flatten() {
             if skip.iter().any(|s| entry.file_name() == *s) {
                 continue;
@@ -365,9 +366,9 @@ pub fn allocated(dir: &Path, skip: &[&str]) -> u64 {
             if m.nlink() > 1 && !m.is_dir() && !seen.insert((m.dev(), m.ino())) {
                 continue;
             }
-            total += m.blocks() * 512;
+            total = total.saturating_add(m.blocks().saturating_mul(512));
             if m.is_dir() && m.dev() == dev {
-                total += walk(&entry.path(), &[], dev, seen);
+                total = total.saturating_add(walk(&entry.path(), &[], dev, seen));
             }
         }
         total
@@ -437,7 +438,9 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(s.f_bavail as u64 * s.f_frsize as u64)
+    // Saturating: a filesystem reporting more than u64 holds must not wrap
+    // to a small number and be refused as full.
+    Ok(bytes_free(s.f_bavail as u64, s.f_frsize as u64))
 }
 
 /// The device a path is on.
@@ -544,6 +547,22 @@ mod tests {
         verify_tree(&src, &dst, &[".asagiri-moving"], &mut none).unwrap();
         fs::write(dst.join("blobs/sha256").join(&hex), b"LAYER").unwrap();
         assert!(verify_tree(&src, &dst, &[".asagiri-moving"], &mut none).unwrap_err().to_string().contains("digest"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_socket_is_left_out_of_the_copy_and_its_check() {
+        let d = scratch("socket");
+        let src = d.join("src");
+        fs::create_dir_all(src.join("run")).unwrap();
+        fs::write(src.join("images.json"), b"[]").unwrap();
+        let _listening = std::os::unix::net::UnixListener::bind(src.join("run/app.sock")).unwrap();
+        let dst = d.join("dst");
+        copy_tree(&src, &dst, &[], &mut none).unwrap();
+        assert!(fs::symlink_metadata(dst.join("run/app.sock")).is_err());
+        verify_tree(&src, &dst, &[], &mut none).unwrap();
+        fs::remove_file(dst.join("images.json")).unwrap();
+        assert!(verify_tree(&src, &dst, &[], &mut none).unwrap_err().to_string().contains("missing"));
         let _ = fs::remove_dir_all(&d);
     }
 

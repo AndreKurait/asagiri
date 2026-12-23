@@ -1,0 +1,7 @@
+    proof {
+        reveal(parent_ok);
+        let np = parent@.subrange(0, p_len as int);
+        assert(!has_dotdot(np));
+        assert(parent_ok(np));
+    }
+    // Below the cgroup2 mount, no segment is `.` or `..`. Pure cgroup v2

@@ -1,0 +1,7 @@
+        proof {
+            let s = bytes@.subrange(0, index as int + 1);
+            assert(s.drop_last() =~= bytes@.subrange(0, index as int));
+            assert(s.last() == byte);
+            assert(output@ =~= before + enc(byte));
+        }
+        index += 1;

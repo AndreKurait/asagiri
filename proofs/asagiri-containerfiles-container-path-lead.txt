@@ -1,0 +1,6 @@
+    while start < path.len() && path[start] == b'/'
+        invariant
+            0 <= start <= path@.len(),
+            lead_end(path@, 0) == lead_end(path@, start as int),
+        decreases path@.len() - start,
+    {

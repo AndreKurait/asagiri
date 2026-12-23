@@ -1,0 +1,5 @@
+            proof {
+                assert(b >> 4 < 16 && b >> 4 == b / 16) by (bit_vector);
+                assert(b & 0x0f < 16 && b & 0x0f == b % 16) by (bit_vector);
+            }
+            out.push(b'%');

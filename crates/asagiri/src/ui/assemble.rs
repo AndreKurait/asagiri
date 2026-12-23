@@ -13,9 +13,24 @@
 //! Windows serves the assembled document directly from memory. Each launch
 //! includes the requested language. The host sends other translations on demand.
 
+// The paths are spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it, not in assemble/.
+#[path = "assemble/b64_bytes.rs"]
+mod b64_bytes;
+#[path = "assemble/find_tag.rs"]
+mod find_tag;
+#[path = "assemble/script_spans.rs"]
+mod script_spans;
+
+use b64_bytes::b64_bytes;
+use find_tag::find_tag;
+use script_spans::script_spans;
+
 const ICONS_JS: &str = include_str!("icons.js");
 /// The languages and the first start's language step, which both pages show.
 const LANGSTEP_JS: &str = include_str!("langstep.js");
+/// The plugin runtime for the window (places A–N, settings, manager, prompt).
+const PLUGINS_JS: &str = include_str!("plugins.js");
 const XTERM_CSS: &str = include_str!("xterm/xterm.css");
 /// xterm.js 6.0.0 and its fit, search and web-links add-ons (UMD builds,
 /// each defining a global), in the order they load.
@@ -30,13 +45,49 @@ pub fn page(index: &str, lang: Option<&str>) -> String {
         // Each ends in a source-map comment: the next must start on a line of its own.
         js.push('\n');
     }
-    without_indent(&without_js_comment_lines(&without_css_comments(index)))
+    let page = without_indent(&without_js_comment_lines(&without_css_comments(index)))
         .replacen("/*ICONS*/", ICONS_JS, 1)
         .replacen("/*LANGSTEP*/", LANGSTEP_JS, 1)
+        .replacen("/*PLUGINS_JS*/", PLUGINS_JS, 1)
         .replacen("/*XTERM_CSS*/", XTERM_CSS, 1)
         .replacen("/*XTERM_JS*/", &js, 1)
         .replacen("/*LANG*/", &super::lang::boot_js(lang), 1)
-        .replacen("/*STRINGS*/{}", &super::lang::strings_js(super::lang::resolve(lang)), 1)
+        .replacen("/*STRINGS*/{}", &super::lang::strings_js(super::lang::resolve(lang)), 1);
+    with_script_hashes(page)
+}
+
+/// Where the page's Content-Security-Policy (its `<meta>` in index.html)
+/// takes the hashes of its scripts. Left unfilled, the policy has no script
+/// source at all, and nothing runs: a page loaded some other way fails shut.
+const SCRIPT_HASHES: &str = "/*SCRIPT_HASHES*/";
+
+/// The page with its policy listing each of its `<script>`s by SHA-256,
+/// as the browser reads them (scripts()): only the scripts it was built
+/// with run, never one or an `on…=` handler that markup brings in.
+/// scripts/ui-test.py fills it the same way, for its own scripts too.
+fn with_script_hashes(page: String) -> String {
+    let Some(at) = page.find(SCRIPT_HASHES) else { return page };
+    let hashes: Vec<String> = scripts(&page).into_iter().map(|(a, b)| script_hash(&page[a..b])).collect();
+    let mut out = String::with_capacity(page.len() + hashes.len() * 56);
+    out.push_str(&page[..at]);
+    out.push_str(&hashes.join(" "));
+    out.push_str(&page[at + SCRIPT_HASHES.len()..]);
+    out
+}
+
+/// `'sha256-…'` for a script's text. HTML reads a CR LF or a lone CR as a
+/// LF before the browser hashes the text, so this does too (a checkout
+/// with Windows line ends).
+fn script_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    format!("'sha256-{}'", base64(&Sha256::digest(text.as_bytes())))
+}
+
+/// `bytes` in standard base64 with padding (proved in assemble/b64_bytes.rs,
+/// whose every output byte is ASCII, so the conversion never falls back).
+fn base64(bytes: &[u8]) -> String {
+    String::from_utf8(b64_bytes(bytes)).unwrap_or_default()
 }
 
 /// Where the page's own stylesheet is: its plain `<style>` (one with
@@ -45,14 +96,6 @@ fn style_span(index: &str) -> Option<(usize, usize)> {
     let start = index.find("<style>")?;
     let end = index[start..].find("</style>")? + start;
     Some((start, end))
-}
-
-/// Where a tag that starts with `name` (`<script`, `</script`) is in `text`
-/// from `from`, as HTML reads it: in any case, followed by a space, `/` or `>`.
-fn find_tag(text: &str, name: &str, from: usize) -> Option<usize> {
-    let lower = text.as_bytes();
-    let n = name.len();
-    (from..text.len().saturating_sub(n - 1)).find(|&i| lower[i..i + n].eq_ignore_ascii_case(name.as_bytes()) && lower.get(i + n).is_some_and(|c| c.is_ascii_whitespace() || *c == b'/' || *c == b'>'))
 }
 
 /// The page's own stylesheet (its plain `<style>`) without its comments,
@@ -297,15 +340,7 @@ fn scan(script: &str, mut marks: Option<&mut Vec<S>>) -> (Vec<S>, bool) {
 /// Each `<script>`'s text after the stylesheet, as HTML reads it: from the
 /// tag's `>` to the first `</script>`, whatever string that is in.
 fn scripts(index: &str) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut at = style_span(index).map_or(0, |(_, e)| e);
-    while let Some(i) = find_tag(index, "<script", at) {
-        let Some(open) = index[i..].find('>').map(|j| i + j + 1) else { break };
-        let close = find_tag(index, "</script", open).unwrap_or(index.len());
-        out.push((open, close));
-        at = close;
-    }
-    out
+    script_spans(index, style_span(index).map_or(0, |(_, e)| e), find_tag)
 }
 
 /// The page without the indentation of its stylesheet's and scripts' lines
@@ -504,11 +539,26 @@ mod tests {
             // Escapes outside strings, custom property values: tight_css's edge cases.
             "<style>\n  .a\\\" b { c: d; } .a\\{ b { c: d; } /* x */ --t: { y; z }; \n  :root { --a: { b; c }; --d:  x  {y} ; e: f; --s: \"a; {\"; --e: a\\; b; } .a--b { c: calc(1px -- 2px); }\n</style><script>\n  a();\n</script>",
         ];
+        let py = if cfg!(windows) { "python" } else { "python3" };
+        if !std::process::Command::new(py)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            // Past the test harness's capture, so it shows in a passing run's log.
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("skipped: {py} missing (ui assemble the_page_tests_strip_the_page_to_the_same_bytes)\n").as_bytes());
+            return;
+        }
         for page in cases {
-            let Ok(mut child) = std::process::Command::new("python3").arg(script).arg("--strip").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() else {
-                eprintln!("no python3: skipped");
-                return;
-            };
+            let mut child = std::process::Command::new(py)
+                .arg(script)
+                .arg("--strip")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn python for ui-test.py --strip");
             let mut stdin = child.stdin.take().unwrap();
             let input = page.to_owned();
             let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
@@ -542,7 +592,7 @@ mod tests {
     fn every_placeholder_is_filled_once_and_page_size_is_bounded() {
         let units = |s: &str| s.encode_utf16().count();
         let page = super::page(include_str!("index.html"), None);
-        for p in ["/*ICONS*/", "/*LANGSTEP*/", "/*XTERM_CSS*/", "/*XTERM_JS*/", "/*LANG*/", "/*STRINGS*/"] {
+        for p in ["/*ICONS*/", "/*LANGSTEP*/", "/*PLUGINS_JS*/", "/*XTERM_CSS*/", "/*XTERM_JS*/", "/*LANG*/", "/*STRINGS*/", "/*SCRIPT_HASHES*/"] {
             assert!(!page.contains(p), "{p} left in the page");
         }
         assert!(page.contains(".xterm-viewport"), "xterm.css missing");
@@ -570,5 +620,34 @@ mod tests {
         assert!(units(&page) <= worst);
         // Setup's page too.
         assert!(units(&super::words("/*LANG*/ /*STRINGS*/{}", Some(biggest))) < 200_000);
+    }
+
+    /// The page's policy lets its own scripts run, by hash, and nothing
+    /// else: no inline handlers, no eval, nothing fetched. Checked in every
+    /// language, since the words are in a script and change its hash.
+    #[test]
+    fn the_policy_names_each_script_by_hash_and_allows_nothing_else() {
+        for lang in [None].into_iter().chain(lang::FILES.iter().map(|(tag, _)| Some(*tag))) {
+            let page = super::page(include_str!("index.html"), lang);
+            let head = &page[..page.find("<style>").unwrap()];
+            let open = "http-equiv=\"Content-Security-Policy\" content=\"";
+            let at = head.find(open).expect("no policy in the head") + open.len();
+            let policy = &head[at..at + head[at..].find('"').unwrap()];
+            let directive = |name: &str| policy.split(';').map(str::trim).find(|d| d.split(' ').next() == Some(name)).unwrap_or_else(|| panic!("no {name}: {policy}"));
+            for (name, want) in [("default-src", "default-src 'none'"), ("connect-src", "connect-src 'none'"), ("img-src", "img-src data:"), ("style-src", "style-src 'unsafe-inline'"), ("base-uri", "base-uri 'none'"), ("form-action", "form-action 'none'"), ("object-src", "object-src 'none'")] {
+                assert_eq!(directive(name), want);
+            }
+            let script: Vec<&str> = directive("script-src").split(' ').skip(1).collect();
+            let want: Vec<String> = super::scripts(&page).into_iter().map(|(a, b)| super::script_hash(&page[a..b])).collect();
+            assert_eq!(script, want, "{lang:?}: the hashes are not the page's scripts'");
+            assert_eq!(want.len(), 3, "the icons, xterm.js and the page's own script");
+        }
+        // As a browser hashes it: SHA-256 of the UTF-8 text, line ends read as LF.
+        assert_eq!(super::script_hash("alert(1)"), "'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='");
+        assert_eq!(super::script_hash("a\r\nb\rc"), super::script_hash("a\nb\nc"));
+        assert_eq!(super::base64(b""), "");
+        assert_eq!(super::base64(b"f"), "Zg==");
+        assert_eq!(super::base64(b"fo"), "Zm8=");
+        assert_eq!(super::base64(b"foo"), "Zm9v");
     }
 }

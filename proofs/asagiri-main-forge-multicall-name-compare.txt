@@ -1,0 +1,14 @@
+    while index < len
+        invariant
+            argv0.is_some(),
+            bytes@ == argv_bytes(argv0),
+            start <= bytes@.len(),
+            start as int == last_start(bytes@, bytes@.len() as int),
+            len == bytes@.len() - start,
+            start + len == bytes.len(),
+            len == 13 || len == 17,
+            0 <= index <= len,
+            name@ == forge_exe(),
+            forall|i: int| 0 <= i < index ==> lower(#[trigger] bytes@[start + i]) == forge_exe()[i],
+        decreases len - index,
+    {

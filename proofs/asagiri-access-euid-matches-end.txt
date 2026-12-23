@@ -1,0 +1,8 @@
+    while end < len && status[end] != b'\n'
+        invariant
+            len == status@.len(),
+            start + 4 <= end <= len,
+            first_uid(status@, start as int),
+            forall|k: int| start + 4 <= k < end ==> #[trigger] status@[k] != 10u8,
+        decreases len - end,
+    {

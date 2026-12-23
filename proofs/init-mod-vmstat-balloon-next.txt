@@ -1,0 +1,7 @@
+        proof {
+            if end == s@.len() {
+                assert(last_count(s@, INFLATE@, end as int + 1, inflate) == last_count(s@, INFLATE@, end as int, inflate));
+                assert(last_count(s@, DEFLATE@, end as int + 1, deflate) == last_count(s@, DEFLATE@, end as int, deflate));
+            }
+        }
+        // Past the line's `\n`, or at the end of the text.

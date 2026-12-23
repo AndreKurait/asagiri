@@ -22,6 +22,13 @@
 use std::fmt;
 use std::sync::OnceLock;
 
+// The path is spelled out: asagiri-win and the import fixture include this
+// file with #[path], and its children are then looked for beside it.
+#[path = "flavor/is_feature_id.rs"]
+mod is_feature_id;
+
+use is_feature_id::is_feature_id;
+
 /// Asagiri Dev.app's bundle identifier.
 pub const DEV_APP_ID: &str = "dev.asagiri.app.dev";
 
@@ -37,14 +44,14 @@ fn flavor() -> Option<&'static str> {
     static FLAVOR: OnceLock<Option<String>> = OnceLock::new();
     FLAVOR
         .get_or_init(|| {
-            let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+            let exe = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))?;
             let plist = std::fs::read_to_string(exe.parent()?.parent()?.join("Info.plist")).ok()?;
             let id = plist.split("<key>CFBundleIdentifier</key>").nth(1)?.split("<string>").nth(1)?.split("</string>").next()?.trim();
             if id == DEV_APP_ID {
                 return Some(String::new());
             }
             let f = id.strip_prefix("dev.asagiri.app.")?;
-            (!f.is_empty() && f.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())).then(|| f.to_owned())
+            is_feature_id(f.as_bytes()).then(|| f.to_owned())
         })
         .as_deref()
 }

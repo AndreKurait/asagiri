@@ -1,0 +1,9 @@
+    while index < bytes.len()
+        invariant
+            0 <= index <= bytes@.len(),
+            bytes@ == vstd::utf8::encode_utf8(v@),
+            bytes@.len() <= MAX_VIEW_LEN,
+            bytes@.len() > 0 ==> bytes@[0] != b'-',
+            forall|i: int| 0 <= i < index ==> view_byte(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

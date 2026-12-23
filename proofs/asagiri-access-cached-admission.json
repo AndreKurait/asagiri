@@ -1,0 +1,21 @@
+{
+  "summary": "Before any user database lookup the gate admits root and its own account whatever the cache says, gives anyone else the cached answer only while it is strictly younger than the recheck interval, and otherwise asks for a lookup.",
+  "source": "crates/asagiri/src/daemon/access/cached_admission.rs",
+  "signature": "pub(super) fn cached_admission(uid: u32, owner: u32, cached: Option<(bool, u128)>, recheck_ns: u128) -> Option<bool> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "root-looked-up", "before": "uid == 0 || uid == owner", "after": "uid == owner"},
+    {"name": "owner-looked-up", "before": "uid == 0 || uid == owner", "after": "uid == 0"},
+    {"name": "stale-at-the-limit-kept", "before": "elapsed_ns < recheck_ns", "after": "elapsed_ns <= recheck_ns"},
+    {"name": "cache-never-expires", "before": "if elapsed_ns < recheck_ns", "after": "if true"},
+    {"name": "cached-refusal-admits", "before": "=> Some(yes),", "after": "=> Some(true),"},
+    {"name": "exempt-reads-cache", "before": "        return Some(true);", "after": "        return cached.map(|c| c.0);"},
+    {"name": "review-zero-recheck-keeps-cache", "before": "if elapsed_ns < recheck_ns", "after": "if elapsed_ns < recheck_ns || recheck_ns == 0"},
+    {"name": "review-miss-refuses-without-lookup", "before": "_ => None,", "after": "_ => Some(false),"}
+  ],
+  "retired_tests": []
+}

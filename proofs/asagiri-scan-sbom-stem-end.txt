@@ -1,0 +1,5 @@
+    proof {
+        assert(file@.subrange(0, file@.len() as int) =~= file@);
+        trim_iff_no_name(file@);
+    }
+    if only_trimmed {

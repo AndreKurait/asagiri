@@ -1,0 +1,7 @@
+    while index > 0
+        invariant
+            index <= 9,
+            fraction@.len() == 9,
+            pad((abs % 1_000_000_000) as nat, 9) == pad(frac as nat, index as nat) + fraction@.subrange(index as int, 9),
+        decreases index,
+    {

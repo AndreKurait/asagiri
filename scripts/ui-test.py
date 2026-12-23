@@ -11,7 +11,8 @@ crates/asagiri-win/src/setup.html, instead of the main window).
 
     python3 scripts/ui-test.py [tests/ui/switch.js ...]
 """
-import html, json, os, re, subprocess, sys, tempfile
+import base64, hashlib, html, json, os, re, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -20,10 +21,16 @@ UI = os.path.join(ROOT, "crates/asagiri/src/ui")
 
 # The results, in the page; and to the page around it when a test runs in a
 # frame of a given size (`// window:`).
-REPORT = ('const report = (lines) => { if (window.parent !== window) parent.postMessage(lines.join("\\n"), "*");'
+REPORT = ('const report = (lines) => { lines = lines.concat(window.CSP_FAILS || []); if (window.parent !== window) parent.postMessage(lines.join("\\n"), "*");'
           ' document.body.insertAdjacentHTML("beforeend", `<pre id="results">${lines.join("\\n")}</pre>`); };')
 CATCH = ('<script>window.onerror = (m, u, l) => { const s = `FAIL page error: ${m} (line ${l})`; if (window.parent !== window) parent.postMessage(s, "*");'
-         ' document.body.insertAdjacentHTML("beforeend", `<pre id="results">${s}</pre>`); };</script>')
+         ' document.body.insertAdjacentHTML("beforeend", `<pre id="results">${s}</pre>`); };'
+         # Anything the page's Content-Security-Policy refuses is a failure too, unless a test expects it (csp.js).
+         # Before the test reports, the line joins its report; after, its results (the last ones the run reads).
+         ' document.addEventListener("securitypolicyviolation", (e) => { if (window.CSP_EXPECTED) return;'
+         ' const s = `FAIL the page broke its own security policy: ${e.violatedDirective} ${e.blockedURI || ""} (line ${e.lineNumber})`;'
+         ' const r = [...document.querySelectorAll("#results")].pop(); if (!r) { (window.CSP_FAILS ||= []).push(s); return; }'
+         ' r.textContent += "\\n" + s; if (window.parent !== window) parent.postMessage(r.textContent, "*"); });</script>')
 
 
 def strings():
@@ -305,6 +312,7 @@ def page(test, os_name=None):
     xterm = lambda f: open(os.path.join(UI, "xterm", f)).read()
     index = (strip(open(os.path.join(UI, "index.html")).read()).replace("/*ICONS*/", open(os.path.join(UI, "icons.js")).read(), 1)
              .replace("/*LANGSTEP*/", open(os.path.join(UI, "langstep.js")).read(), 1)
+             .replace("/*PLUGINS_JS*/", open(os.path.join(UI, "plugins.js")).read(), 1)
              .replace("/*XTERM_CSS*/", xterm("xterm.css"), 1)
              .replace("/*XTERM_JS*/", "".join(xterm(f) + "\n" for f in ["xterm.js", "addon-fit.js", "addon-search.js", "addon-web-links.js"]), 1)
              .replace("/*LANG*/", f"window.ASAGIRI_LANG = {json.dumps({'os': ['en-US'], 'pick': pick})};", 1)
@@ -312,7 +320,26 @@ def page(test, os_name=None):
     if os_name and os_name != "macos":
         index = index.replace("<head>", f'<head><script>window.ASAGIRI_OS = "{os_name}";</script>', 1)
     fixture = open(os.path.join(ROOT, "tests/ui/fixture.js")).read()
-    return index[: index.rindex("</body>")] + CATCH + f"<script>{REPORT}\n{fixture}\n{host(packed)}\n{open(test).read()}</script></body></html>"
+    return script_hashes(index[: index.rindex("</body>")] + CATCH + f"<script>{REPORT}\n{fixture}\n{host(packed)}\n{open(test).read()}</script></body></html>")
+
+
+def script_hashes(doc):
+    """As assemble.rs's with_script_hashes: the policy's /*SCRIPT_HASHES*/ becomes each
+    <script>'s SHA-256 (CR LF read as LF, as HTML does), the test's own scripts included."""
+    at = doc.find("/*SCRIPT_HASHES*/")
+    if at < 0:
+        return doc
+    hashes, pos = [], 0
+    while True:
+        i = find_tag(doc, "<script", pos)
+        if i < 0: break
+        o = doc.index(">", i) + 1
+        c = find_tag(doc, "</script", o)
+        c = len(doc) if c < 0 else c
+        text = doc[o:c].replace("\r\n", "\n").replace("\r", "\n")
+        hashes.append("'sha256-" + base64.b64encode(hashlib.sha256(text.encode("utf-8")).digest()).decode() + "'")
+        pos = c
+    return doc[:at] + " ".join(hashes) + doc[at + len("/*SCRIPT_HASHES*/"):]
 
 
 def run(test, os_name=None):
@@ -331,12 +358,13 @@ def run(test, os_name=None):
                      '<script>addEventListener("message", (e) => { const p = document.createElement("pre"); p.id = "results"; p.textContent = e.data; document.body.append(p); });</script></body>')
         load = fr.name
     try:
+        # Motion on whatever this computer's own setting is: some tests check the animations.
         with tempfile.TemporaryDirectory(prefix="asagiri-ui-chrome-") as profile:
-            dom = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
+            dom = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--force-prefers-no-reduced-motion", "--no-first-run",
                                   "--no-default-browser-check", f"--user-data-dir={profile}",
                                   "--virtual-time-budget=3000", "--window-size=1400,1000",
                                   "--dump-dom", f"file://{load}"],
-                                 capture_output=True, text=True, timeout=120).stdout
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120).stdout
     finally:
         os.unlink(f.name)
         if load != f.name: os.unlink(load)
@@ -378,11 +406,18 @@ def main():
         return
     tests = sys.argv[1:] or sorted(os.path.join(ROOT, "tests/ui", f) for f in os.listdir(os.path.join(ROOT, "tests/ui")) if f.endswith(".js") and f != "fixture.js")
     failed = 0
-    for test in tests:
-        print(os.path.relpath(test, ROOT))
-        for line in run(test):
-            print("  " + line)
-            failed += line.startswith("FAIL")
+    # Each test runs in its own Chrome with its own profile and page files, so
+    # ASAGIRI_UI_JOBS of them may run at once; results still print in test order.
+    jobs = int(os.environ.get("ASAGIRI_UI_JOBS") or 1)
+    if jobs < 1:
+        sys.exit("ASAGIRI_UI_JOBS must be at least 1")
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        results = pool.map(run, tests) if jobs > 1 else map(run, tests)
+        for test in tests:
+            print(os.path.relpath(test, ROOT))
+            for line in next(results):
+                print("  " + line)
+                failed += line.startswith("FAIL")
     sys.exit(1 if failed else 0)
 
 

@@ -1,0 +1,31 @@
+{
+  "summary": "A build's own --iidfile value is found, for every argument list, at the first argument that is --iidfile=<value> (from byte 10) or after the first bare --iidfile, and nowhere when neither is given or the bare one is last; the place found is always inside the list and at a character boundary.",
+  "source": "crates/asagiri/src/asagiribuild/iidfile_at.rs",
+  "signature": "pub(super) fn iidfile_at(args: &[String]) -> Option<(usize, usize)> {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    let flag = \"--iidfile=\".as_bytes();", "file": "proofs/asagiri-asagiribuild-iidfile-at-flag.txt"},
+    {"anchor": "    while i < args.len() {", "file": "proofs/asagiri-asagiribuild-iidfile-at-loop.txt"},
+    {"anchor": "        while joined && k < flag.len() {", "file": "proofs/asagiri-asagiribuild-iidfile-at-prefix.txt"},
+    {"anchor": "        if joined {", "file": "proofs/asagiri-asagiribuild-iidfile-at-joined.txt"}
+  ],
+  "mutants": [
+    {"name": "bare-last-reads-past-end", "before": "if i + 1 < args.len() {", "after": "if i < args.len() {"},
+    {"name": "empty-joined-value-refused", "before": "let mut joined = bytes.len() >= flag.len();", "after": "let mut joined = bytes.len() > flag.len();"},
+    {"name": "bare-value-is-the-flag", "before": "return Some((i + 1, 0));", "after": "return Some((i, 0));"},
+    {"name": "prefix-not-checked", "before": "            joined = bytes[k] == flag[k];", "after": "            joined = true;"},
+    {"name": "bare-last-reads-the-flag", "before": "            return None;\n", "after": "            return Some((i, 0));\n"},
+    {"name": "bare-flag-ignored", "before": "if a == \"--iidfile\" {", "after": "if a == \"--iidfile \" {"},
+    {"name": "joined-value-off-by-one", "before": "return Some((i, flag.len()));", "after": "return Some((i, flag.len() - 1));"},
+    {"name": "first-argument-skipped", "before": "    let mut i = 0;", "after": "    let mut i = 1;"}
+  ],
+  "retired_tests": []
+}

@@ -127,8 +127,8 @@ def rejected_by_proof(returncode, result, expected):
     """A compile error or exhausted solver budget is not a negative control."""
     diagnostics = result.get("error_diagnostics", [])
     return (
-        returncode != 0 and not result["success"] and result["errors"] > 0
-        and not result["encountered-vir-error"] and bool(diagnostics)
+        returncode != 0 and not result.get("success", True) and result.get("errors", 0) > 0
+        and not result.get("encountered-vir-error", True) and bool(diagnostics)
         and all(message in expected for message in diagnostics)
     )
 
@@ -196,9 +196,10 @@ def main():
         record["verus_archive"] = asset
         rc, result = verify(binary, generated, args.output / "production", pin)
         record["production"] = result
-        if rc or not result["success"] or result["errors"] or not result["is-verifying-entire-crate"]:
+        if (rc or not result.get("success", False) or result.get("errors", 1)
+                or not result.get("is-verifying-entire-crate", False)):
             raise ValueError("Production address-gap proof failed")
-        if result["verified"] < 3:
+        if result.get("verified", 0) < 3:
             raise ValueError("Expected the search, its loop, and non-vacuity witnesses to be verified")
         for name, (old, new) in MUTANTS.items():
             if source.count(old) != 1:

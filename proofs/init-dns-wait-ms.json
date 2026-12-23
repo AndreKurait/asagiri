@@ -1,0 +1,21 @@
+{
+  "summary": "The poll wait for a u128 nanosecond count is exactly ceil(nanos / 1_000_000) milliseconds capped at i32::MAX: never negative, zero only for zero, never a wake-up before the deadline and never a whole millisecond late.",
+  "source": "crates/asagiri-init/src/linux/dns/wait_ms.rs",
+  "signature": "pub(super) fn wait_ms_nanos(nanos: u128) -> i32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "round-down", "before": "if nanos % 1_000_000 != 0 {", "after": "if nanos % 1_000_000 == 0 {"},
+    {"name": "round-up-only-past-one-nanosecond", "before": "if nanos % 1_000_000 != 0 {", "after": "if nanos % 1_000_000 > 1 {"},
+    {"name": "microseconds", "before": "let mut ms = nanos / 1_000_000;", "after": "let mut ms = nanos / 1_000;"},
+    {"name": "cap-past-i32", "before": "ms.min(i32::MAX as u128)", "after": "ms.min(u32::MAX as u128)"},
+    {"name": "round-up-twice", "before": "ms += 1;", "after": "ms += 2;"},
+    {"name": "review-cap-one-below", "before": "ms.min(i32::MAX as u128)", "after": "ms.min(i32::MAX as u128 - 1)"},
+    {"name": "review-no-round-up-past-a-millisecond", "before": "if nanos % 1_000_000 != 0 {", "after": "if nanos % 1_000_000 != 0 && nanos < 1_000_000 {"}
+  ],
+  "retired_tests": []
+}

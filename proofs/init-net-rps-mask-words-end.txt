@@ -1,0 +1,6 @@
+    proof {
+        assert forall|i: int| start <= i < online_cpus@.len() implies (#[trigger] online_cpus@[i]) / 32 < chunks@.len() by {
+            vstd::arithmetic::div_mod::lemma_div_is_ordered(online_cpus@[i] as int, max_cpu as int, 32);
+        }
+    }
+    Some(chunks)

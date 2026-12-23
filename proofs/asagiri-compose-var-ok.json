@@ -1,0 +1,23 @@
+{
+  "summary": "A project variable name is accepted exactly when it is nonempty, starts with an ASCII letter or _, has only ASCII letters, digits and _, and in ASCII upper case is none of PATH HOME TMPDIR WSLENV USERPROFILE SYSTEMROOT COMSPEC PATHEXT and starts with none of DOCKER_ COMPOSE_ ASAGIRI_ BUILDKIT_ LD_ DYLD_, for every string.",
+  "source": "crates/asagiri/src/ui/compose/var_ok.rs",
+  "signature": "pub(super) fn var_ok(k: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "precondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    while i < b.len() {", "file": "proofs/asagiri-compose-var-ok-loop.txt"},
+    {"anchor": "    !matches!(", "file": "proofs/asagiri-compose-var-ok-link.txt"}
+  ],
+  "mutants": [
+    {"name": "lowercase-docker-host-allowed", "before": "{ c - 32 } else { c }", "after": "{ c } else { c }"},
+    {"name": "ld-preload-allowed", "before": "            | [b'L', b'D', b'_', _, _, _, _, _, _, _, _, _]\n", "after": ""},
+    {"name": "pathext-prefix-of-path", "before": "[b'P', b'A', b'T', b'H', 0, 0, 0, 0, 0, 0, 0, 0]", "after": "[b'P', b'A', b'T', b'H', _, _, _, _, _, _, _, _]"},
+    {"name": "leading-digit-allowed", "before": "matches!(b[0], b'A'..=b'Z' | b'a'..=b'z')", "after": "matches!(b[0], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9')"},
+    {"name": "dash-allowed", "before": "|| c == b'_')", "after": "|| c == b'_' || c == b'-')"},
+    {"name": "empty-allowed", "before": "b.is_empty() || ", "after": ""},
+    {"name": "only-eleven-bytes-kept", "before": "if i < 12 {", "after": "if i < 11 {"},
+    {"name": "review-home-allowed", "before": "b'H', b'O', b'M', b'E'", "after": "b'H', b'O', b'M', b'X'"},
+    {"name": "review-underscore-start-refused", "before": "b[0] == b'_'", "after": "b[0] == b'-'"}
+  ],
+  "retired_tests": []
+}

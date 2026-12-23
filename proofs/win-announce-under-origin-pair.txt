@@ -1,0 +1,6 @@
+            proof {
+                assert(dot_pair(src@, j as int));
+            }
+            return false;
+        }
+        j += 1;

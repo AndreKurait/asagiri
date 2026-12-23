@@ -1,0 +1,11 @@
+            while index < bytes.len() && !matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r')
+                invariant
+                    bytes@ == vstd::utf8::encode_utf8(cmdline@),
+                    KEY@ == key(),
+                    0 <= start <= index <= bytes@.len(),
+                    word_start(bytes@, start as int),
+                    forall|k: int| start <= k < index ==> !ws(#[trigger] bytes@[k]),
+                    keyed == (forall|k: int| start <= k < index && k - start < 23 ==> #[trigger] bytes@[k] == key()[k - start]),
+                    requested == asked_upto(bytes@, start as int),
+                decreases bytes@.len() - index,
+            {

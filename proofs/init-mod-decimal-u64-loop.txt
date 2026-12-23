@@ -1,0 +1,7 @@
+    while index < bytes.len()
+        invariant
+            start(bytes@) <= index <= bytes@.len(),
+            bytes@.len() > 0,
+            prefix(bytes@, start(bytes@), index as int) == Some(value as int),
+        decreases bytes@.len() - index,
+    {

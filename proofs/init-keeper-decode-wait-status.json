@@ -1,0 +1,70 @@
+{
+  "summary": "A keeper records every i32 wait status as Linux's macros read it: bits 8-15 for a normal exit, 128 plus the signal for a signal death (the core-dump bit ignored), 255 for a stopped or continued status, always within 0..=255.",
+  "source": "crates/asagiri-init/src/linux/keeper/decode_wait_status.rs",
+  "signature": "pub(super) fn decode_wait_status(status: i32) -> i32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // WIFEXITED: the low seven bits are zero; WEXITSTATUS is bits 8 to 15.",
+      "file": "proofs/init-keeper-decode-wait-status-bits.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "signal-without-offset",
+      "before": "128 + (status & 0x7f)",
+      "after": "127 + (status & 0x7f)"
+    },
+    {
+      "name": "stopped-read-as-signal",
+      "before": "(status & 0x7f) != 0x7f",
+      "after": "(status & 0x7f) != 0x7e"
+    },
+    {
+      "name": "exit-byte-wrong-shift",
+      "before": "(status >> 8) & 0xff",
+      "after": "(status >> 7) & 0xff"
+    },
+    {
+      "name": "exit-byte-unmasked",
+      "before": "(status >> 8) & 0xff",
+      "after": "(status >> 8) & 0x1ff"
+    },
+    {
+      "name": "core-bit-read-as-exit",
+      "before": "if (status & 0x7f) == 0 {",
+      "after": "if (status & 0xff) == 0 {"
+    },
+    {
+      "name": "core-bit-added-to-signal",
+      "before": "128 + (status & 0x7f)",
+      "after": "128 + (status & 0xff)"
+    },
+    {
+      "name": "stopped-reads-as-success",
+      "before": "    } else {\n        255\n",
+      "after": "    } else {\n        0\n"
+    },
+    {
+      "name": "stopped-reads-as-signal-zero",
+      "before": "    } else {\n        255\n",
+      "after": "    } else {\n        128\n"
+    },
+    {
+      "name": "reviewer-negative-status-read-as-exit",
+      "before": "if (status & 0x7f) == 0 {",
+      "after": "if (status & 0x7f) == 0 || status < 0 {"
+    },
+    {
+      "name": "reviewer-realtime-signal-read-as-stopped",
+      "before": "} else if (status & 0x7f) != 0x7f {",
+      "after": "} else if (status & 0x7f) != 0x7f && (status & 0x7f) < 64 {"
+    }
+  ],
+  "retired_tests": []
+}

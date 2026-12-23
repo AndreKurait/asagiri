@@ -1,0 +1,17 @@
+)
+                invariant
+                    0 <= i < b@.len(),
+                    word_at(b@, i as int),
+                    i + 6 <= j <= b@.len(),
+                    j + blanks(b@, j as int) == i + 6 + blanks(b@, i + 6),
+                    out@ + spans(b@, i as int) == spans(b@, 0),
+                decreases b@.len() - j,
+            {
+                j += 1;
+            }
+            let start = j;
+            let ghost before = out@;
+            assert(start == i + 6 + blanks(b@, i + 6));
+            proof {
+                lemma_run(b@, start as int);
+            }

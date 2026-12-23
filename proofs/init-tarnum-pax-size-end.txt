@@ -1,0 +1,8 @@
+        while end < data.len() && data[end] != b'\n'
+            invariant
+                at < data@.len(),
+                pax_from(data@, 0) == pax_from(data@, at as int),
+                at <= end <= data@.len(),
+                find(data@, 10, at as int, data@.len() as int) == find(data@, 10, end as int, data@.len() as int),
+            decreases data@.len() - end,
+        {

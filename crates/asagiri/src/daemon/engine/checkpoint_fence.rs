@@ -1,14 +1,24 @@
-use super::{Container, Engine, Error, SHUTTING_DOWN, Status};
+//! Groups of containers in a live checkpoint handoff: captured together,
+//! then fenced, so a source whose state may run elsewhere never runs again
+//! here until it is released.
+
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::io;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use asagiri_proto::copy_op;
+
+use super::{Container, Engine, Error, SHUTTING_DOWN, Status, encode_records};
 
 impl Container {
+    /// An error while this container is held for a live checkpoint handoff.
     pub(super) fn ensure_unfenced(&self) -> Result<(), Error> {
-        if let Some(name) = &self.checkpoint_fence {
-            return Err(Error::Conflict(format!("container {} is fenced for checkpoint {name}", self.name)));
+        match &self.checkpoint.fence {
+            Some(name) => Err(Error::Conflict(format!("container {} is fenced for checkpoint {name}", self.name))),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -19,15 +29,32 @@ pub enum SourceAction {
     Retire,
 }
 
-struct CaptureMember<'a> {
+/// One container of a group about to be captured.
+struct Member<'a> {
     id: &'a str,
     paused: bool,
-    previous_capture: Option<String>,
+    captured_before: Option<String>,
     volumes: String,
     network: String,
 }
 
+fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Engine {
+    pub(super) fn refuse_fenced(&self, id: &str) -> Result<(), Error> {
+        self.lock().containers.get(id).map_or(Ok(()), Container::ensure_unfenced)
+    }
+
+    /// Waits for a group operation under way before the daemon stops its
+    /// containers, which thaws the paused ones. Nothing without the feature.
+    pub(super) fn after_checkpoints(&self) -> Option<MutexGuard<'_, ()>> {
+        super::super::live_checkpoint_enabled().then(|| locked(&self.power))
+    }
+
+    /// The containers of a group and their lifecycle locks, by id: taking
+    /// the locks in this one order cannot deadlock with another group.
     fn checkpoint_members(&self, keys: &[String], role: &str) -> Result<BTreeMap<String, Arc<Mutex<u64>>>, Error> {
         let mut members = BTreeMap::new();
         let state = self.lock();
@@ -42,13 +69,16 @@ impl Engine {
     }
 
     pub fn activate_checkpoint_receivers(&self, keys: &[String]) -> Result<(), Error> {
+        // Each id is a length and 64 characters in the one guest frame.
         if keys.is_empty() || keys.len() > asagiri_proto::MAX_FRAME.saturating_sub(32) / 68 {
             return Err(Error::BadRequest("invalid checkpoint receiver group size".into()));
         }
-        let _power = self.power.lock().unwrap_or_else(|e| e.into_inner());
-        if SHUTTING_DOWN.load(Ordering::SeqCst) { return Err(Error::Conflict("daemon is shutting down".into())); }
+        let _power = locked(&self.power);
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return Err(Error::Conflict("daemon is shutting down".into()));
+        }
         let members = self.checkpoint_members(keys, "checkpoint receiver")?;
-        let _guards: Vec<_> = members.values().map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner())).collect();
+        let _guards: Vec<_> = members.values().map(|lock| locked(lock)).collect();
         for id in members.keys() {
             self.with(id, |c| {
                 c.ensure_unfenced()?;
@@ -64,13 +94,17 @@ impl Engine {
     }
 
     pub fn checkpoint_group(&self, name: &str, keys: &[String], action: SourceAction) -> Result<(), Error> {
-        if keys.is_empty() { return Err(Error::BadRequest("supply at least one source container".into())); }
-        // Power transitions can thaw ordinary paused containers during shutdown.
-        let _power = self.power.lock().unwrap_or_else(|e| e.into_inner());
-        if SHUTTING_DOWN.load(Ordering::SeqCst) { return Err(Error::Conflict("daemon is shutting down".into())); }
+        if keys.is_empty() {
+            return Err(Error::BadRequest("supply at least one source container".into()));
+        }
+        // A daemon stop thaws ordinary paused containers.
+        let _power = locked(&self.power);
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return Err(Error::Conflict("daemon is shutting down".into()));
+        }
         let members = self.checkpoint_members(keys, "source container")?;
-        // Consistent ID order excludes concurrent pause, start, stop and removal.
-        let _guards: Vec<_> = members.values().map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner())).collect();
+        // No pause, start, stop or removal of any of them meanwhile.
+        let _guards: Vec<_> = members.values().map(|lock| locked(lock)).collect();
         let ids: Vec<_> = members.keys().cloned().collect();
         match action {
             SourceAction::Capture { external_network } => self.capture_group_locked(name, &ids, external_network),
@@ -81,13 +115,14 @@ impl Engine {
     }
 
     fn retire_checkpoint_sources(&self, name: &str, ids: &[String]) -> Result<(), Error> {
-        let running = {
-            let _writing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let mut running = Vec::new();
+        {
+            let _writing = locked(&self.saving);
+            let watching = self.records_replaceable()?;
             let mut state = self.lock();
-            let mut running = Vec::new();
             for id in ids {
                 let c = state.containers.get(id).ok_or_else(|| Error::NotFound(id.clone()))?;
-                if c.checkpoint_fence.as_deref() != Some(name) {
+                if c.checkpoint.fence.as_deref() != Some(name) {
                     return Err(Error::Conflict(format!("source {id} is not fenced for checkpoint {name}")));
                 }
                 match c.status {
@@ -97,23 +132,21 @@ impl Engine {
                 }
             }
             for id in ids {
-                state.containers.get_mut(id).expect("source still locked").checkpoint_retired = true;
+                state.containers.get_mut(id).expect("source still locked").checkpoint.retired = true;
             }
-            let snapshot = Self::encode_records(&state)?;
+            let snapshot = encode_records(&state)?;
             drop(state);
-            // Persist the irreversible transition before terminating any processes.
-            self.write_records(&snapshot.0, true)?;
-            running
-        };
+            // On disk before any process ends: it cannot be undone.
+            self.write_records(&snapshot.0, watching, true)?;
+        }
         if !running.is_empty() {
             let vm = self.awake().ok_or_else(|| Error::Conflict("source guest stopped during retirement".into()))?;
-            for id in running { vm.retire_checkpoint_source(id)?; }
+            for id in running {
+                vm.retire_checkpoint_source(id)?;
+            }
         }
-        let timeout = std::time::Duration::from_secs(10);
-        let state = self.lock();
-        let (_state, wait) = self.changed.wait_timeout_while(state, timeout, |state| {
-            ids.iter().any(|id| state.containers.get(id).is_some_and(|c| c.status != Status::Exited))
-        }).unwrap_or_else(|error| error.into_inner());
+        let still_there = |state: &mut super::State| ids.iter().any(|id| state.containers.get(id).is_some_and(|c| c.status != Status::Exited));
+        let (_state, wait) = self.changed.wait_timeout_while(self.lock(), Duration::from_secs(10), still_there).unwrap_or_else(|e| e.into_inner());
         if wait.timed_out() {
             return Err(Error::Conflict("source exit was not confirmed after retirement".into()));
         }
@@ -125,95 +158,104 @@ impl Engine {
         if !vm.live_checkpoint {
             return Err(Error::Conflict("source checkpoint runtime is unavailable".into()));
         }
-        let mut configs = Vec::with_capacity(ids.len());
+        let mut members = Vec::with_capacity(ids.len());
         for id in ids {
-            let (paused, previous_capture, auto_remove) = self.with(id, |c| (c.paused, c.paused_checkpoint.clone(), c.spec.auto_remove))?;
-            if auto_remove { return Err(Error::Conflict(format!("source container {id} must be retained"))); }
+            let (paused, captured_before, auto_remove) = self.with(id, |c| (c.paused, c.checkpoint.captured.clone(), c.spec.auto_remove))?;
+            if auto_remove {
+                return Err(Error::Conflict(format!("source container {id} must be retained")));
+            }
             let (volumes, network) = self.checkpoint_config(id, name, external_network)?;
             if vm.checkpoints(id)?.iter().any(|saved| saved == name) {
                 return Err(Error::Conflict(format!("checkpoint {name} already exists on {id}")));
             }
-            configs.push(CaptureMember { id, paused, previous_capture, volumes, network });
+            members.push(Member { id, paused, captured_before, volumes, network });
         }
 
         let mut frozen = Vec::new();
         let mut captured = Vec::new();
         let capture = (|| {
-            for member in &configs {
+            for member in &members {
                 if !member.paused {
                     self.pause_locked(member.id, true)?;
                     frozen.push(member.id);
                 }
             }
-            for member in &configs {
+            for member in &members {
                 self.capture_prepared(member.id, name, external_network, &member.volumes, &member.network)?;
                 captured.push(member);
             }
             self.persist_fence(name, ids, false)
         })();
-        if let Err(error) = capture {
-            // A durability error leaves the in-memory fence installed. The source must stay frozen
-            // until a fence retry succeeds, even when the final filesystem sync was uncertain.
-            {
-                let state = self.lock();
-                if ids.iter().any(|id| state.containers.get(id).is_some_and(|c| c.checkpoint_fence.as_deref() == Some(name))) {
-                    return Err(error);
-                }
-            }
-            let mut failures = Vec::new();
-            for member in captured.into_iter().rev() {
-                let id = member.id;
-                // Discard only captures acknowledged during this request. All lifecycle locks are still held.
-                let discarded = self.open_copy(id, asagiri_proto::copy_op::CHECKPOINT_DISCARD, name, 0)
-                    .and_then(|stream| Self::restore_reply(&stream));
-                if let Err(e) = discarded { failures.push(format!("discard {id}/{name}: {e}")); }
-                if let Some(c) = self.lock().containers.get_mut(id) { c.paused_checkpoint.clone_from(&member.previous_capture); }
-            }
-            for id in frozen.into_iter().rev() {
-                if let Err(e) = self.pause_locked(id, false) { failures.push(format!("unpause {id}: {e}")); }
-            }
-            if failures.is_empty() { return Err(error); }
-            return Err(Error::Io(std::io::Error::other(format!("{error}; incomplete source rollback: {}", failures.join(", ")))));
+        let Err(error) = capture else { return Ok(()) };
+        // A fence that may not have reached the disk stays in memory, and
+        // the sources stay frozen until a retry of it succeeds.
+        let fenced = |state: &super::State| ids.iter().any(|id| state.containers.get(id).is_some_and(|c| c.checkpoint.fence.as_deref() == Some(name)));
+        if fenced(&self.lock()) {
+            return Err(error);
         }
-        Ok(())
+        let mut failures = Vec::new();
+        // Only the captures this request made, under the locks still held.
+        for member in captured.into_iter().rev() {
+            if let Err(e) = self.checkpoint_copy(member.id, copy_op::CHECKPOINT_DISCARD, name) {
+                failures.push(format!("discard {}/{name}: {e}", member.id));
+            }
+            if let Some(c) = self.lock().containers.get_mut(member.id) {
+                c.checkpoint.captured.clone_from(&member.captured_before);
+            }
+        }
+        for id in frozen.into_iter().rev() {
+            if let Err(e) = self.pause_locked(id, false) {
+                failures.push(format!("unpause {id}: {e}"));
+            }
+        }
+        if failures.is_empty() {
+            return Err(error);
+        }
+        Err(Error::Io(io::Error::other(format!("{error}; incomplete source rollback: {}", failures.join(", ")))))
     }
 
     fn persist_fence(&self, name: &str, ids: &[String], release: bool) -> Result<(), Error> {
-        // The same writer lock as every save keeps a failed transition from leaking into another snapshot.
-        let _writing = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        // The lock every save takes: a transition that fails is in no other
+        // save's snapshot.
+        let _writing = locked(&self.saving);
+        let watching = self.records_replaceable()?;
         let mut state = self.lock();
         for id in ids {
             let c = state.containers.get(id).ok_or_else(|| Error::NotFound(id.clone()))?;
-            if release && c.checkpoint_retired {
+            if release && c.checkpoint.retired {
                 return Err(Error::Conflict(format!("checkpoint source {} has been retired", c.name)));
             }
-            if c.checkpoint_fence.as_deref().is_some_and(|saved| saved != name) { c.ensure_unfenced()?; }
-            if c.checkpoint_fence.as_deref() == Some(name) { continue; }
+            if c.checkpoint.fence.as_deref() == Some(name) {
+                continue;
+            }
+            c.ensure_unfenced()?;
             if !release && (c.spec.auto_remove || c.status != Status::Running || !c.paused) {
                 return Err(Error::Conflict(format!("container {} must be paused and retained to fence its checkpoint", c.name)));
             }
-            if !release && c.paused_checkpoint.as_deref() != Some(name) {
+            if !release && c.checkpoint.captured.as_deref() != Some(name) {
                 return Err(Error::Conflict(format!("capture checkpoint {name} on {} during its current pause", c.name)));
             }
         }
-        let mut previously_fenced = Vec::new();
+        let mut released = Vec::new();
         for id in ids {
             let c = state.containers.get_mut(id).expect("members validated under the state lock");
-            if release && c.checkpoint_fence.is_some() { previously_fenced.push(id.clone()); }
-            c.checkpoint_fence = (!release).then(|| name.to_owned());
-            if !release { c.restart_pending = false; }
-        }
-        let snapshot = Self::encode_records(&state);
-        drop(state);
-        if let Err(e) = snapshot.and_then(|(json, _)| self.write_records(&json, true)) {
-            // A failed release must keep every affected source fenced in this daemon.
-            if release {
-                let mut state = self.lock();
-                for id in &previously_fenced {
-                    state.containers.get_mut(id).expect("member still locked").checkpoint_fence = Some(name.to_owned());
-                }
+            if release && c.checkpoint.fence.is_some() {
+                released.push(id);
             }
-            return Err(Error::Io(std::io::Error::other(format!("could not persist checkpoint fence; retry before handoff: {e}"))));
+            c.checkpoint.fence = (!release).then(|| name.to_owned());
+            if !release {
+                c.restart_pending = false;
+            }
+        }
+        let snapshot = encode_records(&state);
+        drop(state);
+        if let Err(e) = snapshot.and_then(|(json, _)| self.write_records(&json, watching, true)) {
+            // A release that failed leaves every source fenced here too.
+            let mut state = self.lock();
+            for id in released {
+                state.containers.get_mut(id).expect("member still locked").checkpoint.fence = Some(name.to_owned());
+            }
+            return Err(Error::Io(io::Error::other(format!("could not persist checkpoint fence; retry before handoff: {e}"))));
         }
         Ok(())
     }

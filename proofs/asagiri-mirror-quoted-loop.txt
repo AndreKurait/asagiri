@@ -1,0 +1,5 @@
+    for c in walk: s.chars()
+        invariant
+            walk.seq() == s@,
+            out@ == seq!['"'] + escaped(walk.seq().take(walk.index@ as int)),
+    {

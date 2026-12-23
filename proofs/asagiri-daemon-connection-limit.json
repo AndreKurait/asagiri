@@ -1,0 +1,31 @@
+{
+  "summary": "ASAGIRI_MAX_CONNECTIONS unset gives 2048; a set value gives its decimal value exactly when every byte is a digit and the value is 1 to 4096 (leading zeros allowed), and nothing otherwise.",
+  "source": "crates/asagiri/src/daemon/connection_limit_value.rs",
+  "signature": "pub(super) fn connection_limit_value(value: Option<&[u8]>) -> Option<usize> {",
+  "minimum_verified": 9,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while index < digits.len() {", "file": "proofs/asagiri-daemon-connection-limit-loop.txt"},
+    {"anchor": "            // A sign, a space or a letter anywhere refuses the value.", "file": "proofs/asagiri-daemon-connection-limit-digit.txt"},
+    {"anchor": "            // A later digit cannot bring the value back into range.", "file": "proofs/asagiri-daemon-connection-limit-range.txt"}
+  ],
+  "mutants": [
+    {"name": "raise-limit", "before": "MAX_CONNECTIONS: usize = 4096", "after": "MAX_CONNECTIONS: usize = 4097"},
+    {"name": "other-default", "before": "DEFAULT_CONNECTIONS: usize = 2048", "after": "DEFAULT_CONNECTIONS: usize = 1024"},
+    {"name": "accept-zero", "before": "if limit == 0 {\n        return None;", "after": "if limit == 0 {\n        return Some(0);"},
+    {"name": "accept-colon", "before": "b'0'..=b'9'", "after": "b'0'..=b':'"},
+    {"name": "accept-the-limit-plus-one", "before": "limit > MAX_CONNECTIONS", "after": "limit > MAX_CONNECTIONS + 1"},
+    {"name": "drop-a-digit", "before": "limit = limit * 10 + (byte - b'0') as usize;", "after": "limit = (byte - b'0') as usize;"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "refuse-the-limit", "before": "limit > MAX_CONNECTIONS", "after": "limit >= MAX_CONNECTIONS"},
+    {"name": "accept-many-zeros", "before": "if limit == 0 {", "after": "if limit == 0 && digits.len() == 1 {"}
+  ],
+  "retired_tests": []
+}

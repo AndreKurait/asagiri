@@ -1,6 +1,10 @@
 #!/bin/sh
 # No arguments, or `ui`: the window. Anything else goes to the static asagiri.
 here=$(dirname "$(readlink -f "$0")")
+# GTK and the desktop find the bundled desktop entry and hicolor icons here.
+export XDG_DATA_DIRS="$here/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 [ $# -eq 0 ] && set -- ui
-[ "$1" = ui ] && exec "$here/usr/bin/asagiri-window" "$@"
+if [ "$1" = ui ]; then
+  exec "$here/usr/bin/asagiri-window" "$@"
+fi
 exec "$here/usr/bin/asagiri" "$@"

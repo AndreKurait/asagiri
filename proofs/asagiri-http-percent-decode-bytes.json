@@ -1,0 +1,91 @@
+{
+  "summary": "Percent-decoding gives, for every byte string and either mode, exactly the left-to-right decoding in which %XY with two hex digits of either case becomes the byte 16*X+Y, + becomes a space only in form mode, every other byte (a % that starts no full escape included) is copied, and the output is never longer than the input.",
+  "source": "crates/asagiri/src/daemon/http/percent_decode_bytes.rs",
+  "signature": "pub(super) fn percent_decode_bytes(b: &[u8], form: bool) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < b.len() {",
+      "file": "proofs/asagiri-http-percent-decode-bytes-loop.txt"
+    },
+    {
+      "anchor": "            if high < 16 && low < 16 {",
+      "file": "proofs/asagiri-http-percent-decode-bytes-value.txt"
+    },
+    {
+      "anchor": "        out.push(byte);",
+      "file": "proofs/asagiri-http-percent-decode-bytes-step.txt"
+    },
+    {
+      "anchor": "\n    out",
+      "file": "proofs/asagiri-http-percent-decode-bytes-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "plus-outside-form",
+      "before": "byte == b'+' && form",
+      "after": "byte == b'+'"
+    },
+    {
+      "name": "decode-trailing-short-escape",
+      "before": "b.len() - i > 2",
+      "after": "b.len() - i > 1"
+    },
+    {
+      "name": "skip-escape-length-check",
+      "before": "b.len() - i > 2",
+      "after": "b.len() - i > 0"
+    },
+    {
+      "name": "lower-off-by-one",
+      "before": "match b[i + 1] {\n                d @ b'0'..=b'9' => d - b'0',\n                d @ b'a'..=b'f' => d - b'a' + 10,",
+      "after": "match b[i + 1] {\n                d @ b'0'..=b'9' => d - b'0',\n                d @ b'a'..=b'f' => d - b'a' + 9,"
+    },
+    {
+      "name": "upper-off-by-one",
+      "before": "                d @ b'A'..=b'F' => d - b'A' + 10,\n                _ => 16,\n            };\n            if",
+      "after": "                d @ b'A'..=b'F' => d - b'A' + 9,\n                _ => 16,\n            };\n            if"
+    },
+    {
+      "name": "non-hex-low-as-f",
+      "before": "                _ => 16,\n            };\n            if",
+      "after": "                _ => 15,\n            };\n            if"
+    },
+    {
+      "name": "swap-nibbles",
+      "before": "byte = (high << 4) | low;",
+      "after": "byte = (low << 4) | high;"
+    },
+    {
+      "name": "decode-again",
+      "before": "                step = 3;",
+      "after": "                step = 1;"
+    },
+    {
+      "name": "drop-a-byte",
+      "before": "                step = 3;",
+      "after": "                step = 4;"
+    },
+    {
+      "name": "plus-only-outside-form",
+      "before": "byte == b'+' && form",
+      "after": "byte == b'+' && !form"
+    },
+    {
+      "name": "low-digit-off-by-one",
+      "before": "let low = match b[i + 2] {\n                d @ b'0'..=b'9' => d - b'0',",
+      "after": "let low = match b[i + 2] {\n                d @ b'0'..=b'9' => d - b'0' + 1,"
+    }
+  ],
+  "retired_tests": []
+}

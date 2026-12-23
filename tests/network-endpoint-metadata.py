@@ -174,6 +174,7 @@ def check(path, image):
         stop(fixed)
         endpoint = endpoints(fixed)[front]
         assert endpoint["EndpointID"] == "" and endpoint["IPAddress"] == "", endpoint
+        assert endpoint["NetworkID"] == front_id and fixed in listed(front_id), endpoint
         # Docker leaves it out of the network's containers; listed, it has none there either.
         assert members(front).get(fixed, {"EndpointID": ""})["EndpointID"] == "", members(front)[fixed]
         stop(cid)
@@ -184,17 +185,34 @@ def check(path, image):
         fresh = create("meta-new-" + tag, front)
         endpoint = endpoints(fresh)[front]
         assert endpoint["DNSNames"] is None and endpoint["EndpointID"] == "", endpoint
+        # Not on the network before its first start: listed by its name only.
+        assert endpoint["NetworkID"] == "", endpoint
+        assert fresh in listed(front) and fresh not in listed(front_id) | listed(front_id[:12])
         assert members(front).get(fresh, {"EndpointID": ""})["EndpointID"] == "", members(front)[fresh]
         names = sorted(["meta-new-" + tag, fresh[:12]])
         # A network connected before the start lists them at once.
         request("POST", "/networks/" + back_id + "/connect", {"Container": fresh}, (200, 204))
         found = endpoints(fresh)
         assert found[front]["DNSNames"] is None and sorted(found[back]["DNSNames"]) == names, found
+        assert found[back]["NetworkID"] == "", found
+        assert fresh in listed(back) and fresh not in listed(back_id)
         request("POST", "/containers/" + fresh + "/start", statuses=(204,))
         assert sorted(endpoints(fresh)[front]["DNSNames"]) == names, endpoints(fresh)[front]
         stop(fresh)
         assert sorted(endpoints(fresh)[front]["DNSNames"]) == names, endpoints(fresh)[front]
         print("PASS DNS names of the network a container was created on are listed from its first start on", flush=True)
+        found = endpoints(fresh)
+        assert found[front]["NetworkID"] == front_id and found[back]["NetworkID"] == back_id, found
+        assert fresh in listed(front_id) and fresh in listed(back_id)
+        request("POST", "/networks/" + back_id + "/disconnect", {"Container": fresh}, (200, 204))
+        assert fresh not in listed(back) | listed(back_id)
+        request("POST", "/networks/" + back_id + "/connect", {"Container": fresh}, (200, 204))
+        assert endpoints(fresh)[back]["NetworkID"] == ""
+        assert fresh in listed(back) and fresh in listed(front_id) and fresh not in listed(back_id)
+        request("POST", "/containers/" + fresh + "/start", statuses=(204,))
+        assert endpoints(fresh)[back]["NetworkID"] == back_id and fresh in listed(back_id)
+        stop(fresh)
+        print("PASS a container has a network's id from its first start there until it leaves", flush=True)
         promoted = create("meta-promoted-" + tag)
         alias = "meta-promoted-alias-" + tag
         request("POST", "/networks/" + back_id + "/connect",
@@ -215,7 +233,7 @@ def check(path, image):
         assert set(found) == {front}, found
         described(detached, "reattached", found[front], front_id)
         print("PASS a created container can leave bridge before connecting to its session network", flush=True)
-        print("10 endpoint metadata scenarios passed")
+        print("11 endpoint metadata scenarios passed")
     finally:
         primary_failure = sys.exc_info()[0] is not None
         errors = []

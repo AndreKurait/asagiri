@@ -1,0 +1,17 @@
+    proof {
+        assert(!mark_at(bytes@, end as int, i as int));
+        assert(after_marks(bytes@, end as int, i as int) == i as int);
+    }
+    loop
+        invariant
+            end as int == head_end(bytes@),
+            end <= bytes@.len(),
+            end <= 1024,
+            0 <= i <= end,
+            after_white(bytes@, end as int, i as int) == text_start(bytes@),
+        ensures
+            0 <= i <= end,
+            !white_at(bytes@, end as int, i as int),
+            i as int == text_start(bytes@),
+        decreases end - i,
+    {

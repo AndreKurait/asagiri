@@ -26,7 +26,7 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.roadmap_only != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +36,21 @@ jobs:
           fetch-depth: 2
       - name: Check the translations match the words in use
         run: python3 scripts/i18n-check.py --since HEAD^1
+      - name: Check the translation check refuses added markup
+        run: python3 tests/i18n-markup.py
+      # Advisory: lists what the change adds to the window's page that needs
+      # a careful read (new addresses, network calls, hidden code). It runs
+      # the base commit's copy of the scanner, so a change cannot quiet it by
+      # editing it, and -I keeps the checkout's Python files out of it.
+      - name: Read what the change adds to the window's page
+        continue-on-error: true
+        run: |
+          git show HEAD^1:scripts/ci/page-scan.py > "$RUNNER_TEMP/page-scan.py" 2>/dev/null || cp scripts/ci/page-scan.py "$RUNNER_TEMP/page-scan.py"
+          python3 -I "$RUNNER_TEMP/page-scan.py" HEAD^1 HEAD
       - name: Run the page tests in headless Chrome
+        env:
+          # One Chrome per test file, one per vCPU of the hosted runner.
+          ASAGIRI_UI_JOBS: "4"
         run: |
           # The runner's Chrome, without the sandbox: it needs user
           # namespaces the runner doesn't allow.

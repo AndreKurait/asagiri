@@ -1,0 +1,8 @@
+    assert(out@ + homes(s@, home@, any_case, 0) =~= homes(s@, home@, any_case, 0));
+    while home.len() <= s.len() - i
+        invariant
+            0 <= i <= s@.len(),
+            home@.len() > 0,
+            out@ + homes(s@, home@, any_case, i as int) == homes(s@, home@, any_case, 0),
+        decreases s@.len() - i,
+    {

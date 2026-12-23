@@ -9,12 +9,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Docker's defaults for a field left at 0.
-pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-pub const DEFAULT_START_PERIOD: Duration = Duration::ZERO;
-pub const DEFAULT_START_INTERVAL: Duration = Duration::from_secs(5);
-pub const DEFAULT_RETRIES: u32 = 3;
+mod effective_settings;
+mod next_wait_ns;
+
+use effective_settings::effective_settings;
+use next_wait_ns::next_wait_ns;
+
 /// Results kept in `State.Health.Log`.
 pub const LOG_ENTRIES: usize = 5;
 /// Output kept per result; more is cut and marked with `...`.
@@ -99,29 +99,32 @@ impl Healthcheck {
         }
     }
 
+    /// Interval, timeout, start period and start interval in nanoseconds,
+    /// and retries, each with Docker's default for a field left at 0.
+    fn settings(&self) -> (u64, u64, u64, u64, u32) {
+        effective_settings(self.interval, self.timeout, self.start_period, self.start_interval, self.retries)
+    }
+
+    #[cfg(test)]
     pub fn interval(&self) -> Duration {
-        or_default(self.interval, DEFAULT_INTERVAL)
+        Duration::from_nanos(self.settings().0)
     }
 
     pub fn timeout(&self) -> Duration {
-        or_default(self.timeout, DEFAULT_TIMEOUT)
+        Duration::from_nanos(self.settings().1)
     }
 
     pub fn start_period(&self) -> Duration {
-        or_default(self.start_period, DEFAULT_START_PERIOD)
+        Duration::from_nanos(self.settings().2)
     }
 
     pub fn start_interval(&self) -> Duration {
-        or_default(self.start_interval, DEFAULT_START_INTERVAL)
+        Duration::from_nanos(self.settings().3)
     }
 
     pub fn retries(&self) -> u32 {
-        if self.retries <= 0 { DEFAULT_RETRIES } else { self.retries.min(i64::from(u32::MAX)) as u32 }
+        self.settings().4
     }
-}
-
-fn or_default(ns: i64, default: Duration) -> Duration {
-    if ns <= 0 { default } else { Duration::from_nanos(ns as u64) }
 }
 
 /// Docker's merge of the container's healthcheck over the image's: no
@@ -192,10 +195,13 @@ impl Health {
         }
     }
 
-    /// The wait before the next probe: the start interval while starting
-    /// inside the start period, the interval otherwise.
+    /// The wait before the next probe: while starting inside the start
+    /// period, the start interval capped to what remains of the start period
+    /// (floored at 1 ms so clock skew never spins), and the interval
+    /// otherwise.
     pub fn next_wait(&self, since_start: Duration, check: &Healthcheck) -> Duration {
-        if since_start < check.start_period() && self.status == STARTING { check.start_interval() } else { check.interval() }
+        let (interval, _, start_period, start_interval, _) = check.settings();
+        Duration::from_nanos(next_wait_ns(self.status == STARTING, since_start.as_nanos(), start_period, start_interval, interval))
     }
 
     /// What `docker ps` puts in brackets after "Up …".
@@ -261,8 +267,38 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const DEFAULT_INTERVAL: Duration = Duration::from_nanos(effective_settings::DEFAULT_INTERVAL_NS);
+    const DEFAULT_TIMEOUT: Duration = Duration::from_nanos(effective_settings::DEFAULT_TIMEOUT_NS);
+
     fn probe(code: i64) -> Probe {
         Probe { start: String::new(), end: String::new(), exit_code: code, output: String::new() }
+    }
+
+    #[test]
+    fn failure_streak_saturates_and_a_success_still_recovers() {
+        let mut health = Health { status: UNHEALTHY.into(), failing_streak: u32::MAX - 1, ..Health::default() };
+        let check = Healthcheck { retries: i64::from(u32::MAX), ..Healthcheck::default() };
+        for _ in 0..3 {
+            health.record(probe(1), Duration::from_secs(1), &check);
+            assert_eq!(health.failing_streak, u32::MAX);
+            assert_eq!(health.status, UNHEALTHY);
+        }
+        health.record(probe(0), Duration::from_secs(1), &check);
+        assert_eq!(health.failing_streak, 0);
+        assert_eq!(health.status, HEALTHY);
+        assert_eq!(health.log.len(), 4);
+    }
+
+    #[test]
+    fn start_period_failure_preserves_even_a_maximum_streak() {
+        let mut health = Health { failing_streak: u32::MAX, ..Health::default() };
+        let check = Healthcheck { start_period: 2_000_000_000, ..Healthcheck::default() };
+        health.record(probe(1), Duration::from_secs(1), &check);
+        assert_eq!(health.failing_streak, u32::MAX);
+        assert_eq!(health.status, STARTING);
+        health.record(probe(1), Duration::from_secs(2), &check);
+        assert_eq!(health.failing_streak, u32::MAX);
+        assert_eq!(health.status, UNHEALTHY);
     }
 
     #[test]
@@ -336,11 +372,61 @@ mod tests {
     }
 
     #[test]
+    fn the_start_period_forgives_failures_until_the_first_success() {
+        let check = Healthcheck { retries: 1, start_period: 10_000_000_000, start_interval: 1_000_000_000, ..Default::default() };
+        let mut h = Health::default();
+        h.record(probe(1), Duration::from_secs(3), &check);
+        assert_eq!((h.status.as_str(), h.failing_streak), (STARTING, 0));
+        assert_eq!(h.next_wait(Duration::from_secs(3), &check), Duration::from_secs(1));
+        assert_eq!(h.next_wait(Duration::from_secs(11), &check), DEFAULT_INTERVAL);
+        h.record(probe(1), Duration::from_secs(11), &check);
+        assert_eq!(h.status, UNHEALTHY);
+    }
+
+    #[test]
     fn next_wait_switches_to_the_normal_interval_at_the_end_of_startup_grace() {
         let check = Healthcheck { start_period: 10_000_000_000, start_interval: 1_000_000_000, ..Default::default() };
         let h = Health::default();
         assert_eq!(h.next_wait(Duration::from_secs(3), &check), Duration::from_secs(1));
         assert_eq!(h.next_wait(Duration::from_secs(10), &check), DEFAULT_INTERVAL);
+    }
+
+    #[test]
+    fn start_interval_is_capped_by_remaining_start_period() {
+        // #1052 / moby#52317: default start_interval (5s) > start_period (2s)
+        // must probe at 2s, not 5s.
+        let short_start = Healthcheck { interval: 2_000_000_000, start_period: 2_000_000_000, ..Default::default() };
+        let h = Health::default();
+        assert_eq!(h.next_wait(Duration::ZERO, &short_start), Duration::from_secs(2));
+        assert_eq!(h.next_wait(Duration::from_millis(500), &short_start), Duration::from_millis(1500));
+        assert_eq!(h.next_wait(Duration::from_secs(2), &short_start), Duration::from_secs(2));
+
+        // start_period = 7s with default start_interval = 5s: 5s first, then 2s remaining, then 30s interval.
+        let seven = Healthcheck { start_period: 7_000_000_000, ..Default::default() };
+        let mut h = Health::default();
+        assert_eq!(h.next_wait(Duration::ZERO, &seven), Duration::from_secs(5));
+        h.record(probe(1), Duration::from_secs(5), &seven);
+        assert_eq!(h.status, STARTING);
+        assert_eq!(h.next_wait(Duration::from_secs(5), &seven), Duration::from_secs(2));
+        assert_eq!(h.next_wait(Duration::from_secs(7), &seven), DEFAULT_INTERVAL);
+
+        // Explicit start_interval shorter than remaining is used until remaining shrinks below it.
+        let explicit = Healthcheck { interval: 30_000_000_000, start_period: 10_000_000_000, start_interval: 1_000_000_000, ..Default::default() };
+        let mut h = Health::default();
+        assert_eq!(h.next_wait(Duration::from_secs(3), &explicit), Duration::from_secs(1));
+        assert_eq!(h.next_wait(Duration::from_millis(9400), &explicit), Duration::from_millis(600));
+        // Sub-millisecond remaining floors at 1ms instead of busy-spinning, then transitions to interval.
+        assert_eq!(h.next_wait(Duration::from_nanos(9_999_999_900), &explicit), Duration::from_millis(1));
+        assert_eq!(h.next_wait(Duration::from_secs(10), &explicit), Duration::from_secs(30));
+
+        // Once healthy inside start_period, regular interval applies immediately.
+        h.record(probe(0), Duration::from_secs(2), &explicit);
+        assert_eq!(h.status, HEALTHY);
+        assert_eq!(h.next_wait(Duration::from_secs(2), &explicit), Duration::from_secs(30));
+
+        // start_period == 0 ignores start_interval and uses interval immediately.
+        let zero_period = Healthcheck { interval: 12_000_000_000, start_period: 0, start_interval: 1_000_000_000, ..Default::default() };
+        assert_eq!(Health::default().next_wait(Duration::ZERO, &zero_period), Duration::from_secs(12));
     }
 
     #[test]

@@ -40,6 +40,41 @@ link_plugins() {
     fi
   done
 }
+# If an AppImage previously installed its unit under /etc/systemd/system/asagiri.service
+# pointing at /usr/local/bin/asagiri (with standard asagiri group, not a custom WSL unit),
+# remove that shadow unit and the AppImage-managed /usr/local copies so the packaged
+# unit and /usr/bin/asagiri take over cleanly. Hand-written units and third-party or
+# standalone Asagiri Forge binaries are left alone.
+APPIMAGE_REPLACED=0
+APPIMAGE_REENABLE=0
+take_over_from_appimage() {
+  [ -f /etc/systemd/system/asagiri.service ] || return 0
+  grep -qx 'ExecStart=/usr/local/bin/asagiri daemon' /etc/systemd/system/asagiri.service 2>/dev/null || return 0
+  grep -qx 'Environment=ASAGIRI_SOCKET_GROUP=asagiri' /etc/systemd/system/asagiri.service 2>/dev/null || return 0
+  echo "Asagiri: replacing AppImage service (/etc/systemd/system/asagiri.service) with packaged service."
+  if [ "$(readlink /etc/systemd/system/multi-user.target.wants/asagiri.service 2>/dev/null)" = /etc/systemd/system/asagiri.service ]; then
+    APPIMAGE_REENABLE=1
+  fi
+  rm -f /etc/systemd/system/asagiri.service
+  rm -f /usr/local/bin/asagiri /usr/local/bin/asagiri-init
+  # Remove asagiri-forge only when AppImage-owned (symlink to asagiri, or identical to packaged binary).
+  if [ "$(readlink /usr/local/bin/asagiri-forge 2>/dev/null)" = asagiri ] \
+     || { [ -f /usr/bin/asagiri-forge ] && cmp -s /usr/local/bin/asagiri-forge /usr/bin/asagiri-forge 2>/dev/null; }; then
+    rm -f /usr/local/bin/asagiri-forge
+  fi
+  # Clean AppImage's bundled docker CLI only when this package ships its own CLI (not asagiri-lite).
+  if [ -x /usr/libexec/asagiri/docker ]; then
+    for l in /usr/local/bin/docker /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-buildx; do
+      case "$(readlink "$l" 2>/dev/null)" in /usr/local/lib/asagiri/cli/*) rm -f "$l" ;; esac
+    done
+    rm -rf /usr/local/lib/asagiri/cli
+    rmdir /usr/local/lib/asagiri 2>/dev/null || true
+  fi
+  if [ -f /usr/lib/NetworkManager/conf.d/asagiri.conf ] && [ -f /etc/NetworkManager/conf.d/asagiri.conf ]; then
+    rm -f /etc/NetworkManager/conf.d/asagiri.conf
+  fi
+  APPIMAGE_REPLACED=1
+}
 # A `asagiri` that comes before /usr/bin on PATH runs instead of this package's:
 # often an older Asagiri from a script or manual install. Not ours to delete.
 stale_asagiri() {
@@ -56,22 +91,60 @@ case "$1" in
     ;;
   configure)
     getent group asagiri >/dev/null || groupadd --system asagiri
-    # NetworkManager reads conf.d when it starts or is told to: without
-    # this, asagiri.conf there would wait for the next boot. Nothing to do
-    # without it.
-    nmcli general reload conf >/dev/null 2>&1 || true
+    # On SELinux hosts with container-selinux, label asagiri and asagiri-init as
+    # container_runtime_exec_t so systemd starts asagiri.service in
+    # container_runtime_t (matching containerd/crio/runc/podman).
+    if [ -e /sys/fs/selinux/enforce ]; then
+      if command -v semanage >/dev/null 2>&1; then
+        (semanage fcontext -a -t container_runtime_exec_t '/usr/bin/asagiri(-init)?' 2>/dev/null \
+          || semanage fcontext -m -t container_runtime_exec_t '/usr/bin/asagiri(-init)?' 2>/dev/null) || true
+        restorecon -F /usr/bin/asagiri /usr/bin/asagiri-init >/dev/null 2>&1 || true
+      elif command -v chcon >/dev/null 2>&1; then
+        chcon -t container_runtime_exec_t /usr/bin/asagiri /usr/bin/asagiri-init >/dev/null 2>&1 || true
+      fi
+    fi
+    # NetworkManager reads conf.d when it starts or is told to: without this,
+    # asagiri.conf there would wait for the next boot. Guarded so chroots and
+    # containers without a live NetworkManager don't block on D-Bus.
+    if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+      nmcli general reload conf >/dev/null 2>&1 || true
+    fi
+    take_over_from_appimage
     # The engine isn't started or enabled here: it starts when someone sets
     # Asagiri up (the window's Allow access, or `asagiri host-access`, which runs
     # `systemctl enable --now asagiri`). Installing alone runs nothing.
     if [ -d /run/systemd/system ]; then
       systemctl daemon-reload || true
-      # An upgrade ($2 is the version it replaced) leaves a running engine
-      # alone, so it keeps running the old binary until it restarts.
-      # Restarting stops its containers, so that's the user's call.
-      if [ -n "${2:-}" ] && systemctl is-active -q asagiri.service; then
-        echo "Asagiri is upgraded from $2. The engine keeps running $2 until it restarts:"
-        echo "  sudo systemctl restart asagiri   (running containers stop; those with a restart policy start again)"
-        echo "or open Asagiri and choose Restart engine. The next boot starts the new one either way."
+      if [ "$APPIMAGE_REENABLE" = 1 ]; then
+        systemctl reenable asagiri.service >/dev/null 2>&1 || true
+      fi
+      # An upgrade ($2 is the version it replaced) or an AppImage takeover
+      # leaves a running engine alone, so it keeps running the old binary
+      # until it restarts. Restarting stops its containers, so that's the
+      # user's call.
+      # In Kubernetes node mode, check keeper protocols too (design.md K11/3p):
+      # - same protocol: a restart keeps running pods in their keepers
+      # - protocol bump: don't restart; print drain steps instead
+      if { [ -n "${2:-}" ] || [ "$APPIMAGE_REPLACED" = 1 ]; } && systemctl is-active -q asagiri.service; then
+        prev="${2:-AppImage}"
+        if grep -Eq '^[[:space:]]*node[[:space:]]*=[[:space:]]*true([[:space:]]|#|$)' /etc/asagiri/cri.toml 2>/dev/null; then
+          if /usr/bin/asagiri keeper check >/dev/null 2>&1; then
+            rm -f /run/asagiri-keeper/upgrade-pending 2>/dev/null || true
+            echo "Asagiri is upgraded from $prev (node mode, compatible keeper protocol). The engine keeps running $prev until it restarts:"
+            echo "  sudo systemctl restart asagiri   (pods stay running in their keepers)"
+          else
+            echo "Asagiri is upgraded from $prev, but running pod keepers use a different protocol."
+            echo "Leaving the existing Asagiri running so pods stay up. Drain this node, then restart keepers:"
+            echo "  kubectl drain <node> --ignore-daemonsets"
+            echo "  sudo asagiri keeper restart"
+            mkdir -p /run/asagiri-keeper 2>/dev/null || true
+            printf 'upgraded_from=%s\n' "$prev" > /run/asagiri-keeper/upgrade-pending 2>/dev/null || true
+          fi
+        else
+          echo "Asagiri is upgraded from $prev. The engine keeps running $prev until it restarts:"
+          echo "  sudo systemctl restart asagiri   (running containers stop; those with a restart policy start again)"
+          echo "or open Asagiri and choose Restart engine. The next boot starts the new one either way."
+        fi
       fi
     fi
     stale_asagiri

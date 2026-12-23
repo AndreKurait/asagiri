@@ -1,0 +1,34 @@
+{
+  "summary": "A tag is accepted exactly when it has 1 to 128 bytes, starts with an ASCII letter, digit or '_', and every byte is an ASCII letter, digit, '_', '.' or '-'.",
+  "source": "crates/asagiri-image/src/reference/valid_tag.rs",
+  "signature": "pub(super) fn valid_tag(t: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < t.len() {",
+      "file": "proofs/image-reference-valid-tag-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "accept-129-bytes", "before": "t.len() > 128", "after": "t.len() > 129"},
+    {"name": "refuse-128-bytes", "before": "t.len() > 128", "after": "t.len() > 127"},
+    {"name": "accept-leading-dot", "before": "t[0] == b'.' || ", "after": ""},
+    {"name": "accept-leading-dash", "before": " || t[0] == b'-'", "after": ""},
+    {"name": "accept-empty", "before": "t.is_empty() || ", "after": ""},
+    {"name": "accept-slash", "before": "b'_' | b'.' | b'-')", "after": "b'_' | b'.' | b'-' | b'/')"},
+    {"name": "refuse-uppercase", "before": "b'A'..=b'Z' | ", "after": ""},
+    {"name": "skip-every-other-byte", "before": "index += 1;", "after": "index += 2;"},
+    {"name": "refuse-inner-dash", "before": "b'_' | b'.' | b'-')", "after": "b'_' | b'.')"},
+    {"name": "review-check-last-not-first", "before": "t[0] == b'.' || t[0] == b'-'", "after": "t[t.len() - 1] == b'.' || t[t.len() - 1] == b'-'"},
+    {"name": "review-skip-first-byte", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"}
+  ],
+  "retired_tests": []
+}

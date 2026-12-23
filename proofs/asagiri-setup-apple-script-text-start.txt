@@ -1,0 +1,5 @@
+    out.push_str("do shell script \"");
+    proof {
+        assert(command@.subrange(0, command@.len() as int) =~= command@);
+        assert(out@ =~= head() + esc(command@.subrange(0, 0)));
+    }

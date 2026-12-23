@@ -1,0 +1,59 @@
+{
+  "summary": "Only a \\\\?\\ prefix in front of an ASCII drive letter, ':' and '\\' or '/' is stripped (4 bytes); UNC, volume, device and every other path keep all their bytes, and the cut never passes the end.",
+  "source": "crates/asagiri-win/src/serve/win32_prefix_len.rs",
+  "signature": "pub(super) fn win32_prefix_len(path: &[u8]) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "short-path",
+      "before": "path.len() >= 7",
+      "after": "path.len() >= 6"
+    },
+    {
+      "name": "device-namespace",
+      "before": "&& path[2] == b'?'",
+      "after": "&& (path[2] == b'?' || path[2] == b'.')"
+    },
+    {
+      "name": "any-drive-byte",
+      "before": "&& matches!(path[4], b'A'..=b'Z' | b'a'..=b'z')\n",
+      "after": ""
+    },
+    {
+      "name": "uppercase-only",
+      "before": "matches!(path[4], b'A'..=b'Z' | b'a'..=b'z')",
+      "after": "matches!(path[4], b'A'..=b'Z')"
+    },
+    {
+      "name": "no-separator",
+      "before": "&& (path[6] == b'\\\\' || path[6] == b'/')",
+      "after": ""
+    },
+    {
+      "name": "keep-one-backslash",
+      "before": "        4\n",
+      "after": "        3\n"
+    },
+    {
+      "name": "colon-dropped",
+      "before": "&& path[5] == b':'",
+      "after": "&& path[5] != b'\\\\'"
+    },
+    {
+      "name": "review-first-byte-loose",
+      "before": "path[0] == b'\\\\'",
+      "after": "path[0] != b'/'"
+    },
+    {
+      "name": "review-other-cuts-one",
+      "before": "        0\n    }\n}",
+      "after": "        if path.is_empty() { 0 } else { 1 }\n    }\n}"
+    }
+  ],
+  "retired_tests": []
+}

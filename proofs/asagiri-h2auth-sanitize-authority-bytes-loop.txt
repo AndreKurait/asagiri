@@ -1,0 +1,8 @@
+    while i < n
+        invariant
+            n == raw@.len(),
+            i <= n,
+            out@.len() == i,
+            forall|k: int| 0 <= k < i ==> out@[k] == sanitized(raw@, out@, k),
+        decreases n - i,
+    {

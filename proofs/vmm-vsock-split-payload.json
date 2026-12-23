@@ -1,0 +1,17 @@
+{
+  "summary": "An OP_RW payload longer than the guest's cap is split into exactly its first max_payload bytes and the rest, in order; any other payload is left untouched.",
+  "source": "crates/asagiri-vmm/src/hvf/vsock/split_payload.rs",
+  "signature": "pub(super) fn split_payload(op: u16, payload: &mut Vec<u8>, max_payload: usize) -> Option<Vec<u8>> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "precondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "split-at-cap-exclusive", "before": "payload.len() > max_payload", "after": "payload.len() >= max_payload"},
+    {"name": "any-op-split", "before": "op == OP_RW && ", "after": ""},
+    {"name": "cut-one-short", "before": "payload.split_off(max_payload)", "after": "payload.split_off(max_payload - 1)"},
+    {"name": "other-op-number", "before": "OP_RW: u16 = 5", "after": "OP_RW: u16 = 4"},
+    {"name": "never-split", "before": "Some(payload.split_off(max_payload))", "after": "None"},
+    {"name": "op-rw-renumbered", "before": "OP_RW: u16 = 5", "after": "OP_RW: u16 = 6"},
+    {"name": "credit-ops-split-too", "before": "op == OP_RW && ", "after": "op >= OP_RW && "}
+  ],
+  "retired_tests": []
+}

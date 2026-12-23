@@ -1,0 +1,6 @@
+        index += 1;
+    }
+    proof {
+        assert(client@.subrange(0, init@.len() as int) =~= init@);
+        the_two_statements_agree(client@, init@);
+    }

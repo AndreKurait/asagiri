@@ -1,0 +1,32 @@
+{
+  "summary": "The drives' folder from wslpath is taken exactly when the text without trailing slashes ends in /c or /C and the part before that slash starts with '/', is longer than '/', and holds no backslash or colon; it is then that part, ending just before a '/'.",
+  "source": "crates/asagiri-win/src/k8s/drives_root.rs",
+  "signature": "pub(super) fn drives_root_len(c: &[u8]) -> Option<usize> {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while end > 0 && c[end - 1] == b'/' {", "file": "proofs/win-k8s-drives-root-len-trim.txt"},
+    {"anchor": "    while index < root {", "file": "proofs/win-k8s-drives-root-len-scan.txt"}
+  ],
+  "mutants": [
+    {"name": "root-may-be-slash-alone", "before": "end < 4", "after": "end < 3"},
+    {"name": "wrong-drive-letter", "before": "b'c' | b'C'", "after": "b'c' | b'D'"},
+    {"name": "letter-without-slash", "before": " || c[end - 2] != b'/'", "after": ""},
+    {"name": "relative-root", "before": " || c[0] != b'/'", "after": ""},
+    {"name": "colon-allowed", "before": " || c[index] == b':'", "after": ""},
+    {"name": "backslash-allowed", "before": "c[index] == b'\\\\' || ", "after": ""},
+    {"name": "scan-skips-bytes", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "root-keeps-its-slash", "before": "    Some(root)\n", "after": "    Some(end - 1)\n"},
+    {"name": "review-slash-checked-one-early", "before": "c[end - 2] != b'/'", "after": "c[end - 3] != b'/'"},
+    {"name": "review-refuse-dot-in-root", "before": " || c[index] == b':'", "after": " || c[index] == b':' || c[index] == b'.'"},
+    {"name": "review-refuse-shortest-root", "before": "end < 4", "after": "end <= 4"}
+  ],
+  "retired_tests": []
+}

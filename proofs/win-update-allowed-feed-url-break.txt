@@ -1,0 +1,5 @@
+            proof {
+                assert(delimiter(url@[end as int]));
+                assert(authority_end(url@, end as int) == end);
+            }
+            break;

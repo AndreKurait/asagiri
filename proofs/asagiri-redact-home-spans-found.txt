@@ -1,0 +1,10 @@
+        proof {
+            if k < home.len() {
+                lemma_same(s@[i + k], home@[k as int], any_case);
+                assert(!same(s@[i + k], home@[k as int], any_case));
+                assert(!occurs(s@, home@, i as int, any_case));
+            } else {
+                assert(occurs(s@, home@, i as int, any_case));
+            }
+        }
+        if k == home.len() {

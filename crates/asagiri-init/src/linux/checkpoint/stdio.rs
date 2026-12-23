@@ -107,7 +107,7 @@ pub(super) fn capture(images: &Path, run: &Process, close_when_drained: bool) ->
     };
     let streams = CheckpointStdio { tty: run.tty, close_after_input: !run.tty && run.stdin.is_some() && close_when_drained, stdin: pipe_id(run.stdin.as_ref())?, stdout: pipe_id(run.stdout.as_ref())?, stderr: pipe_id(run.stderr.as_ref())? };
     streams.validate()?;
-    serde_json::to_writer(File::create_new(images.join(MANIFEST))?, &streams)?;
+    serde_json::to_writer(super::create_private(&images.join(MANIFEST))?, &streams)?;
     Ok(())
 }
 

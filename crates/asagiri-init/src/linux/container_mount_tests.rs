@@ -14,7 +14,7 @@ impl Fixture {
     fn new() -> Self {
         let base = std::env::temp_dir().join(format!("asagiri-volume-owner-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
-        let paths = Paths { layers: base.join("layers"), containers: base.join("containers"), cgroup: base.join("cgroup") };
+        let paths = Paths { layers: base.join("layers"), containers: base.join("containers"), cgroup: base.join("cgroup"), cgroup_root: PathBuf::from("/sys/fs/cgroup"), run_dir: PathBuf::from("/run/asagiri"), record_extra_cgroups: false };
         fs::create_dir(&paths.layers).unwrap();
         let lower = paths.layers.join(format!("{:064x}", 1));
         fs::create_dir(&lower).unwrap();
@@ -55,9 +55,10 @@ impl Fixture {
         source: &Path, target: &str, copy_up: bool) {
         let m = Mount {
             source: Some(sys::cstr(source).unwrap()), target: CString::new(target).unwrap(),
-            ro: false, dir: true, copy_up, tmpfs_opts: None, tmpfs_flags: 0,
+            ro: false, dir: true, copy_up, tmpfs_opts: None, tmpfs_flags: 0, within: None, loop_mount: None,
+            subpath: None, relabel: None, ro_nonrecursive: false, ro_recursive_strict: false, idmap: false, gpu_bridge: false, nosuid: false, nodev: false, noexec: false, image: None, propagation: None,
         };
-        apply_mount(root, Some(image), &m).unwrap();
+        apply_mount(root, Some(image), &m, false).unwrap();
         self.mounts.push(root_path.join(target));
     }
 
@@ -140,13 +141,13 @@ fn tmpfs_ownership_survives_copyup_restart_and_nested_binds() {
                     assert_eq!(fs::read_dir(volume).unwrap().count(), 0, "{name} stays empty");
                 }
             }
-            let generated = inroot::lookup(image.as_fd(), Path::new("fresh/deep")).unwrap();
+            let generated = inroot::Found { fd: inroot::lookup(image.as_fd(), Path::new("fresh/deep")).unwrap(), created: false };
             assert!(is_generated_mountpoint(&generated).unwrap(), "own mountpoint marker persists");
             assert!(inroot::lookup(image.as_fd(), Path::new("host-scope/missing")).is_err(),
                 "looking beneath a host bind must not create directories in the image view");
             let host_root = inroot::open_root(&host).unwrap();
             for target in ["missing/deep", "from-image"] {
-                let at = inroot::lookup(host_root.as_fd(), Path::new(target)).unwrap();
+                let at = inroot::Found { fd: inroot::lookup(host_root.as_fd(), Path::new(target)).unwrap(), created: false };
                 assert!(!is_generated_mountpoint(&at).unwrap(), "host directories must never be marked");
                 assert_eq!(metadata(&host.join(target)), (0, 0, 0o755));
                 assert_eq!(fs::read_dir(host.join(target)).unwrap().count(), 0);

@@ -1,0 +1,20 @@
+{
+  "summary": "A sender on a credited bridge connection stops once the connection has closed (whatever is in flight), waits while a whole window is unacknowledged, and otherwise sends with exactly its n bytes added, so the bytes in flight stay below the window plus one grant.",
+  "source": "crates/asagiri/src/bridge/take_step.rs",
+  "signature": "pub(super) fn take_step(used: usize, closed: bool, n: usize, window: usize) -> TakeStep {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "one-more-byte-before-waiting", "before": "} else if used >= window {", "after": "} else if used > window {"},
+    {"name": "closed-full-window-waits", "before": "    if closed {", "after": "    if closed && used < window {"},
+    {"name": "grant-not-counted", "before": "TakeStep::Granted(used + n)", "after": "TakeStep::Granted(used)"},
+    {"name": "closed-still-grants", "before": "        TakeStep::Closed\n", "after": "        TakeStep::Granted(used + n)\n"},
+    {"name": "full-window-reads-as-closed", "before": "        TakeStep::Wait\n", "after": "        TakeStep::Closed\n"},
+    {"name": "open-reads-as-closed", "before": "    if closed {", "after": "    if !closed {"}
+  ],
+  "retired_tests": []
+}

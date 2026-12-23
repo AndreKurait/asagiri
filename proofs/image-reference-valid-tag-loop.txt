@@ -1,0 +1,6 @@
+    while index < t.len()
+        invariant
+            0 <= index <= t@.len(),
+            forall|i: int| 0 <= i < index ==> tag_byte(#[trigger] t@[i]),
+        decreases t@.len() - index,
+    {

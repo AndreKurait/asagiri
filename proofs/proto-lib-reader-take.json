@@ -1,0 +1,23 @@
+{
+  "summary": "The decoder's take returns exactly the n bytes at pos and the position pos + n when they fit in the buffer, and refuses every other request, including an overflowing pos + n, without indexing out of bounds.",
+  "source": "crates/asagiri-proto/src/reader_take.rs",
+  "signature": "pub(super) fn take_bytes(buf: &[u8], pos: usize, n: usize) -> Option<(&[u8], usize)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "allow-one-past-end", "before": "if end > buf.len() {", "after": "if end > buf.len() + 1 {"},
+    {"name": "refuse-exact-fit", "before": "if end > buf.len() {", "after": "if end >= buf.len() {"},
+    {"name": "wrapping-end", "before": "let end = pos.checked_add(n)?;", "after": "let end = pos.wrapping_add(n);"},
+    {"name": "short-slice", "before": "Some((&buf[pos..end], end))", "after": "Some((&buf[pos..end], pos))"},
+    {"name": "slice-from-start", "before": "Some((&buf[pos..end], end))", "after": "Some((&buf[0..n], end))"},
+    {"name": "empty-instead-of-none", "before": "        return None;", "after": "        return Some((&buf[0..0], 0));"},
+    {"name": "overflow-clamps-to-len", "before": "let end = pos.checked_add(n)?;", "after": "let end = pos.checked_add(n).unwrap_or(buf.len());"}
+  ],
+  "retired_tests": []
+}

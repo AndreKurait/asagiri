@@ -1,0 +1,7 @@
+                proof {
+                    lemma_component(wsl_path@, root_len + 2, start - (root_len + 2), index - (root_len + 2));
+                    assert(!tail_ok(whole));
+                }
+                return None;
+            }
+            start = index + 1;

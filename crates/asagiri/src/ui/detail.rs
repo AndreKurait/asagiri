@@ -4,16 +4,20 @@
 
 use std::io;
 use std::os::unix::net::UnixStream;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde_json::{Value, json};
 
 use super::{emit, notice};
 use crate::client;
+
+mod host_path_check;
+
+use host_path_check::{HostPath, host_path_check};
 
 /// The one log stream the page shows, so opening another ends it. Each
 /// stream has a generation: one that has been replaced sends nothing more,
@@ -24,7 +28,8 @@ static LOGS_GEN: AtomicU64 = AtomicU64::new(0);
 static STATS: Mutex<Option<UnixStream>> = Mutex::new(None);
 static STATS_GEN: AtomicU64 = AtomicU64::new(0);
 
-/// A file preview's limit; larger files open in Finder instead.
+/// A file preview's limit; larger files open in Finder (on Linux, Save to
+/// Downloads) instead.
 const PREVIEW_MAX: u64 = 256 * 1024;
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
@@ -52,30 +57,15 @@ pub fn logs(id: String) {
         if let Ok(closer) = stream.closer() {
             *LOGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(closer);
         }
-        let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+        let (tx, rx) = mpsc::sync_channel::<(bool, Vec<u8>)>(super::lastlogs::LIVE_CHAN_CAP);
         let flush_id = id.clone();
         spawn("asagiri-logs-emit", move || {
-            let mut batch: Vec<(bool, Vec<u8>)> = Vec::new();
-            loop {
-                match rx.recv_timeout(Duration::from_millis(60)) {
-                    Ok(piece) => {
-                        batch.push(piece);
-                        if batch.len() < 400 {
-                            continue;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) if LOGS_GEN.load(Ordering::SeqCst) != generation => return,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        send_batch(&flush_id, &mut batch);
-                        return emit(json!({"type": "logs-end", "id": flush_id}).to_string());
-                    }
-                }
-                if LOGS_GEN.load(Ordering::SeqCst) != generation {
-                    return;
-                }
-                send_batch(&flush_id, &mut batch);
-            }
+            super::lastlogs::run_paced_loop(
+                rx,
+                || LOGS_GEN.load(Ordering::SeqCst) == generation,
+                |parts| emit(json!({"type": "logs", "id": flush_id, "parts": parts}).to_string()),
+                || emit(json!({"type": "logs-end", "id": flush_id}).to_string()),
+            );
         });
         let mut pending = Vec::new();
         while let Some(c) = stream.next() {
@@ -83,31 +73,36 @@ pub fn logs(id: String) {
                 break;
             }
             if tty {
-                let _ = tx.send((false, c));
+                if tx.send((false, c)).is_err() {
+                    break;
+                }
                 continue;
             }
             // Docker's 8-byte frame headers: stream, 3 zero bytes, big-endian length.
             pending.extend_from_slice(&c);
-            while pending.len() >= 8 {
-                let len = u32::from_be_bytes([pending[4], pending[5], pending[6], pending[7]]) as usize;
-                if pending.len() < 8 + len {
+            let mut off = 0usize;
+            let mut disconnected = false;
+            while pending.len() - off >= 8 {
+                let len = u32::from_be_bytes([pending[off + 4], pending[off + 5], pending[off + 6], pending[off + 7]]) as usize;
+                if pending.len() - off < 8 + len {
                     break;
                 }
-                let err = pending[0] == 2;
-                let data = pending[8..8 + len].to_vec();
-                pending.drain(..8 + len);
-                let _ = tx.send((err, data));
+                let err = pending[off] == 2;
+                let data = pending[off + 8..off + 8 + len].to_vec();
+                off += 8 + len;
+                if LOGS_GEN.load(Ordering::SeqCst) != generation || tx.send((err, data)).is_err() {
+                    disconnected = true;
+                    break;
+                }
+            }
+            if off > 0 {
+                pending.drain(..off);
+            }
+            if disconnected {
+                break;
             }
         }
     });
-}
-
-fn send_batch(id: &str, batch: &mut Vec<(bool, Vec<u8>)>) {
-    if batch.is_empty() {
-        return;
-    }
-    let parts: Vec<Value> = batch.drain(..).map(|(err, d)| json!({"e": err, "t": String::from_utf8_lossy(&d)})).collect();
-    emit(json!({"type": "logs", "id": id, "parts": parts}).to_string());
 }
 
 /// A stopped container's last lines (crates/asagiri/src/ui/lastlogs.rs):
@@ -189,10 +184,52 @@ pub fn stop_stats() {
     }
 }
 
-/// One command, as `sh -c`, with its output and exit code.
+/// Drains valid UTF-8 from `buf`, leaving any incomplete trailing multi-byte
+/// sequence (1–3 bytes) in `buf` for the next streamed chunk. Invalid bytes
+/// before it become U+FFFD. A trailing CR is held back too, so a CRLF split
+/// across chunks still becomes one newline.
+fn drain_utf8_chunk(buf: &mut Vec<u8>) -> String {
+    let mut valid = 0;
+    loop {
+        match std::str::from_utf8(&buf[valid..]) {
+            Ok(_) => {
+                valid = buf.len();
+                break;
+            }
+            Err(e) => match e.error_len() {
+                Some(n) => valid += e.valid_up_to() + n,
+                None => {
+                    valid += e.valid_up_to();
+                    break;
+                }
+            },
+        }
+    }
+    if valid > 0 && buf[valid - 1] == b'\r' {
+        valid -= 1;
+    }
+    let text = String::from_utf8_lossy(&buf[..valid]).replace("\r\n", "\n");
+    buf.drain(..valid);
+    text
+}
+
+/// One command, as `sh -c`, streaming partial output for longer-running
+/// commands and finishing with its full output and exit code.
 pub fn exec(id: String, cmd: String) {
     spawn("asagiri-exec", move || {
-        let event = match client::exec(&id, &["sh", "-c", &cmd]) {
+        let mut pending = Vec::new();
+        let mut last = std::time::Instant::now();
+        let res = client::exec_stream(&id, &["sh", "-c", &cmd], |chunk| {
+            pending.extend_from_slice(chunk);
+            if pending.len() >= 32 * 1024 || last.elapsed() >= std::time::Duration::from_millis(12) {
+                let text = drain_utf8_chunk(&mut pending);
+                if !text.is_empty() {
+                    emit(json!({"type": "exec-out", "id": id, "cmd": cmd, "chunk": text}).to_string());
+                }
+                last = std::time::Instant::now();
+            }
+        });
+        let event = match res {
             Ok((code, output)) => json!({"type": "exec", "id": id, "cmd": cmd, "code": code, "output": output}),
             Err(e) => json!({"type": "exec", "id": id, "cmd": cmd, "code": -1, "output": e.to_string()}),
         };
@@ -227,7 +264,10 @@ pub fn terminal(name: &str) -> io::Result<()> {
 fn linux_terminal(file: &std::path::Path) -> io::Result<()> {
     let tries: [(&str, &[&str]); 5] = [("x-terminal-emulator", &["-e"]), ("ptyxis", &["--new-window", "--"]), ("gnome-terminal", &["--"]), ("konsole", &["-e"]), ("xterm", &["-e"])];
     for (app, args) in tries {
-        match std::process::Command::new(app).args(args).arg(file).spawn() {
+        let mut cmd = std::process::Command::new(app);
+        cmd.args(args).arg(file);
+        crate::fontconfig::restore_user_env(&mut cmd);
+        match cmd.spawn() {
             Ok(_) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
@@ -243,6 +283,7 @@ fn linux_terminal(file: &std::path::Path) -> io::Result<()> {
 /// they are there only while the engine's Finder mount is: it is skipped
 /// when the folder already holds the person's own files, and those must
 /// never be listed as the container's.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn shown_path(name: &str, path: &str) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     if !crate::daemon::nfs::is_mounted() {
@@ -252,17 +293,15 @@ fn shown_path(name: &str, path: &str) -> io::Result<PathBuf> {
     host_path(name, path)
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn host_path(name: &str, path: &str) -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
     let root = home.join(crate::flavor::APP.get()).join(name);
-    if name.is_empty() || name.contains('/') || name.starts_with('.') {
-        return Err(io::Error::other("not a container name"));
+    match host_path_check(name.as_bytes(), path.as_bytes()) {
+        HostPath::BadName => Err(io::Error::other("not a container name")),
+        HostPath::BadPath => Err(io::Error::other("not a path in the container")),
+        HostPath::Inside => Ok(root.join(Path::new(path.trim_start_matches('/')))),
     }
-    let rel = Path::new(path.trim_start_matches('/'));
-    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(io::Error::other("not a path in the container"));
-    }
-    Ok(root.join(rel))
 }
 
 pub fn files(name: String, path: String) {
@@ -275,7 +314,17 @@ pub fn files(name: String, path: String) {
     });
 }
 
+/// The folder's entries. On a Linux host a container's files are not under
+/// `~/Asagiri` (that is the Mac's Finder mount): the engine is asked (#1346).
 fn list(name: &str, path: &str) -> io::Result<Vec<Value>> {
+    #[cfg(target_os = "linux")]
+    return super::containerfiles::list(name, path);
+    #[cfg(not(target_os = "linux"))]
+    list_shown(name, path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn list_shown(name: &str, path: &str) -> io::Result<Vec<Value>> {
     let dir = shown_path(name, path)?;
     let mut entries: Vec<Value> = Vec::new();
     for e in std::fs::read_dir(&dir)?.flatten() {
@@ -303,6 +352,14 @@ pub fn preview(name: String, path: String) {
 
 /// The file's text, or `None` when it is binary or too large to show.
 fn read_text(name: &str, path: &str) -> io::Result<Option<String>> {
+    #[cfg(target_os = "linux")]
+    return super::containerfiles::read_text(name, path, PREVIEW_MAX);
+    #[cfg(not(target_os = "linux"))]
+    read_shown(name, path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_shown(name: &str, path: &str) -> io::Result<Option<String>> {
     let file = shown_path(name, path)?;
     if std::fs::metadata(&file)?.len() > PREVIEW_MAX {
         return Ok(None);
@@ -314,6 +371,17 @@ fn read_text(name: &str, path: &str) -> io::Result<Option<String>> {
 /// Copies a file out of the container into ~/Downloads (keeping one already
 /// there: `name 2.ext`), then shows it.
 pub fn download(name: &str, path: &str) -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
+        super::containerfiles::download(name, path, &home.join("Downloads"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    download_shown(name, path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn download_shown(name: &str, path: &str) -> io::Result<PathBuf> {
     let from = shown_path(name, path)?;
     let file = from.file_name().ok_or_else(|| io::Error::other("not a file"))?.to_owned();
     let downloads = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?.join("Downloads");
@@ -330,9 +398,18 @@ pub fn download(name: &str, path: &str) -> io::Result<PathBuf> {
 
 /// Shows the file or folder in Finder.
 pub fn reveal(name: &str, path: &str) -> io::Result<()> {
-    let p = shown_path(name, path)?;
-    super::reveal(&p);
-    Ok(())
+    // No folder on a Linux host holds them; the page offers Save to Downloads.
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (name, path);
+        Err(io::Error::other("a container's files are not in a folder on this computer: use Save to Downloads"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let p = shown_path(name, path)?;
+        super::reveal(&p);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -376,6 +453,58 @@ mod tests {
         eprintln!("stats: cpu {cpu}% mem {mem} of {limit}, pids {pids}");
     }
 
+    /// The Files tab on a Linux host (#1346), against an engine with a
+    /// running `lf-run` and a stopped `lf-stopped` alpine container that
+    /// `tests/linux-files.sh` makes: `ASAGIRI_LIVE_FILES=1`, with `HOME` a
+    /// folder of the test's own (Downloads goes there).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn live_linux_files_tab() {
+        if std::env::var_os("ASAGIRI_LIVE_FILES").is_none() {
+            return;
+        }
+        let names = |v: &[serde_json::Value]| v.iter().map(|e| e["name"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+        let root = super::list("lf-run", "/").unwrap();
+        assert!(root.iter().any(|e| e["name"] == "etc" && e["dir"] == true), "{:?}", names(&root));
+        let data = super::list("lf-run", "/data").unwrap();
+        let entry = |n: &str| data.iter().find(|e| e["name"] == n).unwrap_or_else(|| panic!("{n} in {:?}", names(&data))).clone();
+        assert_eq!((entry("hello.txt")["size"].as_u64(), entry("hello.txt")["dir"].as_bool()), (Some(3), Some(false)));
+        assert_eq!(entry("big.bin")["size"].as_u64(), Some(1 << 20));
+        assert_eq!((entry("sub")["dir"].as_bool(), entry("link")["link"].as_bool(), entry("link")["dir"].as_bool()), (Some(true), Some(true), Some(false)));
+        assert_eq!((entry("with space|bar")["size"].as_u64(), entry(".hidden")["size"].as_u64()), (Some(2), Some(2)));
+        assert!(entry("hello.txt")["mtime"].as_u64().unwrap() > 1_600_000_000);
+        // Folders first, then names.
+        assert_eq!(names(&data).first().map(String::as_str), Some("sub"));
+
+        assert_eq!(super::read_text("lf-run", "/data/hello.txt").unwrap().as_deref(), Some("hi\n"));
+        assert_eq!(super::read_text("lf-run", "/data/link").unwrap().as_deref(), Some("hi\n"), "a link previews what it names");
+        assert_eq!(super::read_text("lf-run", "/data/sub/up").unwrap().as_deref(), Some("hi\n"), "a relative link with ..");
+        let long = format!("/data/{}.txt", "l".repeat(150));
+        assert_eq!(super::read_text("lf-run", &long).unwrap().as_deref(), Some("long\n"), "a name past tar's 100 bytes");
+        assert_eq!(super::read_text("lf-run", "/data/big.bin").unwrap(), None, "too large to preview");
+        assert_eq!(super::read_text("lf-run", "/bin/busybox").unwrap(), None, "binary is not previewed");
+        assert!(super::read_text("lf-run", "/data/sub").is_err(), "a folder is no file");
+        assert!(super::read_text("lf-run", "/data/missing").is_err());
+        assert!(super::read_text("lf-run", "/data/../etc/hostname").is_err(), "no `..`");
+        assert!(super::list("lf-run", "/data/../..").is_err(), "no `..`");
+
+        let first = super::download("lf-run", "/data/hello.txt").unwrap();
+        let second = super::download("lf-run", "/data/hello.txt").unwrap();
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!((first.clone(), second.clone()), (home.join("Downloads/hello.txt"), home.join("Downloads/hello 2.txt")));
+        assert_eq!((std::fs::read(&first).unwrap(), std::fs::read(&second).unwrap()), (b"hi\n".to_vec(), b"hi\n".to_vec()));
+        let big = super::download("lf-run", "/data/big.bin").unwrap();
+        assert_eq!(std::fs::metadata(&big).unwrap().len(), 1 << 20);
+        assert_eq!(std::fs::read(super::download("lf-run", "/data/link").unwrap()).unwrap(), b"hi\n", "a link saves the file it names");
+
+        // A stopped container: its files are read as `docker cp` reads them,
+        // while listing a folder needs it running.
+        assert!(super::read_text("lf-stopped", "/etc/alpine-release").unwrap().unwrap().starts_with('3'));
+        let e = super::list("lf-stopped", "/").unwrap_err().to_string();
+        assert!(e.contains("while it runs"), "{e}");
+        eprintln!("linux files tab: {} entries in /data, downloads {} and {}", data.len(), first.display(), second.display());
+    }
+
     #[test]
     fn keeps_paths_inside_the_container() {
         assert!(super::host_path("web", "/etc/nginx/nginx.conf").unwrap().ends_with("Asagiri/web/etc/nginx/nginx.conf"));
@@ -383,5 +512,33 @@ mod tests {
         assert!(super::host_path("web", "/etc/../../other").is_err());
         assert!(super::host_path("../web", "/").is_err());
         assert!(super::host_path("", "/").is_err());
+    }
+
+    #[test]
+    fn drain_utf8_chunk_preserves_split_multibyte_sequences_and_normalizes_crlf() {
+        // "─" is U+2500 (0xE2 0x94 0x80). Split after 2 of its 3 bytes.
+        let mut buf = b"hello\r\n\xe2\x94".to_vec();
+        assert_eq!(super::drain_utf8_chunk(&mut buf), "hello\n");
+        assert_eq!(buf, b"\xe2\x94");
+        buf.extend_from_slice(b"\x80world\r\n");
+        assert_eq!(super::drain_utf8_chunk(&mut buf), "─world\n");
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn drain_utf8_chunk_keeps_a_cut_character_after_an_invalid_byte() {
+        let mut buf = b"a\xffb\xe2\x94".to_vec();
+        assert_eq!(super::drain_utf8_chunk(&mut buf), "a\u{FFFD}b");
+        assert_eq!(buf, b"\xe2\x94");
+    }
+
+    #[test]
+    fn drain_utf8_chunk_joins_a_crlf_split_across_chunks() {
+        let mut buf = b"x\r".to_vec();
+        assert_eq!(super::drain_utf8_chunk(&mut buf), "x");
+        assert_eq!(buf, b"\r");
+        buf.extend_from_slice(b"\ny");
+        assert_eq!(super::drain_utf8_chunk(&mut buf), "\ny");
+        assert!(buf.is_empty());
     }
 }

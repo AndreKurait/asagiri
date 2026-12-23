@@ -1,0 +1,28 @@
+{
+  "summary": "An ext4 superblock is accepted exactly when its magic is 0xEF53 and s_log_block_size is at most 6; then the block size is 1024 * 2^log (1 to 64 KiB), the block count adds the high word * 2^32 exactly when the 64bit flag is set, and state and compat are the words read, without overflow or out-of-bounds reads.",
+  "source": "crates/asagiri-init/src/linux/disk/superblock.rs",
+  "signature": "pub(super) fn parse_superblock(sb: &[u8; EXT4_SUPER_LEN]) -> Result<Superblock, Invalid> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {"anchor": "    let block_size = 1024u64 << log_block_size;", "file": "proofs/init-disk-superblock-parse-shift.txt"}
+  ],
+  "mutants": [
+    {"name": "largest-shift-off-by-one", "before": "if log_block_size > 6 {", "after": "if log_block_size > 7 {"},
+    {"name": "high-word-without-64bit", "before": "if incompat & EXT4_FEATURE_INCOMPAT_64BIT != 0 {", "after": "if incompat & EXT4_FEATURE_INCOMPAT_64BIT == 0 {"},
+    {"name": "wrong-64bit-flag", "before": "EXT4_FEATURE_INCOMPAT_64BIT: u32 = 0x0080", "after": "EXT4_FEATURE_INCOMPAT_64BIT: u32 = 0x0040"},
+    {"name": "big-endian-magic", "before": "let magic = sb[0x38] as u16 + sb[0x39] as u16 * 0x100;", "after": "let magic = sb[0x39] as u16 + sb[0x38] as u16 * 0x100;"},
+    {"name": "high-word-shift-31", "before": "blocks += high * 0x1_0000_0000;", "after": "blocks += high * 0x8000_0000;"},
+    {"name": "shift-low-byte-only", "before": "let log_block_size = sb[0x18] as u32 + sb[0x19] as u32 * 0x100 + sb[0x1a] as u32 * 0x1_0000 + sb[0x1b] as u32 * 0x100_0000;", "after": "let log_block_size = sb[0x18] as u32;"},
+    {"name": "state-from-wrong-offset", "before": "let state = sb[0x3a] as u16", "after": "let state = sb[0x38] as u16"},
+    {"name": "magic-unchecked", "before": "if magic != EXT4_SUPER_MAGIC {", "after": "if magic == 0 && magic != EXT4_SUPER_MAGIC {"},
+    {"name": "low-word-dropped-on-64bit", "before": "blocks += high * 0x1_0000_0000;", "after": "blocks = high * 0x1_0000_0000;"},
+    {"name": "magic-error-without-value", "before": "return Err(Invalid::Magic(magic));", "after": "return Err(Invalid::Magic(0));"}
+  ],
+  "retired_tests": []
+}

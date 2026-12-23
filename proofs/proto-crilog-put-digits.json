@@ -1,0 +1,49 @@
+{
+  "summary": "put_digits writes, for every u32 value and in-bounds field, the value's last width decimal digits zero-padded and most significant first into exactly buf[pos..pos + width], leaving every other byte unchanged.",
+  "source": "crates/asagiri-proto/src/crilog/put_digits.rs",
+  "signature": "pub(super) fn put_digits(buf: &mut [u8], pos: usize, mut val: u32, width: usize) {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut i = width;",
+      "file": "proofs/proto-crilog-put-digits-start.txt"
+    },
+    {
+      "anchor": "    while i > 0 {",
+      "file": "proofs/proto-crilog-put-digits-loop.txt"
+    },
+    {
+      "anchor": "        val /= 10;",
+      "file": "proofs/proto-crilog-put-digits-step.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "reversed-digits",
+      "before": "buf[pos + i] = b'0' + (val % 10) as u8;",
+      "after": "buf[pos + width - 1 - i] = b'0' + (val % 10) as u8;"
+    },
+    {
+      "name": "hex-digits",
+      "before": "buf[pos + i] = b'0' + (val % 10) as u8;",
+      "after": "buf[pos + i] = b'0' + (val % 16) as u8;"
+    },
+    {
+      "name": "shifted-field",
+      "before": "buf[pos + i] = b'0' + (val % 10) as u8;",
+      "after": "buf[pos + i + 1] = b'0' + (val % 10) as u8;"
+    },
+    {"name": "nine-becomes-zero", "before": "b'0' + (val % 10) as u8;", "after": "b'0' + (val % 10) as u8 % 9;"},
+    {"name": "saturate-large-values", "before": "buf[pos + i] = b'0' + (val % 10) as u8;", "after": "buf[pos + i] = if val > 999_999_999 { b'9' } else { b'0' + (val % 10) as u8 };"}
+  ],
+  "retired_tests": []
+}

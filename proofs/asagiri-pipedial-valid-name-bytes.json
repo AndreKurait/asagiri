@@ -1,0 +1,31 @@
+{
+  "summary": "A Windows pipe name the daemon dials is accepted exactly when it is \\\\.\\pipe\\ in any letter case, then at least one byte, at most MAX_NAME (256) bytes in all, with no LF, CR or NUL anywhere, so it can never split the one-line dial request.",
+  "source": "crates/asagiri/src/daemon/pipedial/valid_name_bytes.rs",
+  "signature": "pub(super) fn valid_name_bytes(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < name.len() {", "file": "proofs/asagiri-pipedial-valid-name-bytes-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty-rest", "before": "name.len() <= LOWER.len()", "after": "name.len() < LOWER.len()"},
+    {"name": "refuse-longest", "before": "name.len() > MAX_NAME", "after": "name.len() >= MAX_NAME"},
+    {"name": "raise-limit", "before": "MAX_NAME: usize = 256", "after": "MAX_NAME: usize = 257"},
+    {"name": "accept-cr", "before": "b == b'\\n' || b == b'\\r' || b == 0", "after": "b == b'\\n' || b == 0"},
+    {"name": "accept-nul", "before": "b == b'\\n' || b == b'\\r' || b == 0", "after": "b == b'\\n' || b == b'\\r'"},
+    {"name": "skip-last-prefix-byte", "before": "if index < LOWER.len() && b", "after": "if index < 8 && b"},
+    {"name": "wrong-upper-letter", "before": "b'P', b'I', b'P', b'E'", "after": "b'P', b'I', b'P', b'F'"},
+    {"name": "any-host", "before": "[b'\\\\', b'\\\\', b'.', b'\\\\', b'p'", "after": "[b'\\\\', b'\\\\', b's', b'\\\\', b'p'"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "reviewer-slash-for-backslash", "before": "const UPPER: [u8; 9] = [b'\\\\',", "after": "const UPPER: [u8; 9] = [b'/',"},
+    {"name": "reviewer-refuse-upper-case", "before": "b != UPPER[index]", "after": "b != LOWER[index]"}
+  ],
+  "retired_tests": []
+}

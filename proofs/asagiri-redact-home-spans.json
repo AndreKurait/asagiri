@@ -1,0 +1,98 @@
+{
+  "summary": "The places redact turns a home folder into ~ are, for every text, home path and case mode, exactly the starts of a left-to-right scan that takes each non-overlapping occurrence of the path (ignoring ASCII case when asked) followed by the end of the text or a byte other than [A-Za-z0-9_.-], resuming after every occurrence; each start is such an occurrence, starts are ordered without overlap, and an empty path is found nowhere.",
+  "source": "crates/asagiri/src/diag/redact/home_spans.rs",
+  "signature": "pub(super) fn home_spans(s: &[u8], home: &[u8], any_case: bool) -> Vec<usize> {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut out = Vec::new();",
+      "file": "proofs/asagiri-redact-home-spans-start.txt"
+    },
+    {
+      "anchor": "    while home.len() <= s.len() - i {",
+      "file": "proofs/asagiri-redact-home-spans-loop.txt"
+    },
+    {
+      "anchor": "\n        {\n            k += 1;\n        }",
+      "file": "proofs/asagiri-redact-home-spans-inner.txt"
+    },
+    {
+      "anchor": "        if k == home.len() {",
+      "file": "proofs/asagiri-redact-home-spans-found.txt"
+    },
+    {
+      "anchor": "            let end = i + home.len();",
+      "file": "proofs/asagiri-redact-home-spans-end-at.txt"
+    },
+    {
+      "anchor": "            i = end;",
+      "file": "proofs/asagiri-redact-home-spans-next.txt"
+    },
+    {
+      "anchor": "            i += 1;",
+      "file": "proofs/asagiri-redact-home-spans-skip.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/asagiri-redact-home-spans-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "dash-continues-no-name",
+      "before": "| b'_' | b'-' | b'.')",
+      "after": "| b'_' | b'.')"
+    },
+    {
+      "name": "dot-continues-no-name",
+      "before": "| b'-' | b'.')",
+      "after": "| b'-')"
+    },
+    {
+      "name": "case-never-ignored",
+      "before": "(any_case &&",
+      "after": "(false &&"
+    },
+    {
+      "name": "z-not-a-letter",
+      "before": "b'a'..=b'z')))",
+      "after": "b'a'..=b'y')))"
+    },
+    {
+      "name": "text-end-not-border",
+      "before": "if end == s.len() ||",
+      "after": "if end > s.len() ||"
+    },
+    {
+      "name": "empty-home-scanned",
+      "before": "    if home.is_empty() {",
+      "after": "    if false {"
+    },
+    {
+      "name": "digits-continue-no-name",
+      "before": "| b'0'..=b'9' | b'_'",
+      "after": "| b'1'..=b'9' | b'_'"
+    },
+    {
+      "name": "review-pushes-end-not-start",
+      "before": "out.push(i);",
+      "after": "out.push(end);"
+    },
+    {
+      "name": "review-fold-any-byte",
+      "before": " && matches!(home[k] | 0x20, b'a'..=b'z')))",
+      "after": "))"
+    }
+  ],
+  "retired_tests": []
+}

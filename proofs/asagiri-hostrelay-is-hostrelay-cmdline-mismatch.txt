@@ -1,0 +1,4 @@
+        if cmdline[start1 + k] != HOSTRELAY[k] {
+            proof {
+                assert(cmdline@.subrange(start1 as int, end1 as int)[k as int] == cmdline@[start1 + k]);
+            }

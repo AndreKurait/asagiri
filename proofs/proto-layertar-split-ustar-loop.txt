@@ -1,0 +1,9 @@
+    while slash > 0 && name[slash - 1] != b'/'
+        invariant
+            len as int == cut(name@),
+            name@.len() > 100,
+            all_ascii(name@),
+            0 <= slash <= len,
+            last_slash(name@, len as int) == last_slash(name@, slash as int),
+        decreases slash,
+    {

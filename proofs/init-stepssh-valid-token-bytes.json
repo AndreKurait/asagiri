@@ -1,0 +1,68 @@
+{
+  "summary": "A build step's ssh token is accepted exactly when it is 32 bytes, each a hex digit of either case, so no newline, NUL, '/' or '.' can reach the host handshake.",
+  "source": "crates/asagiri-init/src/linux/stepssh/valid_token_bytes.rs",
+  "signature": "pub(super) fn valid_token_bytes(t: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < t.len() {",
+      "file": "proofs/init-stepssh-valid-token-bytes-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-unchecked",
+      "before": "t.len() != 32",
+      "after": "t.len() > 32"
+    },
+    {
+      "name": "one-digit-short",
+      "before": "t.len() != 32",
+      "after": "t.len() != 31"
+    },
+    {
+      "name": "letter-past-f",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "slash-is-a-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'/'..=b'9'"
+    },
+    {
+      "name": "upper-case-refused",
+      "before": " | b'A'..=b'F')",
+      "after": ")"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-empty-accepted",
+      "before": "t.len() != 32",
+      "after": "t.len() != 32 && !t.is_empty()"
+    },
+    {
+      "name": "review-newline-accepted",
+      "before": "b'0'..=b'9'",
+      "after": "b'\\n' | b'0'..=b'9'"
+    }
+  ],
+  "retired_tests": []
+}

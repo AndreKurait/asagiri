@@ -1,0 +1,135 @@
+{
+  "summary": "USB/IP's RET_SUBMIT header is exactly the twelve big-endian words 3, the seqnum, three zeros, the status, the transferred count (read back exactly when it is at most i32::MAX) and five zeros, and RET_UNLINK exactly 4, the seqnum, three zeros, the status and six zeros: 48 bytes each, for every input.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs",
+      "signature": "pub(super) fn ret_submit_header(seq: u32, status: i32, actual: usize) -> Vec<u8> {",
+      "marker": "submit"
+    },
+    {
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs",
+      "signature": "pub(super) fn ret_unlink_header(seq: u32, status: i32) -> Vec<u8> {",
+      "marker": "unlink"
+    }
+  ],
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < words.len() {",
+      "file": "proofs/asagiri-usbip-ret-header-submit-loop.txt",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs"
+    },
+    {
+      "anchor": "        let w = words[index];",
+      "file": "proofs/asagiri-usbip-ret-header-submit-word.txt",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-usbip-ret-header-submit-step.txt",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs"
+    },
+    {
+      "anchor": "    }\n    m",
+      "file": "proofs/asagiri-usbip-ret-header-submit-end.txt",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs"
+    },
+    {
+      "anchor": "    while index < words.len() {",
+      "file": "proofs/asagiri-usbip-ret-header-unlink-loop.txt",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs"
+    },
+    {
+      "anchor": "        let w = words[index];",
+      "file": "proofs/asagiri-usbip-ret-header-unlink-word.txt",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs"
+    },
+    {
+      "anchor": "        index += 1;",
+      "file": "proofs/asagiri-usbip-ret-header-unlink-step.txt",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs"
+    },
+    {
+      "anchor": "    }\n    m",
+      "file": "proofs/asagiri-usbip-ret-header-unlink-end.txt",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "submit-wrong-command",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs",
+      "before": "RET_SUBMIT: u32 = 3;",
+      "after": "RET_SUBMIT: u32 = 1;"
+    },
+    {
+      "name": "submit-status-and-actual-swapped",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs",
+      "before": "status as u32, actual as i32 as u32",
+      "after": "actual as i32 as u32, status as u32"
+    },
+    {
+      "name": "submit-little-endian-low",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs",
+      "before": "        m.push(w as u8);",
+      "after": "        m.push((w >> 1) as u8);"
+    },
+    {
+      "name": "submit-setup-nonzero",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs",
+      "before": "actual as i32 as u32, 0, 0, 0, 0, 0]",
+      "after": "actual as i32 as u32, 0, 0, 0, 0, 1]"
+    },
+    {
+      "name": "submit-byte-order",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs",
+      "before": "        m.push((w >> 24) as u8);\n        m.push((w >> 16) as u8);",
+      "after": "        m.push((w >> 16) as u8);\n        m.push((w >> 24) as u8);"
+    },
+    {
+      "name": "unlink-wrong-command",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs",
+      "before": "RET_UNLINK: u32 = 4;",
+      "after": "RET_UNLINK: u32 = 3;"
+    },
+    {
+      "name": "unlink-status-one-word-early",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs",
+      "before": "seq, 0, 0, 0, status as u32, 0,",
+      "after": "seq, 0, 0, status as u32, 0, 0,"
+    },
+    {
+      "name": "unlink-seq-dropped",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs",
+      "before": "[RET_UNLINK, seq,",
+      "after": "[RET_UNLINK, 0,"
+    },
+    {
+      "name": "unlink-middle-byte-shift",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs",
+      "before": "        m.push((w >> 8) as u8);",
+      "after": "        m.push((w >> 9) as u8);"
+    },
+    {
+      "name": "review-submit-status-truncated",
+      "source": "crates/asagiri/src/usb/usbip/ret_submit_header.rs",
+      "before": "status as u32, actual",
+      "after": "status as u32 & 0xffff, actual"
+    },
+    {
+      "name": "review-unlink-low-byte-flipped",
+      "source": "crates/asagiri/src/usb/usbip/ret_unlink_header.rs",
+      "before": "        m.push(w as u8);",
+      "after": "        m.push((w as u8) ^ 1);"
+    }
+  ],
+  "retired_tests": []
+}

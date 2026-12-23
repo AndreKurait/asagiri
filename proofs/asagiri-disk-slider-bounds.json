@@ -1,0 +1,53 @@
+{
+  "summary": "The disk slider's minimum is the larger of the current disk and the floor, and its maximum the largest of the ceiling, that minimum and the effective size, so the minimum never exceeds the maximum and nothing below the current disk is offered.",
+  "source": "crates/asagiri/src/guest/disk/slider_bounds.rs",
+  "signature": "pub(super) fn slider_bounds(current_gb: u64, effective_gb: u64, floor_gb: u64, ceiling_gb: u64) -> (u64, u64) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "minimum-ignores-current",
+      "before": "let min_gb = std::cmp::max(current_gb, floor_gb);",
+      "after": "let min_gb = floor_gb;"
+    },
+    {
+      "name": "minimum-ignores-floor",
+      "before": "let min_gb = std::cmp::max(current_gb, floor_gb);",
+      "after": "let min_gb = current_gb;"
+    },
+    {
+      "name": "maximum-ignores-effective",
+      "before": "std::cmp::max(std::cmp::max(ceiling_gb, min_gb), effective_gb)",
+      "after": "std::cmp::max(ceiling_gb, min_gb)"
+    },
+    {
+      "name": "maximum-ignores-minimum",
+      "before": "std::cmp::max(std::cmp::max(ceiling_gb, min_gb), effective_gb)",
+      "after": "std::cmp::max(ceiling_gb, effective_gb)"
+    },
+    {
+      "name": "maximum-is-a-minimum",
+      "before": "std::cmp::max(std::cmp::max(ceiling_gb, min_gb), effective_gb)",
+      "after": "std::cmp::min(std::cmp::max(ceiling_gb, min_gb), effective_gb)"
+    },
+    {
+      "name": "swapped-pair",
+      "before": "    (min_gb, max_gb)\n}",
+      "after": "    (max_gb, min_gb)\n}"
+    },
+    {
+      "name": "maximum-uses-raw-current",
+      "before": "std::cmp::max(ceiling_gb, min_gb)",
+      "after": "std::cmp::max(ceiling_gb, current_gb)"
+    },
+    {
+      "name": "maximum-one-past",
+      "before": "    (min_gb, max_gb)\n}",
+      "after": "    (min_gb, max_gb.saturating_add(1))\n}"
+    }
+  ],
+  "retired_tests": []
+}

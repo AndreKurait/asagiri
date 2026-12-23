@@ -27,6 +27,11 @@ use std::time::Duration;
 
 use crate::flavor::Name;
 
+mod sh_quote;
+use sh_quote::sh_quote;
+mod valid_location;
+use valid_location::valid_location;
+
 /// The LaunchDaemon's label, and the name of everything it installs.
 pub const LABEL: Name = Name("dev.asagiri.usb", "dev.asagiri.usb.dev");
 
@@ -71,47 +76,73 @@ fn install() -> io::Result<()> {
     let (bin, plist, label) = (binary(), plist(), LABEL.get());
     // SAFETY: getuid has no preconditions.
     let uid = unsafe { libc::getuid() };
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
-    let body = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>{label}</string>
-  <key>ProgramArguments</key><array><string>{}</string><string>usb</string><string>helper</string><string>{label}</string><string>{uid}</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Interactive</string>
-  <key>StandardErrorPath</key><string>/var/log/{label}.log</string>
-</dict>
-</plist>
-"#,
-        esc(&bin.to_string_lossy())
-    );
-    let tmp = std::env::temp_dir().join(format!("{label}.{}.plist", std::process::id()));
-    std::fs::write(&tmp, body)?;
     let sum = digest(&me)?;
+    let mut command = install_script(&me, &bin, &source(), &plist, label, uid, &sum)?;
+    if !crate::flavor::dev()
+        && let Some(mig) = crate::setup::docker_socket_migration_script()
+    {
+        command.push_str(&format!("; ({mig}) || true"));
+    }
+    crate::setup::as_admin(&command, "Asagiri wants to install its USB helper, so it can connect USB devices to its Linux VM. It asks once.")
+}
+
+fn install_script(me: &Path, bin: &Path, src: &Path, plist: &Path, label: &str, uid: libc::uid_t, sum: &str) -> io::Result<String> {
+    let Some(me_s) = me.to_str() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "executable path is not valid UTF-8"));
+    };
+    if me_s.is_empty() || me_s.contains(['\0', '\n', '\r']) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "executable path contains control characters"));
+    }
+    if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid helper SHA-256 digest"));
+    }
+    if label.is_empty() || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid helper label"));
+    }
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let bin_s = bin.to_string_lossy();
+    let plist_lines = [
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#.to_owned(),
+        r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#.to_owned(),
+        r#"<plist version="1.0">"#.to_owned(),
+        r#"<dict>"#.to_owned(),
+        format!("  <key>Label</key><string>{label}</string>"),
+        format!(
+            "  <key>ProgramArguments</key><array><string>{}</string><string>usb</string><string>helper</string><string>{label}</string><string>{uid}</string></array>",
+            esc(&bin_s)
+        ),
+        r#"  <key>RunAtLoad</key><true/>"#.to_owned(),
+        r#"  <key>KeepAlive</key><true/>"#.to_owned(),
+        r#"  <key>ProcessType</key><string>Interactive</string>"#.to_owned(),
+        format!("  <key>StandardErrorPath</key><string>/var/log/{label}.log</string>"),
+        r#"</dict>"#.to_owned(),
+        r#"</plist>"#.to_owned(),
+    ];
+    let quoted_plist = plist_lines.iter().map(|l| sh_quote(l)).collect::<Vec<_>>().join(" ");
     let q = |p: &Path| sh_quote(&p.to_string_lossy());
-    // The copy is root's: a helper that ran a binary in the user's app
-    // bundle would run whatever replaced it, as root. Asagiri's own signature
-    // seals the app's Info.plist, which the copy is without, so macOS
-    // wouldn't run it: it gets a signature of its own (ad hoc, no
-    // entitlements; it needs none). Then which Asagiri it came from.
-    let command = format!(
-        "set -e; mkdir -p /Library/PrivilegedHelperTools; cp {me} {bin}.new; \
-         /usr/bin/codesign --force --sign - --identifier {label} {bin}.new; \
-         chown root:wheel {bin}.new; chmod 755 {bin}.new; mv -f {bin}.new {bin}; echo {sum} > {src}; chmod 644 {src}; \
-         cp {tmp} {plist}; chown root:wheel {plist}; chmod 644 {plist}; \
+    let bin_new = sh_quote(&format!("{}.new", bin.display()));
+    let src_new = sh_quote(&format!("{}.new", src.display()));
+    let plist_new = sh_quote(&format!("{}.new", plist.display()));
+    let sum_lower = sum.to_ascii_lowercase();
+    // Copy as root (`install -o root -g wheel -m 755`), verify `/usr/bin/shasum -a 256`
+    // of the root-owned `.new` copy against the SHA-256 computed in Rust BEFORE signing
+    // and renaming into place, and write the LaunchDaemon plist directly as root without
+    // staging anything in $TMPDIR.
+    Ok(format!(
+        "set -e; mkdir -p /Library/PrivilegedHelperTools /Library/LaunchDaemons; \
+         /usr/bin/install -o root -g wheel -m 755 {me} {bin_new}; \
+         set -- $(/usr/bin/shasum -a 256 {bin_new}); \
+         if [ \"$1\" != '{sum_lower}' ]; then rm -f {bin_new}; echo 'USB helper binary changed during install' >&2; exit 1; fi; \
+         /usr/bin/codesign --force --sign - --identifier {label} {bin_new}; \
+         mv -f {bin_new} {bin}; \
+         printf '%s\\n' '{sum_lower}' > {src_new}; chown root:wheel {src_new}; chmod 644 {src_new}; mv -f {src_new} {src}; \
+         printf '%s\\n' {quoted_plist} > {plist_new}; chown root:wheel {plist_new}; chmod 644 {plist_new}; mv -f {plist_new} {plist}; \
          launchctl bootout system/{label} 2>/dev/null || true; launchctl bootstrap system {plist}",
-        me = q(&me),
-        bin = q(&bin),
-        src = q(&source()),
-        tmp = q(&tmp),
-        plist = q(&plist)
-    );
-    let r = crate::setup::as_admin(&command, "Asagiri wants to install its USB helper, so it can connect USB devices to its Linux VM. It asks once.");
-    let _ = std::fs::remove_file(&tmp);
-    r
+        me = q(me),
+        bin = q(bin),
+        src = q(src),
+        plist = q(plist),
+    ))
 }
 
 /// Removes the helper (`asagiri usb helper remove`, and uninstalling Asagiri).
@@ -193,7 +224,7 @@ pub fn serve(label: &str, uid: &str) -> io::Result<()> {
         return Err(io::Error::other("the USB helper runs as root, under launchd"));
     }
     let uid: libc::uid_t = uid.parse().map_err(|_| io::Error::other("bad uid"))?;
-    if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+    if label.is_empty() || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
         return Err(io::Error::other("bad label"));
     }
     let path = PathBuf::from(format!("/var/run/{label}.sock"));
@@ -209,7 +240,8 @@ pub fn serve(label: &str, uid: &str) -> io::Result<()> {
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
         let (exe, sessions) = (exe.clone(), sessions.clone());
-        std::thread::spawn(move || {
+        // Not `thread::spawn`: anyone may connect, and out of threads it would end the helper.
+        let _ = std::thread::Builder::new().name("asagiri-usb-request".into()).spawn(move || {
             if let Err(e) = request(&conn, uid, &exe, &sessions) {
                 let _ = writeln!(&conn, "error: {e}");
             }
@@ -232,8 +264,9 @@ fn request(conn: &UnixStream, uid: libc::uid_t, exe: &Path, sessions: &Arc<Atomi
     let line = String::from_utf8_lossy(&line).into_owned();
     let Some(location) = line.trim_end().strip_prefix("attach ") else { return Err(io::Error::other("unknown request")) };
     let Some(fd) = fd else { return Err(io::Error::other("no connection came with the request")) };
-    let valid = location.strip_prefix("0x").is_some_and(|h| !h.is_empty() && h.len() <= 8 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    if !valid {
+    // `0x` and 1 to 8 hex digits, proved for every input:
+    // proofs/asagiri-helper-valid-location.rs.
+    if !valid_location(location.as_bytes()) {
         return Err(io::Error::other(format!("bad location {location:?}")));
     }
     // The connection must be a socket: the server speaks USB/IP over it.
@@ -341,6 +374,7 @@ fn recv_fd(sock: &UnixStream) -> io::Result<(Vec<u8>, Option<OwnedFd>)> {
                 let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / std::mem::size_of::<RawFd>();
                 for i in 0..count {
                     let raw = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<RawFd>().add(i));
+                    libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC);
                     let owned = OwnedFd::from_raw_fd(raw);
                     // One is expected; any more are closed.
                     if fd.is_none() {
@@ -370,10 +404,6 @@ fn recv_fd(sock: &UnixStream) -> io::Result<(Vec<u8>, Option<OwnedFd>)> {
     Ok((buf, fd))
 }
 
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +430,43 @@ mod tests {
         let (line, fd) = recv_fd(&b).unwrap();
         assert_eq!(line, b"attach 0x1\n");
         assert!(fd.is_none());
+    }
+
+    #[test]
+    fn install_script_verifies_shasum_before_codesign_and_avoids_tmpdir() {
+        let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let cmd = install_script(
+            Path::new("/Applications/Asagiri.app/Contents/MacOS/asagiri"),
+            Path::new("/Library/PrivilegedHelperTools/dev.asagiri.usb"),
+            Path::new("/Library/PrivilegedHelperTools/dev.asagiri.usb.source"),
+            Path::new("/Library/LaunchDaemons/dev.asagiri.usb.plist"),
+            "dev.asagiri.usb",
+            501,
+            sum,
+        )
+        .unwrap();
+        assert!(!cmd.contains("/tmp/") && !cmd.contains("TMPDIR") && !cmd.contains('\n'), "{cmd}");
+        let install_idx = cmd.find("/usr/bin/install -o root -g wheel -m 755").unwrap();
+        let shasum_idx = cmd.find("/usr/bin/shasum -a 256 '/Library/PrivilegedHelperTools/dev.asagiri.usb.new'").unwrap();
+        let codesign_idx = cmd.find("/usr/bin/codesign --force --sign -").unwrap();
+        let mv_bin_idx = cmd.find("mv -f '/Library/PrivilegedHelperTools/dev.asagiri.usb.new' '/Library/PrivilegedHelperTools/dev.asagiri.usb'").unwrap();
+        assert!(install_idx < shasum_idx && shasum_idx < codesign_idx && codesign_idx < mv_bin_idx, "{cmd}");
+        assert!(cmd.contains("'/Library/LaunchDaemons/dev.asagiri.usb.plist.new'"), "{cmd}");
+    }
+
+    #[test]
+    fn install_script_refuses_an_empty_label() {
+        let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let err = install_script(
+            Path::new("/Applications/Asagiri.app/Contents/MacOS/asagiri"),
+            Path::new("/Library/PrivilegedHelperTools/dev.asagiri.usb"),
+            Path::new("/Library/PrivilegedHelperTools/dev.asagiri.usb.source"),
+            Path::new("/Library/LaunchDaemons/dev.asagiri.usb.plist"),
+            "",
+            501,
+            sum,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }

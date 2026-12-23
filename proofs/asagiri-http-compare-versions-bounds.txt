@@ -1,0 +1,5 @@
+        proof {
+            piece_start_bounds(a@, (n - 1) as nat);
+            piece_start_bounds(b@, (n - 1) as nat);
+        }
+        if x != y {

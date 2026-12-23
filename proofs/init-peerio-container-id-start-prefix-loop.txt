@@ -1,0 +1,13 @@
+    proof {
+        assert(trim_len(prefix@, len as nat) == len as nat);
+    }
+    while index < len
+        invariant
+            len as int == base(prefix@),
+            len <= prefix@.len(),
+            len < path@.len(),
+            path@[len as int] == b'/',
+            index <= len,
+            forall|k: int| 0 <= k < index ==> path@[k] == prefix@[k],
+        decreases len - index,
+    {

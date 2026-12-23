@@ -1,0 +1,5 @@
+        proof {
+            assert(file@.subrange(0, i + 1).drop_last() =~= file@.subrange(0, i as int));
+            assert(file@.subrange(0, i + 1).last() == file@[i as int]);
+        }
+        i += 1;

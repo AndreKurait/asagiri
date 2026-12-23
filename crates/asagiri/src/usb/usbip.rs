@@ -27,10 +27,17 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod route;
+use route::{Route, route};
+// RET_SUBMIT's header and the whole RET_UNLINK, proved for every input by
+// proofs/asagiri-usbip-ret-header.rs.
+mod ret_submit_header;
+mod ret_unlink_header;
+use ret_submit_header::ret_submit_header;
+use ret_unlink_header::ret_unlink_header;
+
 const CMD_SUBMIT: u32 = 1;
 const CMD_UNLINK: u32 = 2;
-const RET_SUBMIT: u32 = 3;
-const RET_UNLINK: u32 = 4;
 const DIR_IN: u32 = 1;
 
 pub const EPIPE: i32 = 32;
@@ -146,26 +153,13 @@ impl<B: Backend + ?Sized> Session<B> {
     }
 
     fn ret_submit(&self, seq: u32, d: &Done) {
-        let mut m = Vec::with_capacity(48 + d.data.len());
-        for v in [RET_SUBMIT, seq, 0, 0, 0] {
-            m.extend_from_slice(&v.to_be_bytes());
-        }
-        for v in [d.status, d.actual as i32, 0, 0, 0] {
-            m.extend_from_slice(&v.to_be_bytes());
-        }
-        m.extend_from_slice(&[0; 8]);
+        let mut m = ret_submit_header(seq, d.status, d.actual);
         m.extend_from_slice(&d.data);
         self.send(&m);
     }
 
     fn ret_unlink(&self, seq: u32, status: i32) {
-        let mut m = Vec::with_capacity(48);
-        for v in [RET_UNLINK, seq, 0, 0, 0] {
-            m.extend_from_slice(&v.to_be_bytes());
-        }
-        m.extend_from_slice(&status.to_be_bytes());
-        m.extend_from_slice(&[0; 24]);
-        self.send(&m);
+        self.send(&ret_unlink_header(seq, status));
     }
 
     fn run(&self, u: Urb) {
@@ -191,18 +185,18 @@ impl<B: Backend + ?Sized> Session<B> {
         }
     }
 
+    /// The routing is proved for every endpoint and setup packet:
+    /// proofs/asagiri-usbip-route.rs.
     fn dispatch(&self, u: &Urb) -> Done {
         let b = &self.backend;
-        if u.ep != 0 {
-            return b.transfer(u.seq, u.address(), &u.data, u.len);
-        }
         let s = Setup::parse(&u.setup);
         let status = |code: i32| Done { status: code, ..Done::default() };
-        match (s.request_type, s.request) {
-            (0x00, 9) => status(b.set_configuration(s.value as u8)),
-            (0x01, 11) => status(b.set_interface(s.index as u8, s.value as u8)),
-            (0x02, 1) if s.value == 0 => status(b.clear_halt(s.index as u8)),
-            _ => {
+        match route(u.ep, s.request_type, s.request, s.value, s.index) {
+            Route::Transfer => b.transfer(u.seq, u.address(), &u.data, u.len),
+            Route::SetConfiguration(value) => status(b.set_configuration(value)),
+            Route::SetInterface(interface, alt) => status(b.set_interface(interface, alt)),
+            Route::ClearHalt(endpoint) => status(b.clear_halt(endpoint)),
+            Route::Control => {
                 let mut d = b.control(u.seq, &s, &u.data);
                 if u.dir_in {
                     d.data.truncate(s.length as usize);
@@ -276,7 +270,7 @@ fn read_loop<B: Backend + ?Sized>(
                 let ep = be(16);
                 let len = be(24) as i32;
                 let packets = be(32) as i32;
-                if ep > 15 || len < 0 || len as usize > MAX_TRANSFER || packets as usize > MAX_PACKETS {
+                if ep > 15 || len < 0 || len as usize > MAX_TRANSFER || (packets != -1 && packets as usize > MAX_PACKETS) {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bad URB: ep {ep}, length {len}, {packets} packets")));
                 }
                 let mut setup = [0u8; 8];
@@ -367,6 +361,8 @@ pub(super) fn connect_rejoin(socket: &Path, location: &str, name: &str, speed: u
 
 #[cfg(test)]
 mod tests {
+    use super::ret_submit_header::RET_SUBMIT;
+    use super::ret_unlink_header::RET_UNLINK;
     use super::*;
     use std::sync::Condvar;
     use std::time::Instant;
@@ -586,6 +582,15 @@ mod tests {
         assert_eq!((cmd, seq, status), (RET_SUBMIT, 1, -EINVAL));
         p.submit(2, true, 0, 18, GET_DESC, &[]);
         assert_eq!(p.reply_in(true).1, 2);
+    }
+
+    #[test]
+    fn minus_one_packets_is_a_normal_urb() {
+        // USB/IP's 0xffffffff for "not isochronous", which some peers send.
+        let mut p = start();
+        p.s.write_all(&header([CMD_SUBMIT, 1, 0x10002, DIR_IN, 0, 0, 18, 0, u32::MAX, 0], GET_DESC)).unwrap();
+        let (cmd, seq, status, _, _) = p.reply_in(true);
+        assert_eq!((cmd, seq, status), (RET_SUBMIT, 1, 0));
     }
 
     #[test]

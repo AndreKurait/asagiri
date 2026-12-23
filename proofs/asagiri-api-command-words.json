@@ -1,0 +1,77 @@
+{
+  "summary": "A new container's Entrypoint and Cmd follow Docker's merge for every request and image: a non-empty Entrypoint keeps only the request's Cmd, an empty or missing one takes the image's Cmd when the request has none, a missing one takes the image's Entrypoint, and an Entrypoint of exactly [\"\"] is cleared, with nothing to run when no Cmd is left.",
+  "source": "crates/asagiri/src/daemon/api/command_words.rs",
+  "signature": "pub(super) fn command_words(entrypoint: Option<Vec<String>>, cmd: Option<Vec<String>>, image_entrypoint: &[String], image_cmd: &[String], copy: impl Fn(&[String]) -> Vec<String>) -> Option<(Vec<String>, Vec<String>)> {",
+  "minimum_verified": 5,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "empty-cmd-kept",
+      "before": "            if cmd.is_empty() {\n                cmd = copy(image_cmd);",
+      "after": "            if cmd.len() > 1 {\n                cmd = copy(image_cmd);"
+    },
+    {
+      "name": "given-entrypoint-takes-image-cmd",
+      "before": "Some(e) if !e.is_empty() => e,",
+      "after": "Some(e) if e.len() > 1 => e,"
+    },
+    {
+      "name": "reset-kept",
+      "before": "    if !reset {\n        return Some((entrypoint, cmd));",
+      "after": "    if true {\n        return Some((entrypoint, cmd));"
+    },
+    {
+      "name": "any-single-word-reset",
+      "before": "entrypoint.len() == 1 && entrypoint[0].is_empty()",
+      "after": "entrypoint.len() == 1"
+    },
+    {
+      "name": "nothing-to-run-accepted",
+      "before": "    if cmd.is_empty() {\n        return None;",
+      "after": "    if cmd.len() > 1 && cmd.is_empty() {\n        return None;"
+    },
+    {
+      "name": "image-cmd-as-entrypoint",
+      "before": "None => copy(image_entrypoint),",
+      "after": "None => copy(image_cmd),"
+    },
+    {
+      "name": "review-cmd-dropped",
+      "before": "return Some((entrypoint, cmd));",
+      "after": "return Some((entrypoint, Vec::new()));"
+    },
+    {
+      "name": "review-request-entrypoint-ignored",
+      "before": "Some(e) if !e.is_empty() => e,",
+      "after": "Some(e) if !e.is_empty() => copy(image_entrypoint),"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::api::tests::an_empty_cmd_takes_the_images_cmd",
+      "covered_by": "entrypoint is None ==> out(result) == cleared(words(image_entrypoint@), cmd_or_image(given(cmd), words(image_cmd@))) (an empty Cmd takes the image's; [] is no reset)"
+    },
+    {
+      "test": "asagiri::daemon::api::tests::a_missing_cmd_takes_the_images_cmd_and_entrypoint",
+      "covered_by": "entrypoint is None ==> out(result) == cleared(words(image_entrypoint@), cmd_or_image(given(cmd), words(image_cmd@)))"
+    },
+    {
+      "test": "asagiri::daemon::api::tests::a_given_cmd_replaces_the_images_cmd_and_keeps_its_entrypoint",
+      "covered_by": "entrypoint is None ==> out(result) == cleared(words(image_entrypoint@), cmd_or_image(given(cmd), words(image_cmd@))) (a non-empty Cmd is kept)"
+    },
+    {
+      "test": "asagiri::daemon::api::tests::a_given_entrypoint_drops_the_images_cmd",
+      "covered_by": "Some(e) with e@.len() > 0 ==> out(result) == cleared(words(e@), given(cmd))"
+    },
+    {
+      "test": "asagiri::daemon::api::tests::an_empty_entrypoint_clears_the_images_entrypoint_but_keeps_its_cmd",
+      "covered_by": "Some(e) with e@.len() == 0 ==> out(result) == Some((empty, cmd_or_image(given(cmd), words(image_cmd@))))"
+    }
+  ]
+}

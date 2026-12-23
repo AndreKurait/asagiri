@@ -1,0 +1,5 @@
+    proof {
+        let r = cg@.subrange(start as int, end as int);
+        assert(!has_dot_segment(r));
+    }
+    // Then the parent, one `/` and one nonempty name with no `/` in it.

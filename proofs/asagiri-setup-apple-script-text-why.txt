@@ -1,0 +1,19 @@
+    proof {
+        assert(why@.subrange(0, why@.len() as int) =~= why@);
+    }
+    for c in walk: why.chars()
+        invariant
+            walk.iter.obeys_prophetic_iter_laws(),
+            walk.seq() == why@,
+            why@.subrange(0, why@.len() as int) == why@,
+            plain(command@),
+            plain(walk.seq().subrange(0, walk.index() as int)),
+            out@ == head() + esc(command@) + middle() + esc(walk.seq().subrange(0, walk.index() as int)),
+    {
+        proof {
+            let i = walk.index() as int;
+            let done = walk.seq().subrange(0, i + 1);
+            assert(done.drop_last() =~= walk.seq().subrange(0, i));
+            assert(done.last() == c);
+            assert(done[i] == c);
+        }

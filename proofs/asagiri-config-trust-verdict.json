@@ -1,0 +1,53 @@
+{
+  "summary": "One path is trusted exactly when it is owned by the trust uid, not writable by others, and group-writable only when both the trust uid and the group are root; another owner is reported first, and a non-root trust uid refuses every group- or world-writable path.",
+  "source": "crates/asagiri/src/daemon/cni/config/trust_verdict.rs",
+  "signature": "pub(super) fn trust_verdict(trust_uid: u32, owner: u32, gid: u32, mode: u32) -> Verdict {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "ignore-owner",
+      "before": "owner != trust_uid",
+      "after": "owner == u32::MAX"
+    },
+    {
+      "name": "ignore-world-write",
+      "before": "(mode & 0o002 != 0) ||",
+      "after": "(mode & 0o004 != 0) ||"
+    },
+    {
+      "name": "any-root-group",
+      "before": "!(trust_uid == 0 && gid == 0)",
+      "after": "!(gid == 0)"
+    },
+    {
+      "name": "any-root-trust",
+      "before": "!(trust_uid == 0 && gid == 0)",
+      "after": "!(trust_uid == 0)"
+    },
+    {
+      "name": "writable-before-owner",
+      "before": "        return Verdict::OtherOwner;",
+      "after": "        return Verdict::Writable;"
+    },
+    {
+      "name": "ignore-group-write",
+      "before": "(mode & 0o020 != 0) &&",
+      "after": "(mode & 0o200 != 0) &&"
+    },
+    {
+      "name": "group-read-counts-as-write",
+      "before": "(mode & 0o020 != 0) &&",
+      "after": "(mode & 0o060 != 0) &&"
+    },
+    {
+      "name": "accept-root-owner-for-any-uid",
+      "before": "if owner != trust_uid {",
+      "after": "if owner != trust_uid && owner != 0 {"
+    }
+  ],
+  "retired_tests": []
+}

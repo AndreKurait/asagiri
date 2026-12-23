@@ -1,0 +1,10 @@
+        while end < s.len() && s[end] != b'\n'
+            invariant
+                forall|x: &[u8]| trim.requires((x,)),
+                forall|x: &[u8], r: &[u8]| trim.ensures((x,), r) ==> r@ == trimmed(x@),
+                line < s@.len(),
+                line <= end <= s@.len(),
+                forall|k: int| line <= k < end ==> #[trigger] s@[k] != b'\n',
+                first_path(s@, line as int) == first_path(s@, 0),
+            decreases s@.len() - end,
+        {

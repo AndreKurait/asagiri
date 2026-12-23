@@ -65,7 +65,7 @@ t("permission errors and command paths are displayed as text", () => {
 for (const language of ["zh-Hans", "ar"]) {
   t("permission descriptions are translated in " + language, () => {
     saved(false, false);
-    prefs.tab = "appearance"; show("settings");
+    prefs.tab = "general"; show("settings");
     const selector = document.getElementById("pref-lang");
     selector.value = language;
     selector.dispatchEvent(new Event("change"));

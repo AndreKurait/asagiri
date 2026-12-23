@@ -1,0 +1,12 @@
+    while at < bytes.len()
+        invariant
+            bytes@ == utf8(path),
+            starts_with(bytes@, store()),
+            named(bytes@),
+            0 <= start <= at <= bytes@.len(),
+            start == 0 || bytes@[start - 1] == b'/',
+            forall|k: int| start <= k < at ==> #[trigger] bytes@[k] != b'/',
+            forall|k: int| 0 <= k < at ==> !wire(#[trigger] bytes@[k]),
+            forall|i: int| i + 2 < at ==> !#[trigger] dotdot_at(bytes@, i),
+        decreases bytes@.len() - at,
+    {

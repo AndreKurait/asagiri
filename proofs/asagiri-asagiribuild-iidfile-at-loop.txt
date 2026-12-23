@@ -1,0 +1,8 @@
+    while i < args.len()
+        invariant
+            flag@ == flag_bytes(),
+            flag@.len() == 10,
+            0 <= i <= args@.len(),
+            found(args@, i as int) == found(args@, 0),
+        decreases args@.len() - i,
+    {

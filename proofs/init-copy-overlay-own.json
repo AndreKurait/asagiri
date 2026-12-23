@@ -1,0 +1,64 @@
+{
+  "summary": "An extended attribute name is stripped as overlayfs's own exactly when it starts with trusted.overlay. and is not trusted.overlay.opaque; the opaque mark, other namespaces and names shorter than the prefix never are.",
+  "source": "crates/asagiri-init/src/linux/copy/overlay_own.rs",
+  "signature": "pub(super) fn overlay_own(name: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < OVERLAY_PREFIX.len() {",
+      "file": "proofs/init-copy-overlay-own-prefix.txt"
+    },
+    {
+      "anchor": "    while index < name.len() {",
+      "file": "proofs/init-copy-overlay-own-rest.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "prefix-without-the-dot",
+      "before": "b'l', b'a', b'y', b'.'];",
+      "after": "b'l', b'a', b'y', b'x'];"
+    },
+    {
+      "name": "opaque-stripped-too",
+      "before": "    false\n}",
+      "after": "    true\n}"
+    },
+    {
+      "name": "short-name-accepted",
+      "before": "        return false;\n    }\n    let mut index = 0;",
+      "after": "        return true;\n    }\n    let mut index = 0;"
+    },
+    {
+      "name": "first-byte-unchecked",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "similar-name-kept",
+      "before": "        if name[index] != OPAQUE[index - OVERLAY_PREFIX.len()] {\n            return true;",
+      "after": "        if name[index] != OPAQUE[index - OVERLAY_PREFIX.len()] {\n            return false;"
+    },
+    {
+      "name": "other-mark-kept",
+      "before": "[b'o', b'p', b'a', b'q', b'u', b'e']",
+      "after": "[b'o', b'p', b'a', b'q', b'u', b'x']"
+    },
+    {"name": "short-opaque-like-name-kept", "before": "if name.len() != OVERLAY_PREFIX.len() + OPAQUE.len() {", "after": "if name.len() > OVERLAY_PREFIX.len() + OPAQUE.len() {"},
+    {"name": "bare-prefix-kept", "before": "if name.len() < OVERLAY_PREFIX.len() {", "after": "if name.len() <= OVERLAY_PREFIX.len() {"}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::copy::tests::only_overlayfs_own_attributes_but_the_opaque_mark_are_stripped",
+      "covered_by": "result == overlay_own_spec(name@) (each of the seven names is a fn main witness)"
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "summary": "A container name is accepted exactly when its UTF-8 bytes are one or more, the first an ASCII letter or digit and every one an ASCII letter, digit, _, . or -, so no accepted name is empty, starts with . - or _, or holds a space, slash, colon, control or non-ASCII byte.",
+  "source": "crates/asagiri/src/daemon/engine/valid_container_name.rs",
+  "signature": "pub(crate) fn valid_container_name(n: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 1;",
+      "file": "proofs/asagiri-engine-valid-container-name-start.txt"
+    },
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-engine-valid-container-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "dot-may-start",
+      "before": "matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')",
+      "after": "matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'.')"
+    },
+    {
+      "name": "empty-accepted",
+      "before": "bytes.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "slash-allowed",
+      "before": "b'_' | b'.' | b'-')",
+      "after": "b'_' | b'.' | b'-' | b'/')"
+    },
+    {
+      "name": "every-other-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "z-excluded",
+      "before": "b'a'..=b'z' | b'_'",
+      "after": "b'a'..=b'y' | b'_'"
+    },
+    {
+      "name": "colon-in-digits",
+      "before": "b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_'",
+      "after": "b'0'..=b':' | b'A'..=b'Z' | b'a'..=b'z' | b'_'"
+    },
+    {"name": "review-ascii-gap-accepted", "before": "b'A'..=b'Z' | b'a'..=b'z' | b'_'", "after": "b'A'..=b'z' | b'_'"},
+    {"name": "review-two-characters-needed", "before": "    true\n}", "after": "    bytes.len() > 1\n}"}
+  ],
+  "retired_tests": []
+}

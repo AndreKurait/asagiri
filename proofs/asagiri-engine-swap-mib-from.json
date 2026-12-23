@@ -1,0 +1,80 @@
+{
+  "summary": "The VM's swap is ASAGIRI_SWAP_MIB when its trimmed text is what u64::from_str reads (an optional + and one or more digits that fit), else the setting, else 1024 MiB, and never more than MAX_SWAP_MIB = 16384.",
+  "source": "crates/asagiri/src/daemon/engine/swap_mib_from.rs",
+  "signature": "pub(super) fn swap_mib_from(env: Option<&[u8]>, configured: Option<u64>) -> u64 {",
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "        while valid && index < text.len() {",
+      "file": "proofs/asagiri-engine-swap-mib-from-loop.txt"
+    },
+    {
+      "anchor": "                value = value * 10 + (b - b'0') as u64;",
+      "file": "proofs/asagiri-engine-swap-mib-from-digit.txt"
+    },
+    {
+      "anchor": "                valid = false;",
+      "file": "proofs/asagiri-engine-swap-mib-from-invalid.txt"
+    },
+    {
+      "anchor": "        if valid {",
+      "file": "proofs/asagiri-engine-swap-mib-from-end.txt"
+    },
+    {
+      "anchor": "    std::cmp::min(",
+      "file": "proofs/asagiri-engine-swap-mib-from-cap.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "plus-alone-is-zero",
+      "before": "text.len() > 1 && text[0] == b'+'",
+      "after": "text.len() > 0 && text[0] == b'+'"
+    },
+    {
+      "name": "empty-is-zero",
+      "before": "let mut valid = start < text.len();",
+      "after": "let mut valid = start <= text.len();"
+    },
+    {
+      "name": "colon-is-a-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "overflow-wraps",
+      "before": "&& value <= (u64::MAX - (b - b'0') as u64) / 10 {",
+      "after": "&& value <= u64::MAX / 10 {"
+    },
+    {
+      "name": "env-ignored",
+      "before": "            chosen = Some(value);",
+      "after": "            chosen = configured;"
+    },
+    {
+      "name": "default-two-gib",
+      "before": "unwrap_or(1024)",
+      "after": "unwrap_or(2048)"
+    },
+    {
+      "name": "uncapped",
+      "before": "std::cmp::min(chosen.unwrap_or(1024), MAX_SWAP_MIB)",
+      "after": "std::cmp::min(chosen.unwrap_or(1024), u64::MAX)"
+    },
+    {
+      "name": "cap-raised",
+      "before": "16 << 10",
+      "after": "32 << 10"
+    },
+    {"name": "review-minus-sign-accepted", "before": "text[0] == b'+'", "after": "(text[0] == b'+' || text[0] == b'-')"},
+    {"name": "review-first-digit-skipped", "before": "let mut index = start;", "after": "let mut index = start + 1;"}
+  ],
+  "retired_tests": []
+}

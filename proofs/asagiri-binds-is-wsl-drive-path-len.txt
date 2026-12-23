@@ -1,0 +1,9 @@
+            let len = index - start;
+            proof {
+                if len > 0 {
+                    assert(path@[start as int] != b'/');
+                }
+                if (len == 1 && path@[start as int] == b'.') || (len == 2 && path@[start as int] == b'.' && path@[start + 1] == b'.') {
+                    assert(dot_at(path@, drive + 2, start as int));
+                }
+            }

@@ -1,0 +1,11 @@
+            proof {
+                assert forall|e: int, m: int, p: int| !fields(b@, e, m, p) by {
+                    if fields(b@, e, m, p) {
+                        lemma_unique(b@, e, m, p, e0, method_end as int, p0);
+                        assert(!is_upper(b@[i as int]));
+                    }
+                }
+            }
+            return None;
+        }
+        i += 1;

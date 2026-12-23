@@ -1,0 +1,6 @@
+        index += 1;
+        proof {
+            assert(out@ =~= before + escape_byte(b));
+            lemma_escape_push(s@.subrange(0, index - 1), b);
+            assert(s@.subrange(0, index - 1).push(b) =~= s@.subrange(0, index as int));
+        }

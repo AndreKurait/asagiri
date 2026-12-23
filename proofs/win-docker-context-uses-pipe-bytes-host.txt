@@ -1,0 +1,7 @@
+    while i < host.len() && (host[i] == b'/' || host[i] == b'\\')
+        invariant
+            8 <= i <= host@.len(),
+            has_scheme(host@),
+            skip(host@, i as int) == skip(host@, 8),
+        decreases host@.len() - i,
+    {

@@ -6,6 +6,11 @@
 //! the wildcard address, so serving needs no root. Only connections from
 //! this Mac are served.
 
+mod checked_ports;
+mod html_escaped;
+mod listened_port;
+mod start_ports;
+
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -14,6 +19,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::engine::Engine;
+use checked_ports::{PortRefusal, checked_ports};
+use html_escaped::html_escaped;
+use listened_port::listened_port;
+use start_ports::start_ports;
 
 /// Largest request head read before routing.
 const MAX_HEAD: usize = 64 * 1024;
@@ -129,6 +138,14 @@ pub fn step_aside(port: u16) -> bool {
     stepped
 }
 
+/// Whether a router serves `port` now. Containers reach the Mac's loopback
+/// through host.docker.internal (ports::host_bound), and the router routes
+/// by Host header alone: through it a container would reach every other
+/// container, whatever network it is on.
+pub fn routes(port: u16) -> bool {
+    ROUTERS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|r| r.port == port && !r.serving.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+}
+
 /// Every few seconds, a router that stepped aside tries its port again.
 fn reclaim() {
     loop {
@@ -146,11 +163,16 @@ fn reclaim() {
     }
 }
 
-/// Adds a router to the list, starting the take-back thread with the first.
+/// Adds a router to the list, starting the take-back thread with the first
+/// (once: the list is empty again after `reset` turns a test copy's off).
 fn register(router: Arc<Router>) -> io::Result<()> {
+    static RECLAIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let mut routers = ROUTERS.lock().unwrap_or_else(PoisonError::into_inner);
-    if routers.is_empty() {
-        std::thread::Builder::new().name("asa-domains-rec".into()).spawn(reclaim)?;
+    if !RECLAIMING.swap(true, std::sync::atomic::Ordering::Relaxed)
+        && let Err(e) = std::thread::Builder::new().name("asa-domains-rec".into()).spawn(reclaim)
+    {
+        RECLAIMING.store(false, std::sync::atomic::Ordering::Relaxed);
+        return Err(e);
     }
     routers.push(router);
     Ok(())
@@ -231,9 +253,101 @@ fn settings_path() -> Option<std::path::PathBuf> {
     super::state_dir().ok().map(|d| d.join("domains.json"))
 }
 
-fn saved_port(kind: Kind) -> Option<u16> {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings_path()?).ok()?).ok()?;
+/// Settings file path for offline `asagiri domains set` and `asagiri domains reset`
+/// when the daemon is not running (#744). On Linux as root, `asagiri.service`
+/// sets `HOME=/var/lib/asagiri-daemon` while interactive root shells have
+/// `HOME=/root`; use `/var/lib/asagiri-daemon` when present and no custom `HOME`
+/// or `ASAGIRI_SOCKET` overrides it.
+fn offline_settings_path() -> io::Result<std::path::PathBuf> {
+    // SAFETY: `geteuid` has no preconditions.
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::geteuid() } == 0
+        && std::env::var_os("ASAGIRI_SOCKET").is_none()
+        && std::env::var_os("HOME").is_none_or(|h| h == "/root")
+        && std::path::Path::new("/var/lib/asagiri-daemon").is_dir()
+    {
+        return Ok(std::path::PathBuf::from("/var/lib/asagiri-daemon").join(crate::flavor::STATE.get()).join("domains.json"));
+    }
+    Ok(super::state_dir()?.join("domains.json"))
+}
+
+fn saved_port_at(path: &std::path::Path, kind: Kind) -> Option<u16> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     v[kind.key()].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p != 0)
+}
+
+fn saved_port(kind: Kind) -> Option<u16> {
+    saved_port_at(&settings_path()?, kind)
+}
+
+fn offline_report_at(path: &std::path::Path, env: impl Fn(Kind) -> Option<u16>) -> serde_json::Value {
+    let mut v = serde_json::json!({});
+    for kind in [Kind::Http, Kind::Https] {
+        let env_p = env(kind);
+        let port = env_p.or_else(|| saved_port_at(path, kind)).unwrap_or(kind.default());
+        v[kind.key()] = serde_json::json!({
+            "port": port,
+            "default": kind.default(),
+            "running": false,
+            "serving": false,
+            "env": env_p.map(|_| kind.var()),
+        });
+    }
+    v
+}
+
+fn set_ports_offline_at(
+    path: &std::path::Path,
+    http: Option<u16>,
+    https: Option<u16>,
+    env: impl Fn(Kind) -> Option<u16>,
+) -> Result<serde_json::Value, String> {
+    let cur_http = env(Kind::Http).or_else(|| saved_port_at(path, Kind::Http)).unwrap_or(Kind::Http.default());
+    let cur_https = env(Kind::Https).or_else(|| saved_port_at(path, Kind::Https)).unwrap_or(Kind::Https.default());
+    let (http, https) = match checked_ports(http, https, (cur_http, cur_https), env(Kind::Http), env(Kind::Https)) {
+        Ok(ports) => ports,
+        Err(PortRefusal::Zero) => return Err("ports must be 1 to 65535".into()),
+        Err(PortRefusal::Same) => return Err("HTTP and HTTPS need different ports".into()),
+        Err(PortRefusal::HttpEnv(p)) => return Err(env_refusal(Kind::Http, p)),
+        Err(PortRefusal::HttpsEnv(p)) => return Err(env_refusal(Kind::Https, p)),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::json!({"http": http, "https": https}).to_string())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| e.to_string())?;
+    Ok(offline_report_at(path, env))
+}
+
+/// Why the environment's port for `kind`, `p`, refuses another one.
+fn env_refusal(kind: Kind, p: u16) -> String {
+    format!("{} sets this port to {p}; remove it to choose the port here", kind.var())
+}
+
+fn reset_offline_at(
+    path: &std::path::Path,
+    env: impl Fn(Kind) -> Option<u16>,
+) -> Result<serde_json::Value, String> {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e.to_string());
+    }
+    Ok(offline_report_at(path, env))
+}
+
+/// Updates saved router ports on disk when the daemon is not running (#744).
+pub fn set_ports_offline(http: Option<u16>, https: Option<u16>) -> Result<serde_json::Value, String> {
+    let path = offline_settings_path().map_err(|e| e.to_string())?;
+    set_ports_offline_at(&path, http, https, |k| env_port(k.var()))
+}
+
+/// Resets saved router ports on disk when the daemon is not running (#744).
+pub fn reset_offline() -> Result<serde_json::Value, String> {
+    let path = offline_settings_path().map_err(|e| e.to_string())?;
+    reset_offline_at(&path, |k| env_port(k.var()))
 }
 
 /// Whether this engine has router ports of its own: Asagiri Dev starts its
@@ -278,6 +392,18 @@ pub fn set_ports(engine: &Arc<Engine>, http: u16, https: u16) -> Result<serde_js
     if http == https {
         return Err("HTTP and HTTPS need different ports".into());
     }
+    move_routers(engine, http, https)?;
+    let path = settings_path().ok_or("HOME is not set")?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::json!({"http": http, "https": https}).to_string())
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| e.to_string())?;
+    Ok(report())
+}
+
+/// Moves the routers to `http` and `https` (starting one that isn't
+/// running); the caller holds `MOVING`.
+fn move_routers(engine: &Arc<Engine>, http: u16, https: u16) -> Result<(), String> {
     let mut moves: Vec<(Option<Arc<Router>>, Arc<Router>)> = Vec::new();
     for (kind, want) in [(Kind::Http, http), (Kind::Https, https)] {
         if let Some(p) = env_port(kind.var())
@@ -312,11 +438,36 @@ pub fn set_ports(engine: &Arc<Engine>, http: u16, https: u16) -> Result<serde_js
         register(new).map_err(|e| e.to_string())?;
         crate::diag::info!("the container-domain router moved", port = port);
     }
-    let path = settings_path().ok_or("HOME is not set")?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::json!({"http": http, "https": https}).to_string())
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The routers' ports with nothing saved, as the daemon starts them: the
+/// environment's, else 80 and 443; `None` for a test copy (Asagiri Dev, Asagiri
+/// Repro...) without ASAGIRI_HTTP_PORT, which starts none and so never takes
+/// 80 and 443 from the installed Asagiri.
+fn default_ports(dev: bool, env: impl Fn(Kind) -> Option<u16>) -> Option<(u16, u16)> {
+    start_ports(dev, env(Kind::Http), env(Kind::Https), (Kind::Http.default(), Kind::Https.default()))
+}
+
+/// Settings → Domains back to the start: forgets the saved ports and puts
+/// the routers where a restart would, with no restart. A test copy's
+/// routers stop.
+pub fn reset(engine: &Arc<Engine>) -> Result<serde_json::Value, String> {
+    let _one = MOVING.lock().unwrap_or_else(PoisonError::into_inner);
+    match default_ports(crate::flavor::dev(), |k| env_port(k.var())) {
+        Some((http, https)) => move_routers(engine, http, https)?,
+        None => {
+            let off = std::mem::take(&mut *ROUTERS.lock().unwrap_or_else(PoisonError::into_inner));
+            for r in off {
+                r.stop();
+                crate::diag::info!("the container-domain router stopped", port = r.port);
+            }
+        }
+    }
+    match settings_path().map(std::fs::remove_file) {
+        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
+    }
     Ok(report())
 }
 
@@ -365,18 +516,26 @@ fn route(client: &mut impl ReadWrite, engine: &Engine, scheme: &str) -> io::Resu
         }
     };
     let text = String::from_utf8_lossy(&head[..end]);
-    let host = text
+    let mut hosts = text
         .lines()
-        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_owned()))
-        .unwrap_or_default();
+        .skip(1)
+        .filter_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_owned()));
+    let host = hosts.next().unwrap_or_default();
+    if hosts.next().is_some() {
+        respond(client, 400, "Bad Request", "")?;
+        return Ok(None);
+    }
     let Some(target) = engine.route(&host) else {
-        let list: String = engine.domains().iter().map(|d| { let d = escape(d); format!("<li><a href=\"{scheme}://{d}\">{d}</a></li>") }).collect();
-        let body = format!(
-            "<!doctype html><meta charset=utf-8><title>Asagiri</title><body style=\"font:15px -apple-system,sans-serif;margin:40px\">\
-             <h1>No running container for {}</h1><p>Running containers:</p><ul>{}</ul>",
-            escape(&host),
-            if list.is_empty() { "<li>none</li>".to_owned() } else { list }
-        );
+        if index_host(&host) {
+            respond(client, 200, "OK", &index_page(&engine.index(), scheme))?;
+            return Ok(None);
+        }
+        // The running containers are listed only for this machine's own
+        // names. A page reached through DNS rebinding asks with its own
+        // domain as the Host, and could read the list from this answer.
+        let show_running = local_host(&host);
+        let entries = if show_running { engine.index() } else { Vec::new() };
+        let body = not_found_page(&host, &entries, scheme, show_running);
         respond(client, 404, "Not Found", &body)?;
         return Ok(None);
     };
@@ -388,6 +547,135 @@ fn route(client: &mut impl ReadWrite, engine: &Engine, scheme: &str) -> io::Resu
             Ok(None)
         }
     }
+}
+
+/// A running container on the index page.
+pub struct IndexEntry {
+    pub domain: String,
+    pub name: String,
+    pub project: Option<String>,
+    pub service: Option<String>,
+}
+
+/// The index page's list: Compose projects as collapsible groups, then the
+/// other containers as one; a hint with no containers.
+fn index_html(entries: &[IndexEntry], scheme: &str) -> String {
+    if entries.is_empty() {
+        return "<div class=\"empty\">No running containers.<br><small>Start one with <code>docker run</code> or <code>docker compose up</code>, then refresh.</small></div>".to_owned();
+    }
+    let row = |e: &IndexEntry| {
+        let (domain, label) = (escape(&e.domain), escape(e.service.as_deref().unwrap_or(&e.name)));
+        format!("<li><span class=\"name\">{label}</span><a href=\"{scheme}://{domain}\">{domain}</a></li>")
+    };
+    let group = |title: String, note: String, members: &[&IndexEntry]| {
+        let rows: String = members.iter().map(|e| row(e)).collect();
+        format!("<details open><summary>{title} <small>{note}</small></summary><ul>{rows}</ul></details>")
+    };
+    let mut projects: Vec<&str> = entries.iter().filter_map(|e| e.project.as_deref()).collect();
+    projects.sort_unstable();
+    projects.dedup();
+    let mut out = String::new();
+    for project in projects {
+        let members: Vec<&IndexEntry> = entries.iter().filter(|e| e.project.as_deref() == Some(project)).collect();
+        out.push_str(&group(escape(project), format!("compose · {}", members.len()), &members));
+    }
+    let rest: Vec<&IndexEntry> = entries.iter().filter(|e| e.project.is_none()).collect();
+    if !rest.is_empty() {
+        out.push_str(&group("Standalone".to_owned(), rest.len().to_string(), &rest));
+    }
+    out
+}
+
+const INDEX_CSS: &str = r##"  :root { color-scheme: light dark; --fg:#1f2328; --muted:#6a737d; --line:#d8dee4; --bg:#fff; --card:#f6f8fa; --link:#0969da; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --muted:#8b949e; --line:#30363d; --bg:#0d1117; --card:#161b22; --link:#58a6ff; } }
+  body { font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:var(--fg); background:var(--bg); max-width:760px; margin:40px auto; padding:0 20px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; }
+  h1 { font-size:20px; font-weight:600; margin:0; }
+  h1 .sub { color:var(--muted); font-weight:400; margin-left:6px; }
+  input { width:220px; padding:6px 10px; font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:6px; outline:none; }
+  input:focus { border-color:var(--link); }
+  .empty { border:1px dashed var(--line); border-radius:8px; background:var(--card); padding:28px 14px; text-align:center; color:var(--muted); }
+  .empty small { display:block; margin-top:6px; }
+  .empty code { font:12px ui-monospace,SFMono-Regular,Menlo,monospace; }
+  #none { color:var(--muted); display:none; }
+  details { border:1px solid var(--line); border-radius:8px; margin-bottom:12px; background:var(--card); }
+  summary { cursor:pointer; padding:10px 14px; font-weight:600; font-size:13px; list-style:none; display:flex; align-items:center; gap:8px; }
+  summary::-webkit-details-marker { display:none; }
+  summary::before { content:"▸"; color:var(--muted); font-size:11px; transition:transform .12s; }
+  details[open] > summary::before { transform:rotate(90deg); }
+  summary small { color:var(--muted); font-weight:400; }
+  ul { list-style:none; margin:0; padding:0; border-top:1px solid var(--line); background:var(--bg); border-radius:0 0 8px 8px; }
+  li { display:flex; gap:12px; align-items:baseline; padding:8px 14px; }
+  li + li { border-top:1px solid var(--line); }
+  .name { flex:0 0 160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  a { color:var(--link); text-decoration:none; font:13px ui-monospace,SFMono-Regular,Menlo,monospace; }
+  a:hover { text-decoration:underline; }
+"##;
+
+/// The search box is shown only by the script, so a browser without
+/// JavaScript gets the list alone.
+const INDEX_JS: &str = r##"  const q = document.getElementById("q"), none = document.getElementById("none");
+  q.hidden = false;
+  document.addEventListener("keydown", e => {
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+      e.preventDefault();
+      q.focus();
+      q.select();
+    }
+  });
+  const groups = [...document.querySelectorAll("details")];
+  const saved = new Map(groups.map(g => [g, g.open]));
+  q.addEventListener("input", () => {
+    const t = q.value.trim().toLowerCase();
+    let shown = 0;
+    for (const g of groups) {
+      const groupName = (g.querySelector("summary")?.firstChild?.textContent || "").trim().toLowerCase();
+      const groupHit = Boolean(t) && groupName.includes(t);
+      let any = false;
+      for (const li of g.querySelectorAll("li")) {
+        const hit = !t || groupHit || li.textContent.toLowerCase().includes(t);
+        li.hidden = !hit;
+        any = any || hit;
+      }
+      g.hidden = !any;
+      g.open = t ? any : saved.get(g);
+      if (any) shown++;
+    }
+    none.style.display = shown ? "none" : "block";
+  });
+  groups.forEach(g => g.addEventListener("toggle", () => { if (!q.value.trim()) saved.set(g, g.open); }));
+"##;
+
+/// Whether the Host is this machine by address (`localhost`, `127.0.0.1`,
+/// `[::1]`) rather than a container's name: the request is for the index.
+fn index_host(host: &str) -> bool {
+    parse_host_name(host).is_some_and(|n| n == "localhost" || n.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+}
+
+/// The 404 page for an unknown host, including the index list styles when
+/// running containers are shown so `.name` and the link stay separated.
+fn not_found_page(host: &str, entries: &[IndexEntry], scheme: &str, show_running: bool) -> String {
+    let running = if show_running {
+        format!("<p>Running containers:</p>{}", index_html(entries, scheme))
+    } else {
+        String::new()
+    };
+    format!(
+        "<!doctype html><meta charset=utf-8><title>Asagiri</title><style>{INDEX_CSS}</style>\
+         <h1>No running container for {}</h1>{running}",
+        escape(host),
+    )
+}
+
+/// The index page: the running containers under a title, with a search box.
+fn index_page(entries: &[IndexEntry], scheme: &str) -> String {
+    format!(
+        "<!doctype html><meta charset=utf-8><title>Asagiri · Running containers</title><style>{INDEX_CSS}</style>\
+         <header><h1>Asagiri <span class=\"sub\">Running containers</span></h1>\
+         <input id=\"q\" type=\"search\" placeholder=\"Search by name…  ( / )\" hidden></header>{}\
+         <p id=\"none\">No matching containers.</p><script>{INDEX_JS}</script>",
+        index_html(entries, scheme),
+    )
 }
 
 /// A running container a domain names, and what says which port is its
@@ -432,15 +720,10 @@ fn candidates(t: &Target) -> (Vec<u16>, bool) {
 /// Of the candidates, the first the container listens on; with none
 /// declared, the best port it listens on; else the first, or 80.
 fn choose(cands: &[u16], listening: Option<&[u16]>) -> u16 {
-    let Some(on) = listening.filter(|l| !l.is_empty()) else { return cands.first().copied().unwrap_or(80) };
-    if let Some(p) = cands.iter().find(|p| on.contains(p)) {
-        return *p;
-    }
-    if cands.is_empty() {
+    listened_port(cands, listening, |on| {
         let (best, _) = candidates(&Target { ip: [0; 4], id: String::new(), label: None, published: Vec::new(), exposed: on.to_vec() });
-        return best[0];
-    }
-    cands[0]
+        best[0]
+    })
 }
 
 /// The web port for a request: certain ones at once; otherwise asks the
@@ -456,10 +739,10 @@ fn web_port(engine: &Engine, t: &Target) -> u16 {
         return cands[0];
     }
     let fresh = |at: Instant| at.elapsed() < Duration::from_secs(10);
-    if let Some(&(at, p)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&t.id) {
-        if fresh(at) {
-            return p;
-        }
+    if let Some(&(at, p)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&t.id)
+        && fresh(at)
+    {
+        return p;
     }
     let on = engine.listening(&t.id).ok().map(|(reach, _)| reach);
     let port = choose(&cands, on.as_deref());
@@ -568,13 +851,106 @@ fn respond(client: &mut impl Write, status: u16, reason: &str, body: &str) -> io
     )
 }
 
+/// Parses a request `Host` header (`[::1]:80`, `127.0.0.1:80`,
+/// `web.asagiri.local:8080`, `web.asagiri.local.`), rejecting malformed or zero
+/// ports, non-IPv6 bracketed hosts, and multiple trailing dots.
+pub(super) fn parse_host_name(host: &str) -> Option<String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let valid_port = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0);
+    if let Some(v6) = host.strip_prefix('[') {
+        let addr = match v6.split_once(']') {
+            Some((addr, "")) => addr,
+            Some((addr, rest)) if rest.strip_prefix(':').is_some_and(valid_port) => addr,
+            _ => return None,
+        };
+        addr.parse::<std::net::Ipv6Addr>().ok()?;
+        return Some(addr.to_ascii_lowercase());
+    }
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !name.contains(':') && valid_port(port) => name,
+        Some(_) => return None,
+        None => host,
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if name.is_empty() || name.ends_with('.') {
+        return None;
+    }
+    Some(name.to_ascii_lowercase())
+}
+
+/// Whether a request's Host is a name for this machine itself: `localhost`,
+/// anything under `.localhost` (which always resolves to loopback), a
+/// `.asagiri.local` name, or a loopback address. Another site's domain is not,
+/// even when its DNS answers with 127.0.0.1.
+fn local_host(host: &str) -> bool {
+    let Some(name) = parse_host_name(host) else { return false };
+    name == "localhost" || name.ends_with(".localhost") || name.ends_with(".asagiri.local") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// `s` with `&`, `<`, `>` and `"` as entities. Only ASCII bytes change,
+/// into ASCII, so the bytes stay UTF-8 and the lossy conversion never
+/// replaces anything.
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    String::from_utf8_lossy(&html_escaped(s.as_bytes())).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{candidates, choose, Target};
+    use super::{index_host, index_html, index_page, IndexEntry, candidates, choose, default_ports, Kind, Target};
+
+    /// Back to the start: Asagiri's routers return to 80 and 443 (or the
+    /// environment's ports); a test copy's stop, unless the environment
+    /// gives it ports, so it never takes 80 and 443 from Asagiri.
+    #[test]
+    fn reset_puts_back_the_ports_a_start_would_use() {
+        let none = |_: Kind| None;
+        let env = |k: Kind| Some(if k == Kind::Http { 8080 } else { 8443 });
+        let http_only = |k: Kind| (k == Kind::Http).then_some(8080);
+        assert_eq!(default_ports(false, none), Some((80, 443)));
+        assert_eq!(default_ports(false, env), Some((8080, 8443)));
+        assert_eq!(default_ports(true, none), None, "a test copy starts no routers");
+        assert_eq!(default_ports(true, env), Some((8080, 8443)));
+        assert_eq!(default_ports(true, http_only), Some((8080, 443)), "as the daemon starts it");
+        assert_eq!(default_ports(true, |k: Kind| (k == Kind::Https).then_some(8443)), None, "ASAGIRI_HTTPS_PORT alone starts none");
+    }
+
+    /// The "no such container" page lists the running containers for this
+    /// machine's own names only: a rebinding page's Host is its own domain.
+    #[test]
+    fn only_this_machines_names_get_the_container_list() {
+        for local in ["localhost", "localhost:80", "localhost:65535", "nope.asagiri.localhost", "NOPE.Asagiri.Localhost:8080", "web.shop.asagiri.local", "api.asagiri.local:18780", "127.0.0.1", "127.0.0.1:80", "[::1]", "[::1]:1", "[::1]:443", "[::1]:65535", "anything.localhost."] {
+            assert!(super::local_host(local), "{local}");
+        }
+        for foreign in [
+            "",
+            "rebind.example.com",
+            "rebind.example.com:80",
+            "asagiri.localhost.example.com",
+            "localhost.example.com",
+            "192.168.1.10",
+            "10.0.0.1:80",
+            "[2001:db8::1]:80",
+            "notlocalhost",
+            "asagiri.local.evil.io",
+            "[::1]rebind.example.com",
+            "[::1]:notaport",
+            "[::1",
+            "[::1]:0",
+            "[::1]:65536",
+            "[::1]:+80",
+            "[::1]:",
+            "localhost:0",
+            "localhost:65536",
+            "localhost:+80",
+            "localhost:",
+            "localhost:abc",
+        ] {
+            assert!(!super::local_host(foreign), "{foreign}");
+        }
+    }
 
     fn t(label: Option<u16>, published: &[u16], exposed: &[u16]) -> Target {
         Target { ip: [0; 4], id: String::new(), label, published: published.to_vec(), exposed: exposed.to_vec() }
@@ -607,5 +983,129 @@ mod tests {
         assert_eq!(choose(&[], None), 80);
         // Listening elsewhere only: keep the first candidate.
         assert_eq!(choose(&[3000], Some(&[9229])), 3000);
+    }
+
+    #[test]
+    fn parse_host_name_trims_trailing_dot_and_rejects_bad_ports() {
+        assert_eq!(super::parse_host_name("web.asagiri.local."), Some("web.asagiri.local".into()));
+        assert_eq!(super::parse_host_name("WEB.ASAGIRI.LOCAL:8080"), Some("web.asagiri.local".into()));
+        assert_eq!(super::parse_host_name("[::1]:8080"), Some("::1".into()));
+        for bad in ["", "web.asagiri.local:0", "web.asagiri.local:65536", "web.asagiri.local:abc", "web.asagiri.local:", "web.asagiri.local:+80", "a:b:80", "[web.asagiri.local]:80", "[localhost]", "web.asagiri.local.."] {
+            assert_eq!(super::parse_host_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn offline_set_and_reset_update_saved_ports_and_validate() {
+        let dir = std::env::temp_dir().join(format!("asagiri-domains-offline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("domains.json");
+        let no_env = |_: Kind| None;
+
+        let r1 = super::set_ports_offline_at(&path, Some(8080), None, no_env).unwrap();
+        assert_eq!(r1["http"]["port"], 8080);
+        assert_eq!(r1["https"]["port"], 443);
+        assert_eq!(r1["http"]["running"], false);
+
+        let r2 = super::set_ports_offline_at(&path, None, Some(8443), no_env).unwrap();
+        assert_eq!(r2["http"]["port"], 8080);
+        assert_eq!(r2["https"]["port"], 8443);
+
+        assert_eq!(
+            super::set_ports_offline_at(&path, Some(8443), None, no_env).unwrap_err(),
+            "HTTP and HTTPS need different ports"
+        );
+        assert!(
+            super::set_ports_offline_at(&path, Some(9000), None, |k| (k == Kind::Http).then_some(18080))
+                .unwrap_err()
+                .contains("ASAGIRI_HTTP_PORT sets this port to 18080")
+        );
+
+        let reset = super::reset_offline_at(&path, no_env).unwrap();
+        assert!(!path.exists());
+        assert_eq!(reset["http"]["port"], 80);
+        assert_eq!(reset["https"]["port"], 443);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ie(domain: &str, name: &str, project: Option<&str>) -> IndexEntry {
+        IndexEntry {
+            domain: domain.into(),
+            name: name.into(),
+            project: project.map(Into::into),
+            service: project.map(|_| name.into()),
+        }
+    }
+
+    #[test]
+    fn index_html_with_nothing_says_so() {
+        let html = index_html(&[], "http");
+        assert!(html.contains("class=\"empty\"") && html.contains("No running containers."), "{html}");
+    }
+
+    #[test]
+    fn index_html_groups_compose_and_standalone() {
+        let html = index_html(
+            &[
+                ie("web.shop.asagiri.local", "web", Some("shop")),
+                ie("db.shop.asagiri.local", "db", Some("shop")),
+                ie("redis.asagiri.local", "redis", None),
+            ],
+            "http",
+        );
+        assert_eq!(html.matches("<details open>").count(), 2);
+        assert!(html.contains("<summary>shop <small>compose · 2</small></summary>"), "{html}");
+        assert!(html.contains("<summary>Standalone <small>1</small></summary>"), "{html}");
+        let (group, rest) = html.split_once("</details>").unwrap();
+        assert!(group.contains("web.shop.asagiri.local") && group.contains("db.shop.asagiri.local") && !group.contains("redis"));
+        assert!(rest.contains("<span class=\"name\">redis</span><a href=\"http://redis.asagiri.local\">redis.asagiri.local</a>"), "{rest}");
+    }
+
+    #[test]
+    fn index_html_without_standalone_has_no_standalone_group() {
+        assert!(!index_html(&[ie("web.shop.asagiri.local", "web", Some("shop"))], "http").contains("Standalone"));
+    }
+
+    #[test]
+    fn index_html_escapes_names() {
+        let html = index_html(&[ie("x.asagiri.local", "<script>", None), ie("y.asagiri.local", "a", Some("<i>"))], "https");
+        assert!(!html.contains("<script>") && !html.contains("<i>"), "{html}");
+    }
+
+    #[test]
+    fn index_is_for_this_machine_by_address() {
+        for yes in ["localhost", "LOCALHOST:8080", "127.0.0.1", "[::1]:80"] {
+            assert!(index_host(yes), "{yes}");
+        }
+        for no in ["", "web.asagiri.local", "foo.localhost", "rebind.example.com", "192.168.1.10", "localhost:0"] {
+            assert!(!index_host(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn index_page_is_not_a_not_found_page() {
+        let html = index_page(&[ie("a.asagiri.local", "a", None)], "http");
+        assert!(html.contains("<title>Asagiri · Running containers</title>") && html.contains("<h1>Asagiri ") && html.contains("a.asagiri.local"));
+        assert!(html.contains("id=\"q\"") && html.contains("hidden>") && html.contains("e.key === \"/\""));
+        assert!(!html.contains("No running container"));
+    }
+
+    #[test]
+    fn not_found_page_includes_list_styles_and_respects_rebind_guard() {
+        let entries = [ie("web.shop.asagiri.local", "web", Some("shop"))];
+        let local = super::not_found_page("missing.asagiri.local", &entries, "http", true);
+        assert!(local.contains("<style>") && local.contains("li { display:flex; gap:12px;") && local.contains(".name {"));
+        assert!(local.contains("No running container for missing.asagiri.local"));
+        assert!(local.contains("web.shop.asagiri.local"));
+
+        let external = super::not_found_page("rebind.example.com", &entries, "http", false);
+        assert!(external.contains("No running container for rebind.example.com"));
+        assert!(!external.contains("web.shop.asagiri.local"));
+    }
+
+    #[test]
+    fn index_js_matches_compose_project_summary_for_custom_domain_services() {
+        assert!(super::INDEX_JS.contains("g.querySelector(\"summary\")?.firstChild?.textContent"));
+        assert!(super::INDEX_JS.contains("groupHit || li.textContent.toLowerCase().includes(t)"));
     }
 }

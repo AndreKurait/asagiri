@@ -33,7 +33,7 @@ impl Networks {
                     None => return Err(Error::Conflict(format!("network {name} requires a matching destination network"))),
                 };
                 let dest = &self.list[index];
-                let actual = configuration(network_definition(dest))?;
+                let actual = configuration(network_definition(dest, false))?;
                 if actual != source {
                     let keys: BTreeSet<_> = source.keys().chain(actual.keys()).filter(|key| source.get(*key) != actual.get(*key)).map(String::as_str).collect();
                     return Err(Error::Conflict(format!("destination network {name} differs in {}", keys.into_iter().collect::<Vec<_>>().join(", "))));

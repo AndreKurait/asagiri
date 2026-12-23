@@ -1,0 +1,5 @@
+    // both (`parse_ipam`, /8..=/30).
+    proof {
+        lemma_be(subnet[0] as u32, subnet[1] as u32, subnet[2] as u32, subnet[3] as u32, base as u32);
+        lemma_size(prefix);
+    }

@@ -1,0 +1,5 @@
+        // Must not be writable by group or others (m8).
+        proof {
+            let mode = candidate.mode;
+            assert((mode & 0o022 == 0) == (mode & 0o020 == 0 && mode & 0o002 == 0)) by (bit_vector);
+        }

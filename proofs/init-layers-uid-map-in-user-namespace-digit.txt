@@ -1,0 +1,4 @@
+            let next = value as u128 * 10 + (byte - b'0') as u128;
+            proof {
+                lemma_dec_step(bytes@, digits_start(bytes@, field_start(bytes@, field as nat)), index as int);
+            }

@@ -1,0 +1,9 @@
+    while i < sp
+        invariant
+            1 <= sp <= 20,
+            sp < rest@.len(),
+            sp as int == find(rest@, 32, 0, rest@.len() as int),
+            i <= sp,
+            all_digits(rest@, i as int),
+        decreases sp - i,
+    {

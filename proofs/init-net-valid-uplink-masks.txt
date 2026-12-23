@@ -1,0 +1,9 @@
+    let gw_u = (u32::from(gateway[0]) << 24) | (u32::from(gateway[1]) << 16) | (u32::from(gateway[2]) << 8) | u32::from(gateway[3]);
+    proof {
+        value_injective(ip, gateway);
+        value_injective(gateway, ip);
+        be_value(ip);
+        be_value(gateway);
+        mask_facts(ip_u, gw_u, prefix);
+        mask_facts(gw_u, ip_u, prefix);
+    }

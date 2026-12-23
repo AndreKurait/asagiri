@@ -1,0 +1,22 @@
+{
+  "summary": "A redirected connection's original IPv4 destination goes to the host egress dialer exactly when its port is nonzero and it is not in 0/8, 127/8, 169.254/16 or 224/3 (multicast, reserved, broadcast) and is not host.docker.internal's address.",
+  "source": "crates/asagiri-init/src/linux/relay/egress_dst_allowed.rs",
+  "signature": "pub(super) fn egress_dst_allowed(ip: [u8; 4], port: u16, host_addr: [u8; 4]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "port-zero-allowed", "before": "port != 0\n", "after": "port != 1\n"},
+    {"name": "loopback-allowed", "before": "ip[0] != 127", "after": "ip[0] != 128"},
+    {"name": "whole-169-refused", "before": "!(ip[0] == 169 && ip[1] == 254)", "after": "!(ip[0] == 169)"},
+    {"name": "link-local-allowed", "before": "ip[1] == 254", "after": "ip[1] == 255"},
+    {"name": "multicast-allowed", "before": "ip[0] < 224", "after": "ip[0] <= 224"},
+    {"name": "reserved-allowed", "before": "ip[0] < 224", "after": "ip[0] != 224"},
+    {"name": "host-address-allowed", "before": "&& ip != host_addr", "after": "&& ip[0] != host_addr[0]"},
+    {"name": "unspecified-allowed", "before": "&& ip[0] != 0\n", "after": "&& ip[1] != 0\n"},
+    {"name": "reserved-240-allowed", "before": "ip[0] < 224", "after": "ip[0] < 240"},
+    {"name": "link-local-octets-swapped", "before": "ip[0] == 169 && ip[1] == 254", "after": "ip[1] == 169 && ip[0] == 254"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_init::linux::relay::tests::egress_dst_guard_rejects_local_and_allows_vpn_and_public_destinations", "covered_by": "result == (port != 0 && !unspecified(ip) && !loopback(ip) && !link_local(ip) && !multicast_or_reserved(ip) && !(ip@ =~= host_addr@)), for net::HOST_ADDR = 198.19.248.254"}
+  ]
+}

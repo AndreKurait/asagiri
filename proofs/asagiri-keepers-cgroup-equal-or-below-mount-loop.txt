@@ -1,0 +1,7 @@
+path[index] == CGROUP_MOUNT[index]
+        invariant
+            index <= 14,
+            index <= path@.len(),
+            forall|i: int| 0 <= i < index ==> path@[i] == CGROUP_MOUNT@[i],
+        decreases 14 - index,
+    {

@@ -1,0 +1,8 @@
+    // The masks above test the leading bits of the first segment.
+    proof {
+        let first = seg[0];
+        assert(((first & 0xff00) == 0xff00) == (0xff00 <= first)) by (bit_vector);
+        assert(((first & 0xffc0) == 0xfe80) == (0xfe80 <= first && first <= 0xfebf)) by (bit_vector);
+        assert(((first & 0xffc0) == 0xfec0) == (0xfec0 <= first && first <= 0xfeff)) by (bit_vector);
+        assert(((first & 0xfe00) == 0xfc00) == (0xfc00 <= first && first <= 0xfdff)) by (bit_vector);
+    }

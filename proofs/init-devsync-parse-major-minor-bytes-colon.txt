@@ -1,0 +1,6 @@
+    while colon < text.len() && text[colon] != b':'
+        invariant
+            0 <= colon <= text@.len(),
+            forall|i: int| 0 <= i < colon ==> #[trigger] text@[i] != b':',
+        decreases text@.len() - colon,
+    {

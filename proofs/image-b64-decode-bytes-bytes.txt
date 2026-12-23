@@ -1,0 +1,10 @@
+            i += 1;
+        }
+        proof {
+            lemma_group(n, kept@, start as int, end as int);
+            // The same facts at the output positions the pushes below fill.
+            assert(start / 4 * 3 == out@.len());
+            assert(((n >> 16u32) as u8) as int == decoded_byte(kept@, out@.len() as int));
+            assert(end - start > 2 ==> ((n >> 8u32) as u8) as int == decoded_byte(kept@, out@.len() as int + 1));
+            assert(end - start > 3 ==> (n as u8) as int == decoded_byte(kept@, out@.len() as int + 2));
+        }

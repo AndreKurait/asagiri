@@ -31,7 +31,7 @@ use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -82,11 +82,71 @@ pub struct Config {
 }
 
 fn config_path() -> io::Result<PathBuf> {
-    if let Some(p) = std::env::var_os("ASAGIRI_SHARE_CONFIG") {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    resolve_config_path(std::env::var_os("ASAGIRI_SHARE_CONFIG"), home, crate::flavor::STATE.get(), cfg!(test))
+}
+
+/// Where the sign-in lives: `ASAGIRI_SHARE_CONFIG` when set, else `share.json`
+/// in this Asagiri's state folder under `home`. In a unit-test binary (this
+/// crate's, and asagiri-win's, which builds this file as its own module, so
+/// `cfg!(test)` holds there too) it is never the person's: each test gets a
+/// file of its own in the temp folder, so a test can't sign the installed
+/// Asagiri out and parallel tests don't share one. Tests that spawn the `asagiri`
+/// binary give it a `ASAGIRI_SHARE_CONFIG` of their own (tests/common).
+fn resolve_config_path(env: Option<std::ffi::OsString>, home: Option<PathBuf>, state: &str, under_test: bool) -> io::Result<PathBuf> {
+    if let Some(p) = env.filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(p));
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
-    Ok(home.join(".asagiri/share.json"))
+    if under_test {
+        return Ok(test_config_path());
+    }
+    let home = home.ok_or_else(|| io::Error::other("HOME is not set"))?;
+    Ok(state_file(&home, state))
+}
+
+thread_local! {
+    /// In a test build, the sign-in file this thread uses: its test's.
+    static TEST_FILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// This test's own sign-in file, chosen once per test: libtest runs each
+/// test on a thread named after the test's path (with `--test-threads=1`
+/// too: it still spawns one per test), and threads the test starts through
+/// [`spawn`] are handed the same file. A thread with no name, or named
+/// `main` (a harness that runs tests inline), gets one by its thread id.
+fn test_config_path() -> PathBuf {
+    TEST_FILE.with(|f| {
+        f.borrow_mut()
+            .get_or_insert_with(|| {
+                let t = std::thread::current();
+                let key: String = match t.name().filter(|n| *n != "main") {
+                    Some(n) => n.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(100).collect(),
+                    None => format!("thread-{}", format!("{:?}", t.id()).chars().filter(char::is_ascii_digit).collect::<String>()),
+                };
+                std::env::temp_dir().join(format!("asagiri-test-share-{}", std::process::id())).join(key).join("share.json")
+            })
+            .clone()
+    })
+}
+
+/// `std::thread::spawn` for work that reads or writes the sign-in: the
+/// same, except that in a test build the new thread keeps the test's own
+/// sign-in file.
+pub(crate) fn spawn<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    let file = cfg!(test).then(test_config_path);
+    std::thread::spawn(move || {
+        if let Some(p) = file {
+            TEST_FILE.with(|t| *t.borrow_mut() = Some(p));
+        }
+        f()
+    })
+}
+
+/// `share.json` in the state folder `state` under `home`: `.asagiri` for Asagiri,
+/// `.asagiri-builds` or `.asagiri-repro` for a feature app such as Asagiri Builds or Asagiri
+/// Repro, so each keeps its own sign-in beside its other state.
+pub(crate) fn state_file(home: &std::path::Path, state: &str) -> PathBuf {
+    home.join(state).join("share.json")
 }
 
 // ---------------------------------------------------------------- traffic file
@@ -101,10 +161,22 @@ struct TrafficFile {
     url: Mutex<String>,
     counts: [AtomicU64; 3],
     dirty: AtomicBool,
-    done: AtomicBool,
+    /// Serializes writes to `path` and `Event::Ended` teardown; once `true`,
+    /// neither a timer tick nor a late event can recreate `path` after removal.
+    ended: Mutex<bool>,
 }
 
 impl TrafficFile {
+    fn new(path: PathBuf) -> Self {
+        TrafficFile {
+            path,
+            url: Mutex::new(String::new()),
+            counts: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            dirty: AtomicBool::new(false),
+            ended: Mutex::new(false),
+        }
+    }
+
     fn start() -> Option<Arc<TrafficFile>> {
         let dir = traffic_dir().ok()?;
         std::fs::create_dir_all(&dir).ok()?;
@@ -114,18 +186,12 @@ impl TrafficFile {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        let f = Arc::new(TrafficFile {
-            path: dir.join(format!("{}.json", std::process::id())),
-            url: Mutex::new(String::new()),
-            counts: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
-            dirty: AtomicBool::new(false),
-            done: AtomicBool::new(false),
-        });
+        let f = Arc::new(TrafficFile::new(dir.join(format!("{}.json", std::process::id()))));
         let w = f.clone();
         std::thread::spawn(move || {
-            while !w.done.load(Ordering::SeqCst) {
+            while !*w.ended.lock().unwrap_or_else(PoisonError::into_inner) {
                 std::thread::sleep(Duration::from_secs(2));
-                if w.dirty.swap(false, Ordering::SeqCst) && !w.done.load(Ordering::SeqCst) {
+                if w.dirty.swap(false, Ordering::SeqCst) {
                     w.write();
                 }
             }
@@ -134,37 +200,25 @@ impl TrafficFile {
     }
 
     fn write(&self) {
-        let [r, i, o] = &self.counts;
-        let v = json!({"url": *self.url.lock().unwrap_or_else(|e| e.into_inner()), "requests": r.load(Ordering::Relaxed), "in": i.load(Ordering::Relaxed), "out": o.load(Ordering::Relaxed)});
-        let tmp = self.path.with_extension("tmp");
-        // The file holds a shared URL's traffic; readable only by this user.
-        #[cfg(unix)]
-        let written = {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&tmp)
-                .and_then(|mut f| {
-                    // A temporary file from an older run may already exist.
-                    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                    f.write_all(v.to_string().as_bytes())
-                })
-        };
-        #[cfg(not(unix))]
-        let written = std::fs::write(&tmp, v.to_string());
-        if written.is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
+        let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        if *ended {
+            return;
         }
+        let [r, i, o] = &self.counts;
+        let v = json!({
+            "url": *self.url.lock().unwrap_or_else(PoisonError::into_inner),
+            "requests": r.load(Ordering::Relaxed),
+            "in": i.load(Ordering::Relaxed),
+            "out": o.load(Ordering::Relaxed),
+        });
+        // The file holds a shared URL's traffic; readable only by this user.
+        let _ = write_private_atomic(&self.path, v.to_string().as_bytes(), false);
     }
 
     fn on(&self, e: &Event) {
         match e {
             Event::Live { url, .. } => {
-                *self.url.lock().unwrap_or_else(|e| e.into_inner()) = url.clone();
+                *self.url.lock().unwrap_or_else(PoisonError::into_inner) = url.clone();
                 self.write();
             }
             Event::Request(r) => {
@@ -174,7 +228,8 @@ impl TrafficFile {
                 self.dirty.store(true, Ordering::SeqCst);
             }
             Event::Ended { .. } => {
-                self.done.store(true, Ordering::SeqCst);
+                let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+                *ended = true;
                 let _ = std::fs::remove_file(&self.path);
             }
             _ => {}
@@ -304,24 +359,83 @@ pub fn read_config() -> Config {
     cfg
 }
 
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_tmp_path(path: &std::path::Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_else(|| std::ffi::OsString::from("file"));
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".{}.{}.tmp", std::process::id(), seq));
+    path.with_file_name(name)
+}
+
+/// Writes `bytes` to a unique sibling temp file opened with `create_new(true)`
+/// and mode `0600` (so it never follows symlinks or races on a shared `.tmp`
+/// filename), cleaning up the temp file on any write or rename error.
+fn write_private_atomic(path: &std::path::Path, bytes: &[u8], sync: bool) -> io::Result<()> {
+    write_private_atomic_with(path, bytes, sync, || next_tmp_path(path))
+}
+
+fn write_private_atomic_with(
+    path: &std::path::Path,
+    bytes: &[u8],
+    sync: bool,
+    mut next_tmp: impl FnMut() -> PathBuf,
+) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut opened = None;
+    for _ in 0..64 {
+        let candidate = next_tmp();
+        match options.open(&candidate) {
+            Ok(f) => {
+                opened = Some((candidate, f));
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (tmp, mut f) = opened.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "could not create unique temporary file"))?;
+    let write_res = (|| -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(bytes)?;
+        if sync {
+            f.sync_all()?;
+        }
+        Ok(())
+    })();
+    drop(f);
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Writes the config atomically, readable only by this user (it holds the token).
 pub fn save(cfg: &Config) -> io::Result<()> {
     let path = config_path()?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut f = options.open(&tmp)?;
-    f.write_all(serde_json::to_string_pretty(cfg).map_err(io::Error::other)?.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, &path)
+    let data = serde_json::to_string_pretty(cfg).map_err(io::Error::other)?;
+    write_private_atomic(&path, data.as_bytes(), true)
 }
 
 // ---------------------------------------------------------------- the edge
@@ -337,7 +451,8 @@ struct Server {
 fn parse_server(s: &str) -> (String, u16) {
     let s = s.trim().trim_start_matches("https://").trim_end_matches('/');
     match s.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h.to_ascii_lowercase(), p.parse().unwrap_or(443)),
+        // A port too large for u16 is 0, which require_server refuses, not 443.
+        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h.to_ascii_lowercase(), p.parse().unwrap_or(0)),
         _ => (s.to_ascii_lowercase(), 443),
     }
 }
@@ -354,6 +469,11 @@ fn require_server(raw: Option<String>) -> io::Result<(String, u16)> {
     let (host, port) = parse_server(&raw);
     if host.is_empty() || host.contains(['/', '@', ' ', '\n', '\r']) || port == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share server must be host[:port], without credentials or a path"));
+    }
+    // A bare IPv6 literal (`::1`) reads as host `:` and port 1; only a
+    // bracketed one names the host unambiguously.
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share server must be host[:port]; write an IPv6 address as [::1]:port"));
     }
     Ok((host, port))
 }
@@ -377,6 +497,22 @@ mod server_tests {
             assert!(require_server(Some(value.into())).is_err(), "{value}");
         }
     }
+
+    #[test]
+    fn a_port_above_65535_is_refused_not_dialed_as_443() {
+        for value in ["edge.example:99999", "https://edge.example:84430/", "edge.example:65536"] {
+            assert_eq!(require_server(Some(value.into())).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{value}");
+        }
+        assert_eq!(require_server(Some("edge.example:65535".into())).unwrap(), ("edge.example".into(), 65535));
+    }
+
+    #[test]
+    fn a_bare_ipv6_literal_or_an_empty_port_is_refused() {
+        for value in ["::1", "fe80::1:8443", "localhost:"] {
+            assert_eq!(require_server(Some(value.into())).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{value}");
+        }
+        assert_eq!(require_server(Some("[::1]:8443".into())).unwrap(), ("[::1]".into(), 8443));
+    }
 }
 
 fn server(cfg: &Config) -> io::Result<Server> {
@@ -385,14 +521,51 @@ fn server(cfg: &Config) -> io::Result<Server> {
     Ok(Server { host, port, dial })
 }
 
-fn tls_config(alpn: &[u8]) -> io::Result<Arc<rustls::ClientConfig>> {
-    let mut roots = Vec::new();
-    if let Some(ca) = std::env::var_os("ASAGIRI_SHARE_CA") {
-        let certs = rustls::pki_types::CertificateDer::pem_file_iter(&ca).map_err(|e| io::Error::other(format!("ASAGIRI_SHARE_CA: {e}")))?;
-        for c in certs {
-            roots.push(c.map_err(|e| io::Error::other(format!("ASAGIRI_SHARE_CA: {e}")))?);
-        }
+/// Largest `ASAGIRI_SHARE_CA` PEM file accepted (2 MiB) and most certificates
+/// read from it, bounding memory even on hostile or misconfigured paths.
+const MAX_SHARE_CA_BYTES: u64 = 2 << 20;
+const MAX_SHARE_CA_CERTS: usize = 1024;
+
+/// The extra roots a Share tunnel trusts on top of the platform verifier:
+/// the certificates in `share_ca` (`ASAGIRI_SHARE_CA`). The CA is chosen on
+/// purpose, so one that is not a regular file, is too large, or holds a
+/// certificate that doesn't parse is a misconfiguration worth reporting.
+fn share_ca_roots(share_ca: &std::path::Path) -> io::Result<Vec<rustls::pki_types::CertificateDer<'static>>> {
+    let f = std::fs::File::open(share_ca).map_err(|e| io::Error::other(format!("ASAGIRI_SHARE_CA: {e}")))?;
+    if !f.metadata().map_err(|e| io::Error::other(format!("ASAGIRI_SHARE_CA: {e}")))?.is_file() {
+        return Err(io::Error::other("ASAGIRI_SHARE_CA: not a regular file"));
     }
+    let mut bytes = Vec::new();
+    f.take(MAX_SHARE_CA_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| io::Error::other(format!("ASAGIRI_SHARE_CA: {e}")))?;
+    if bytes.len() as u64 > MAX_SHARE_CA_BYTES {
+        return Err(io::Error::other(format!(
+            "ASAGIRI_SHARE_CA: file exceeds {} MiB",
+            MAX_SHARE_CA_BYTES >> 20
+        )));
+    }
+    let mut roots = Vec::new();
+    // Each certificate must also be usable as a trust anchor.
+    let mut check = rustls::RootCertStore::empty();
+    for (i, c) in rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).enumerate() {
+        if i >= MAX_SHARE_CA_CERTS {
+            return Err(io::Error::other(format!(
+                "ASAGIRI_SHARE_CA: more than {MAX_SHARE_CA_CERTS} certificates"
+            )));
+        }
+        let c = c.map_err(|e| io::Error::other(format!("ASAGIRI_SHARE_CA: {e}")))?;
+        check.add(c.clone()).map_err(|e| io::Error::other(format!("ASAGIRI_SHARE_CA: {e}")))?;
+        roots.push(c);
+    }
+    Ok(roots)
+}
+
+fn tls_config(alpn: &[u8]) -> io::Result<Arc<rustls::ClientConfig>> {
+    let roots = match std::env::var_os("ASAGIRI_SHARE_CA") {
+        Some(ca) => share_ca_roots(std::path::Path::new(&ca))?,
+        None => Vec::new(),
+    };
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(roots, provider.clone()).map_err(io::Error::other)?;
     let mut c = rustls::ClientConfig::builder_with_provider(provider)
@@ -472,13 +645,22 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     loop {
         let line_end = b.windows(2).position(|w| w == b"\r\n")?;
         let size_str = std::str::from_utf8(&b[..line_end]).ok()?;
-        let size = usize::from_str_radix(size_str.split(';').next()?.trim(), 16).ok()?;
+        let digits = size_str.split(';').next()?.trim();
+        // from_str_radix alone would take a leading `+`.
+        if !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let size = usize::from_str_radix(digits, 16).ok()?;
         b = &b[line_end + 2..];
         if size == 0 {
             return Some(out);
         }
         out.extend_from_slice(b.get(..size)?);
-        b = b.get(size + 2..)?;
+        // The chunk's data must end with CRLF, not any two bytes.
+        if b.get(size..size + 2)? != b"\r\n" {
+            return None;
+        }
+        b = &b[size + 2..];
     }
 }
 
@@ -592,6 +774,93 @@ pub fn whoami() -> io::Result<Value> {
         return Err(api_error(&v, status));
     }
     Ok(v)
+}
+
+// ---------------------------------------------------------------- single sign-on
+
+/// What the Share server knows about a work email's company
+/// (`GET /v1/sso/discover?email=`): the team whose verified domain it is,
+/// and its single sign-on provider when the server names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Discovery {
+    pub sso: bool,
+    pub team: Option<DiscoveredTeam>,
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredTeam {
+    pub slug: String,
+    pub name: String,
+}
+
+/// Whether `email` looks like an email address worth asking about.
+pub fn plausible_email(email: &str) -> bool {
+    let e = email.trim();
+    let Some((user, domain)) = e.split_once('@') else { return false };
+    (3..=254).contains(&e.len())
+        && !user.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains('@')
+        && !e.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+// A team's short name as the Share server spells it. A #[path] module:
+// asagiri-win mounts this file by path.
+#[path = "share/valid_slug.rs"]
+mod valid_slug;
+use valid_slug::valid_slug;
+
+/// A short, plain name from the Share server (a team's or a provider's), or none.
+fn plain_text(v: &Value, max: usize) -> Option<String> {
+    let s: String = v.as_str()?.chars().filter(|c| !c.is_control()).take(max).collect();
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
+fn parse_discovery(v: &Value) -> Discovery {
+    let team = v["team"]["slug"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| valid_slug(s.as_bytes())).map(|slug| DiscoveredTeam {
+        name: plain_text(&v["team"]["name"], 80).unwrap_or_else(|| slug.clone()),
+        slug,
+    });
+    Discovery { sso: v["sso"].as_bool() == Some(true) && team.is_some(), provider: plain_text(&v["provider"], 40).filter(|_| team.is_some()), team }
+}
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/percent_encode.rs"]
+mod percent_encode;
+use percent_encode::percent_encode;
+
+fn encode_query_component(s: &str) -> String {
+    // percent_encode returns ASCII only, so each byte is the char it stands for.
+    percent_encode(s.as_bytes()).into_iter().map(char::from).collect()
+}
+
+/// The discover request for `email`: the server is the one this person
+/// signs in to (`server(cfg)`: their own server from `ASAGIRI_SHARE_SERVER` or
+/// the config's `server`; there is none by default, and then nothing is asked),
+/// since that is the Share server that knows their company. It is asked anonymously: never a
+/// token, signed in or not, so looking up an email can't tie it to an account.
+fn discover_request(cfg: &Config, email: &str) -> io::Result<(Server, String, Option<String>)> {
+    Ok((server(cfg)?, format!("/v1/sso/discover?email={}", encode_query_component(email.trim())), None))
+}
+
+/// Finds the company a work email belongs to (the Share server's verified
+/// domains). Nothing is signed in: the window only says what it found. An
+/// email that doesn't look like one is `InvalidInput` without asking; any
+/// other error is the server's or the network's.
+pub fn sso_discover(email: &str) -> io::Result<Discovery> {
+    if !plausible_email(email) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "enter your work email address"));
+    }
+    let (srv, path, token) = discover_request(&read_config(), email)?;
+    let (status, v) = api(&srv, "GET", &path, None, token.as_deref())?;
+    match status {
+        200 => Ok(parse_discovery(&v)),
+        _ => Err(api_error(&v, status)),
+    }
 }
 
 // ---------------------------------------------------------------- reserved names
@@ -804,7 +1073,7 @@ pub(crate) fn auto_reserve(name: &str) -> io::Result<AutoReserve> {
 // ---------------------------------------------------------------- targets
 
 /// What a tunnel forwards to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Target {
     /// `host:port` to connect to for each visitor connection.
     pub addr: String,
@@ -820,23 +1089,55 @@ pub fn is_shorthand(arg: &str) -> bool {
     port_or_addr(arg).is_some()
 }
 
-/// A target that isn't one of this machine's own names or addresses.
-/// Sharing it puts a public URL in front of a service that lives elsewhere
-/// on the machine's network, so [`start`] says so.
+fn is_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+    }
+}
+
+/// A target that isn't one of this machine's own loopback or unspecified names
+/// or addresses. Sharing it puts a public URL in front of a service that lives
+/// elsewhere on the machine's network, so the tunnel warns about it.
 fn target_is_global(t: &Target) -> bool {
     let Some((host, _)) = t.addr.rsplit_once(':') else { return false };
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    !matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
+    if host.trim_end_matches('.').eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => !is_local_ip(ip),
+        Err(_) => true,
+    }
 }
+
+fn non_local_warning(t: &Target) -> Option<String> {
+    target_is_global(t).then(|| {
+        format!(
+            "`{}` is not localhost: the public URL reaches it, whoever has the link.",
+            t.display
+        )
+    })
+}
+
+// The port of a target, 1 to 65535. A #[path] module: asagiri-win mounts this
+// file by path.
+#[path = "share/port_number.rs"]
+mod port_number;
+use port_number::port_number;
 
 fn port_or_addr(arg: &str) -> Option<Target> {
     if !arg.is_empty() && arg.len() <= 5 && arg.bytes().all(|b| b.is_ascii_digit()) {
-        let port: u16 = arg.parse().ok().filter(|p| *p > 0)?;
+        let port: u16 = port_number(arg)?;
         let addr = format!("localhost:{port}");
         return Some(Target { addr: addr.clone(), label: String::new(), display: addr });
     }
     let (host, port) = arg.rsplit_once(':')?;
-    let port: u16 = port.parse().ok().filter(|p| *p > 0)?;
+    let port: u16 = port_number(port)?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if host.is_empty() {
         return None;
@@ -849,13 +1150,16 @@ fn port_or_addr(arg: &str) -> Option<Target> {
 
 /// The first published TCP port of a container, as Docker's inspect JSON
 /// describes it; lowest container port first.
-fn published_port(inspect: &Value) -> Option<String> {
+fn published_port(inspect: &Value, want: Option<u16>) -> Option<String> {
     let ports = inspect["NetworkSettings"]["Ports"].as_object()?;
     let mut found: Vec<(u16, String)> = Vec::new();
     for (key, bindings) in ports {
         let Some(cport) = key.strip_suffix("/tcp").and_then(|p| p.parse::<u16>().ok()) else { continue };
         for b in bindings.as_array().into_iter().flatten() {
             let Some(hport) = b["HostPort"].as_str().filter(|p| !p.is_empty()) else { continue };
+            if want.is_some_and(|w| hport.parse::<u16>().ok() != Some(w)) {
+                continue;
+            }
             let host = match b["HostIp"].as_str().unwrap_or("") {
                 "" | "0.0.0.0" | "::" => "localhost".to_owned(),
                 ip if ip.contains(':') => format!("[{ip}]"),
@@ -879,15 +1183,16 @@ pub fn resolve(arg: &str) -> io::Result<Target> {
 /// [`resolve`] with the container lookup supplied: `inspect` answers the
 /// engine's `GET /containers/{name}/json`, `Ok(None)` when there is no such
 /// container. The windows (Mac and Windows) look containers up through
-/// their own clients.
+/// their own clients. A container is shared on `port`, one of the host ports
+/// it publishes (the Share picker's choice), or its first when None.
 #[cfg_attr(not(unix), allow(dead_code))]
 #[cfg_attr(target_os = "linux", cfg(feature = "window"))]
-pub fn resolve_via(arg: &str, inspect: impl FnOnce(&str) -> io::Result<Option<Value>>) -> io::Result<Target> {
+pub fn resolve_port_via(arg: &str, port: Option<u16>, inspect: impl FnOnce(&str) -> io::Result<Option<Value>>) -> io::Result<Target> {
     if let Some(t) = port_or_addr(arg) {
         return Ok(t);
     }
     match inspect(arg)? {
-        Some(c) => container_from(arg, &c),
+        Some(c) => container_from(arg, &c, port),
         None => Err(io::Error::other(format!("no port or container named `{arg}`"))),
     }
 }
@@ -904,24 +1209,25 @@ fn container_target(arg: &str) -> io::Result<Target> {
     if !r.ok() {
         return Err(io::Error::other(r.error()));
     }
-    container_from(arg, &r.json())
+    container_from(arg, &r.json(), None)
 }
 
 /// A running container's published port as a target, from its inspect JSON.
 #[cfg_attr(not(unix), allow(dead_code))]
-fn container_from(arg: &str, c: &Value) -> io::Result<Target> {
+fn container_from(arg: &str, c: &Value, port: Option<u16>) -> io::Result<Target> {
     let name = c["Name"].as_str().unwrap_or(arg).trim_start_matches('/').to_owned();
     if c["State"]["Running"].as_bool() != Some(true) {
         return Err(io::Error::other(format!("container `{name}` isn't running; start it with `asagiri start {name}`")));
     }
-    let addr = published_port(c).ok_or_else(|| {
-        io::Error::other(format!("container `{name}` publishes no ports; run it with -p (for example `asagiri run -p 8080:80 …`) or share a port number"))
+    let addr = published_port(c, port).ok_or_else(|| match port {
+        Some(p) if published_port(c, None).is_some() => io::Error::other(format!("container `{name}` doesn't publish port {p}")),
+        _ => io::Error::other(format!("container `{name}` publishes no ports; run it with -p (for example `asagiri run -p 8080:80 …`) or share a port number")),
     })?;
     Ok(Target { display: format!("{name} ({addr})"), label: name, addr })
 }
 
 /// `asagiri share` on Windows has no client of the engine; Asagiri's window there
-/// looks containers up through [`resolve_via`].
+/// looks containers up through [`resolve_port_via`].
 #[cfg(windows)]
 fn container_target(arg: &str) -> io::Result<Target> {
     Err(io::Error::other(format!("`{arg}` isn't a port; container names are not supported by `asagiri share` on Windows yet")))
@@ -929,34 +1235,111 @@ fn container_target(arg: &str) -> io::Result<Target> {
 
 // ---------------------------------------------------------------- HTTP peeking
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/request_line_fields.rs"]
+mod request_line_fields;
+use request_line_fields::request_line_fields;
+
 /// `GET /path HTTP/1.1` at the start of a stream → method and path.
 pub fn parse_request_line(b: &[u8]) -> Option<(String, String)> {
-    let end = b.iter().take(8192).position(|&c| c == b'\r' || c == b'\n')?;
+    let (end, method_end, path_end) = request_line_fields(b)?;
+    // The whole line, version included, must be UTF-8; both spaces are ASCII,
+    // so they are character boundaries and get never fails.
     let line = std::str::from_utf8(&b[..end]).ok()?;
-    let mut parts = line.split(' ');
-    let method = parts.next()?;
-    let path = parts.next()?;
-    let version = parts.next()?;
-    if parts.next().is_some() || method.is_empty() || method.len() > 16 || !method.bytes().all(|c| c.is_ascii_uppercase()) || !version.starts_with("HTTP/") {
-        return None;
-    }
-    Some((method.to_owned(), path.to_owned()))
+    Some((line.get(..method_end)?.to_owned(), line.get(method_end + 1..path_end)?.to_owned()))
 }
 
-/// `HTTP/1.1 200 OK` at the start of a response → 200.
-pub fn parse_status_line(b: &[u8]) -> Option<u16> {
-    let rest = b.strip_prefix(b"HTTP/1.")?;
-    let rest = rest.get(1..)?.strip_prefix(b" ")?;
-    let code = rest.get(..3)?;
-    if !code.iter().all(u8::is_ascii_digit) || rest.get(3).is_some_and(|&c| c != b' ' && c != b'\r' && c != b'\n') {
-        return None;
-    }
-    std::str::from_utf8(code).ok()?.parse().ok()
-}
+// `HTTP/1.1 200 OK` at the start of a response → 200. A #[path] module:
+// asagiri-win mounts this file by path, where a plain `mod` would look
+// beside it.
+#[path = "share/parse_status_line.rs"]
+mod parse_status_line;
+pub use parse_status_line::parse_status_line;
 
 // ---------------------------------------------------------------- tunnels
 
-#[derive(Debug, Clone)]
+// How a --auth value splits. A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/auth_split.rs"]
+mod auth_split;
+use auth_split::{AuthSplit, auth_split};
+
+/// Basic Auth credentials enforced by the local share proxy before dialing
+/// `target`.
+///
+/// If the configured string contains `:` (`user:pass`), both username and
+/// password must match in constant time. Otherwise (`passcode`), any username
+/// (including empty) is accepted as long as the password matches `passcode`.
+/// `Debug` redacts the secret so it never reaches logs or error messages.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ShareAuth {
+    user: Option<String>,
+    pass: String,
+}
+
+impl std::fmt::Debug for ShareAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ShareAuth([redacted])")
+    }
+}
+
+impl ShareAuth {
+    /// Parses `USER:PASS` or `PASSCODE`. Rejects empty passcodes, empty
+    /// passwords after `:`, and control characters (`\r`, `\n`, `\0`).
+    pub fn parse(raw: &str) -> io::Result<Self> {
+        match auth_split(raw.as_bytes()) {
+            AuthSplit::Empty => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot be empty")),
+            AuthSplit::Control => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth passcode cannot contain control characters")),
+            AuthSplit::EmptyPassword => Err(io::Error::new(io::ErrorKind::InvalidInput, "auth password after ':' cannot be empty")),
+            // `colon` is the index of an ASCII ':', so both slices are on char boundaries.
+            AuthSplit::UserPass(colon) => Ok(Self { user: Some(raw[..colon].to_owned()), pass: raw[colon + 1..].to_owned() }),
+            AuthSplit::Passcode => Ok(Self { user: None, pass: raw.to_owned() }),
+        }
+    }
+
+    fn matches_header(&self, header_val: &str) -> bool {
+        let Some((got_user, got_pass)) = decode_basic_auth(header_val) else {
+            return false;
+        };
+        match &self.user {
+            Some(user) => ct_eq(&got_user, user.as_bytes()) & ct_eq(&got_pass, self.pass.as_bytes()),
+            None => ct_eq(&got_pass, self.pass.as_bytes()),
+        }
+    }
+}
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/ct_diff.rs"]
+mod ct_diff;
+use ct_diff::ct_diff;
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    std::hint::black_box(ct_diff(a, b)) == 0
+}
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/basic_auth_payload.rs"]
+mod basic_auth_payload;
+use basic_auth_payload::basic_auth_payload;
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/base64_value.rs"]
+mod base64_value;
+use base64_value::base64_value;
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/decode_base64_strict.rs"]
+mod decode_base64_strict;
+use decode_base64_strict::decode_base64_strict;
+
+fn decode_basic_auth(header_val: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let header = header_val.as_bytes();
+    let (start, end) = basic_auth_payload(header)?;
+    let decoded = decode_base64_strict(&header[start..end], base64_value)?;
+    let colon = decoded.iter().position(|&b| b == b':')?;
+    Some((decoded[..colon].to_vec(), decoded[colon + 1..].to_vec()))
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Options {
     pub target: Target,
     /// Preferred first label of the hostname; defaults to `target.label`.
@@ -964,6 +1347,8 @@ pub struct Options {
     /// Opened by the app, not `asagiri share`: the edge lists it under the
     /// app's name.
     pub app: bool,
+    /// Optional Basic Auth protection enforced locally before dialing `target`.
+    pub auth: Option<ShareAuth>,
 }
 
 /// One visitor request, logged when its stream ends.
@@ -997,11 +1382,26 @@ pub enum Event {
 
 /// A running tunnel. Dropping it leaves the tunnel running; call [`Handle::stop`].
 #[derive(Debug)]
-// `stop` and `is_finished` are for the daemon, which hosts tunnels for the UI.
+// `stop`, `is_finished` and `auth_handle` are for the daemon/window, which hosts tunnels for the UI.
 #[allow(dead_code)]
 pub struct Handle {
     stop: Arc<Stopper>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// Cloneable handle to update a live tunnel's Basic Auth settings without
+/// holding any caller lock across stream resets.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ShareAuthHandle {
+    stop: Arc<Stopper>,
+}
+
+#[allow(dead_code)]
+impl ShareAuthHandle {
+    pub fn set(&self, auth: Option<ShareAuth>) {
+        self.stop.set_auth(auth);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1010,19 +1410,57 @@ struct Stopper {
     cv: Condvar,
     /// The live edge socket, shut down to wake the reader.
     sock: Mutex<Option<TcpStream>>,
+    /// Active Basic Auth configuration enforced by the local proxy.
+    auth: Mutex<Option<ShareAuth>>,
+    /// Active session, used to close existing unauthenticated streams if auth is enabled live.
+    active: Mutex<Option<std::sync::Weak<Session>>>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").field("target", &self.target.addr).finish()
+    }
 }
 
 impl Stopper {
+    fn with_auth(auth: Option<ShareAuth>) -> Self {
+        Self {
+            stopped: Mutex::new(false),
+            cv: Condvar::new(),
+            sock: Mutex::new(None),
+            auth: Mutex::new(auth),
+            active: Mutex::new(None),
+        }
+    }
+
+    fn current_auth(&self) -> Option<ShareAuth> {
+        self.auth.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set_auth(&self, auth: Option<ShareAuth>) {
+        let enabling = auth.is_some();
+        *self.auth.lock().unwrap_or_else(PoisonError::into_inner) = auth;
+        if enabling {
+            let sess = self
+                .active
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade);
+            if let Some(sess) = sess {
+                sess.reset_all_streams();
+            }
+        }
+    }
+
     fn is_stopped(&self) -> bool {
-        *self.stopped.lock().unwrap_or_else(|e| e.into_inner())
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Sleeps up to `d`; returns true if stopped meanwhile.
     fn sleep(&self, d: Duration) -> bool {
-        let g = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
-        let (g, _) = self.cv
-            .wait_timeout_while(g, d, |s| !*s)
-            .unwrap_or_else(|e| e.into_inner());
+        let g = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+        let (g, _) = self.cv.wait_timeout_while(g, d, |s| !*s).unwrap_or_else(PoisonError::into_inner);
         *g
     }
 }
@@ -1037,10 +1475,18 @@ impl Handle {
         }
     }
 
+    pub fn auth_handle(&self) -> ShareAuthHandle {
+        ShareAuthHandle { stop: self.stop.clone() }
+    }
+
+    pub fn set_auth(&self, auth: Option<ShareAuth>) {
+        self.stop.set_auth(auth);
+    }
+
     fn signal(&self) {
-        *self.stop.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *self.stop.stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.stop.cv.notify_all();
-        if let Some(s) = self.stop.sock.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(s) = self.stop.sock.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             let _ = s.shutdown(Shutdown::Both);
         }
     }
@@ -1065,15 +1511,7 @@ pub fn start(opts: Options, on_event: impl Fn(Event) + Send + Sync + 'static) ->
     let cfg = load()?;
     let token = cfg.token.clone().ok_or_else(|| io::Error::other("not signed in; run `asagiri share login`"))?;
     let srv = server(&cfg)?;
-    let stop = Arc::new(Stopper::default());
-    // A target away from localhost is someone else's service going public:
-    // say so in the events, which the CLI and the window both show.
-    if target_is_global(&opts.target) {
-        on_event(Event::Notice(format!(
-            "`{}` is not localhost: the public URL reaches it, whoever has the link.",
-            opts.target.display
-        )));
-    }
+    let stop = Arc::new(Stopper::with_auth(opts.auth.clone()));
     let on_event: OnEvent = Arc::new(move |e: Event| {
         log_event(&e);
         on_event(e)
@@ -1111,12 +1549,15 @@ enum End {
     Final(String),
 }
 
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/backoff_micros.rs"]
+mod backoff_micros;
+use backoff_micros::backoff_micros;
+
 fn backoff(attempt: u32) -> Duration {
-    let base = Duration::from_millis(500) * 2u32.pow(attempt.min(6));
-    let base = base.min(Duration::from_secs(30));
     // 50–150 %, so a fleet of clients doesn't reconnect in lockstep.
-    let jitter = std::collections::hash_map::RandomState::new().hash_one(Instant::now()) % 1000;
-    base * (500 + jitter as u32) / 1000
+    let jitter = std::collections::hash_map::RandomState::new().hash_one(Instant::now());
+    Duration::from_micros(backoff_micros(attempt, jitter))
 }
 
 /// How long after losing a link its name may still look busy: the edge
@@ -1142,11 +1583,22 @@ fn run_tunnel(srv: Server, token: String, who: Who, opts: Options, stop: Arc<Sto
     let mut attempt = 0u32;
     // When a session that was live ended.
     let mut lost = None;
+    let mut warned_non_local = false;
     let reason = loop {
         if stop.is_stopped() {
             break None;
         }
         on_event(Event::Connecting { server: srv.host.clone() });
+        // A target away from localhost exposes a service elsewhere on the
+        // machine's network: say so once in the log and event stream.
+        if !warned_non_local {
+            warned_non_local = true;
+            if let Some(msg) = non_local_warning(&opts.target) {
+                #[cfg(unix)]
+                crate::diag::warn!("sharing non-localhost target", target = opts.target.addr);
+                on_event(Event::Notice(msg));
+            }
+        }
         let end = match session(&srv, &token, &who, &name, &opts.target, &stop, &on_event) {
             Ok((end, issued)) => {
                 if let Some(issued) = issued {
@@ -1195,6 +1647,7 @@ struct Session {
     /// Where the extra connections dial.
     srv: Server,
     lanes: Lanes,
+    stop: Arc<Stopper>,
 }
 
 /// The connections a session spreads stream bytes over when the edge allows
@@ -1214,7 +1667,7 @@ struct Lanes {
 /// One connection's queue of `Chunk` frames, written by its own thread.
 struct Lane {
     tx: mpsc::SyncSender<Vec<u8>>,
-    queued: AtomicUsize,
+    queued: Arc<AtomicUsize>,
 }
 
 /// Frames a lane's queue holds before a sender waits.
@@ -1230,7 +1683,7 @@ impl Lanes {
 
     /// The lane with the least queued, or None when streams send `Data`.
     fn pick(&self) -> Option<Arc<Lane>> {
-        let list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        let list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
         if list.is_empty() {
             return None;
         }
@@ -1238,10 +1691,41 @@ impl Lanes {
         (0..list.len()).map(|i| &list[(start + i) % list.len()]).min_by_key(|l| l.queued.load(Ordering::Relaxed)).cloned()
     }
 
+    /// Starts a writer thread for a lane and registers it unless `end()` has
+    /// already run. The writer thread holds only `queued` (never `Arc<Lane>`,
+    /// which owns `tx`), so `end()` drops the sole sender and lets every writer
+    /// thread and its captured socket exit immediately instead of leaking.
+    fn add(&self, write: impl Fn(&[u8]) -> io::Result<()> + Send + 'static, on_error: impl Fn() + Send + 'static) {
+        if self.over.load(Ordering::Acquire) {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(LANE_QUEUE);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let lane = Arc::new(Lane { tx, queued: queued.clone() });
+        let spawned = std::thread::Builder::new().name("share-lane-out".into()).spawn(move || {
+            while let Ok(f) = rx.recv() {
+                let r = write(&f);
+                queued.fetch_sub(f.len(), Ordering::Relaxed);
+                if r.is_err() {
+                    on_error();
+                    break;
+                }
+            }
+        });
+        if spawned.is_ok() {
+            let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.over.load(Ordering::Acquire) {
+                list.push(lane);
+            }
+        }
+    }
+
     fn end(&self) {
+        let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut socks = self.socks.lock().unwrap_or_else(PoisonError::into_inner);
         self.over.store(true, Ordering::Release);
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        for s in self.socks.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        list.clear();
+        for s in socks.drain(..) {
             let _ = s.shutdown(Shutdown::Both);
         }
     }
@@ -1257,7 +1741,7 @@ impl Lane {
 
 /// Writes `bytes` to a TLS connection, whole.
 fn write_all_tls(tls: &Mutex<rustls::ClientConnection>, sock: &TcpStream, mut bytes: &[u8]) -> io::Result<()> {
-    let mut c = tls.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = tls.lock().unwrap_or_else(PoisonError::into_inner);
     let mut sock = sock;
     while !bytes.is_empty() {
         let n = c.writer().write(bytes)?;
@@ -1272,26 +1756,373 @@ fn write_all_tls(tls: &Mutex<rustls::ClientConnection>, sock: &TcpStream, mut by
     Ok(())
 }
 
+const MAX_AUTH_HEAD: usize = 64 * 1024;
+const AUTH_HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+const UNAUTH_RESPONSE: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Asagiri Share\", charset=\"UTF-8\"\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 13\r\nConnection: close\r\n\r\nUnauthorized\n";
+const BAD_REQ_RESPONSE: &[u8] = b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request\n";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpgradeState {
+    Pending,
+    Confirmed,
+    Rejected,
+}
+
 struct Stream {
     to_local: mpsc::Sender<Option<Vec<u8>>>,
     credit: Mutex<u32>,
     cv: Condvar,
     reset: AtomicBool,
-    local: Mutex<Option<TcpStream>>,
+    local: Mutex<Option<Arc<TcpStream>>>,
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
     request: Mutex<Option<(String, String)>>,
     status: Mutex<u16>,
+    upgrade_state: Mutex<UpgradeState>,
+    upgrade_cv: Condvar,
 }
 
 impl Stream {
     fn kill(&self) {
         self.reset.store(true, Ordering::Release);
         self.cv.notify_all();
-        if let Some(s) = self.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        {
+            let mut st = self.upgrade_state.lock().unwrap_or_else(PoisonError::into_inner);
+            if *st == UpgradeState::Pending {
+                *st = UpgradeState::Rejected;
+            }
+            self.upgrade_cv.notify_all();
+        }
+        if let Some(s) = self.local.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             let _ = s.shutdown(Shutdown::Both);
         }
     }
+
+    fn set_upgrade_state(&self, next: UpgradeState) {
+        let mut st = self.upgrade_state.lock().unwrap_or_else(PoisonError::into_inner);
+        if *st == UpgradeState::Pending {
+            *st = next;
+            self.upgrade_cv.notify_all();
+        }
+    }
+
+    fn wait_upgrade(&self) -> UpgradeState {
+        let g = self.upgrade_state.lock().unwrap_or_else(PoisonError::into_inner);
+        let g = self
+            .upgrade_cv
+            .wait_while(g, |st| *st == UpgradeState::Pending && !self.reset.load(Ordering::Acquire))
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.reset.load(Ordering::Acquire) && *g == UpgradeState::Pending {
+            UpgradeState::Rejected
+        } else {
+            *g
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChunkState {
+    SizeLine,
+    Data(usize),
+    DataCr,
+    DataLf,
+    TrailerLineStart,
+    TrailerLine,
+    TrailerLineLf,
+    TrailerEndLf,
+    Done,
+}
+
+struct ChunkTracker {
+    state: ChunkState,
+    line: Vec<u8>,
+}
+
+impl ChunkTracker {
+    fn new() -> Self {
+        Self { state: ChunkState::SizeLine, line: Vec::new() }
+    }
+
+    /// Consumes bytes from `input` belonging to a single HTTP/1.1 chunked body.
+    /// Returns `(forward_len, finished)` where `forward_len <= input.len()` and
+    /// `finished` is true once the terminating `0\r\n[trailers]\r\n` completes.
+    fn scan(&mut self, input: &[u8]) -> Result<(usize, bool), ()> {
+        let mut i = 0;
+        while i < input.len() {
+            match self.state {
+                ChunkState::Done => return Ok((i, true)),
+                ChunkState::Data(rem) => {
+                    let take = rem.min(input.len() - i);
+                    i += take;
+                    if take == rem {
+                        self.state = ChunkState::DataCr;
+                    } else {
+                        self.state = ChunkState::Data(rem - take);
+                    }
+                }
+                ChunkState::SizeLine => {
+                    let b = input[i];
+                    i += 1;
+                    self.line.push(b);
+                    if self.line.len() > 1024 {
+                        return Err(());
+                    }
+                    if b == b'\n' {
+                        let Some(line) = self.line.strip_suffix(b"\r\n") else {
+                            return Err(());
+                        };
+                        let s = std::str::from_utf8(line).map_err(|_| ())?;
+                        let hex = s.split(';').next().unwrap_or("").trim_matches(|c: char| c == ' ' || c == '\t');
+                        if hex.is_empty() || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                            return Err(());
+                        }
+                        let size = usize::from_str_radix(hex, 16).map_err(|_| ())?;
+                        self.line.clear();
+                        if size == 0 {
+                            self.state = ChunkState::TrailerLineStart;
+                        } else {
+                            self.state = ChunkState::Data(size);
+                        }
+                    }
+                }
+                ChunkState::DataCr => {
+                    if input[i] != b'\r' {
+                        return Err(());
+                    }
+                    i += 1;
+                    self.state = ChunkState::DataLf;
+                }
+                ChunkState::DataLf => {
+                    if input[i] != b'\n' {
+                        return Err(());
+                    }
+                    i += 1;
+                    self.state = ChunkState::SizeLine;
+                }
+                ChunkState::TrailerLineStart => {
+                    let b = input[i];
+                    i += 1;
+                    if b == b'\r' {
+                        self.state = ChunkState::TrailerEndLf;
+                    } else if b == b'\n' {
+                        return Err(());
+                    } else {
+                        self.state = ChunkState::TrailerLine;
+                    }
+                }
+                ChunkState::TrailerEndLf => {
+                    if input[i] != b'\n' {
+                        return Err(());
+                    }
+                    i += 1;
+                    self.state = ChunkState::Done;
+                    return Ok((i, true));
+                }
+                ChunkState::TrailerLine => {
+                    let b = input[i];
+                    i += 1;
+                    if b == b'\r' {
+                        self.state = ChunkState::TrailerLineLf;
+                    } else if b == b'\n' {
+                        return Err(());
+                    }
+                }
+                ChunkState::TrailerLineLf => {
+                    if input[i] != b'\n' {
+                        return Err(());
+                    }
+                    i += 1;
+                    self.state = ChunkState::TrailerLineStart;
+                }
+            }
+        }
+        Ok((i, self.state == ChunkState::Done))
+    }
+}
+
+enum BodyMode {
+    Fixed(u64),
+    Chunked(ChunkTracker),
+    Upgrade { initial_len: u64 },
+}
+
+// The size of the next chunk to the edge. A #[path] module: asagiri-win
+// mounts this file by path.
+#[path = "share/chunk_allowance.rs"]
+mod chunk_allowance;
+use chunk_allowance::chunk_allowance;
+
+// A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/body_take.rs"]
+mod body_take;
+use body_take::body_take;
+
+enum RequestAuthVerdict {
+    Authorized {
+        method: String,
+        path: String,
+        rewritten_head: Vec<u8>,
+        body_mode: BodyMode,
+    },
+    Unauthorized(Option<(String, String)>),
+    BadRequest(String, String),
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn valid_header_name(name: &[u8]) -> bool {
+    !name.is_empty() && name.iter().all(|&b| !b.is_ascii_whitespace() && !b.is_ascii_control())
+}
+
+fn header_has_token(val: &[u8], token: &str) -> bool {
+    let Ok(s) = std::str::from_utf8(val) else { return false };
+    s.split(',').any(|part| part.trim_matches(|c: char| c == ' ' || c == '\t').eq_ignore_ascii_case(token))
+}
+
+// The lines of a head. A #[path] module: asagiri-win mounts this file by path.
+#[path = "share/crlf_line_spans.rs"]
+mod crlf_line_spans;
+use crlf_line_spans::crlf_line_spans;
+
+fn split_crlf_lines(head: &[u8]) -> Option<Vec<&[u8]>> {
+    let spans = crlf_line_spans(head)?;
+    Some(spans.into_iter().map(|(start, end)| &head[start..end]).collect())
+}
+
+fn inspect_authed_request(head: &[u8], auth: &ShareAuth) -> RequestAuthVerdict {
+    let req_line = parse_request_line(head);
+    let Some((method, path)) = req_line.clone() else {
+        return RequestAuthVerdict::Unauthorized(req_line);
+    };
+    let Some(crlf_lines) = split_crlf_lines(head) else {
+        return RequestAuthVerdict::Unauthorized(Some((method, path)));
+    };
+    let first_line = crlf_lines[0];
+    let Ok(first_str) = std::str::from_utf8(first_line) else {
+        return RequestAuthVerdict::Unauthorized(Some((method, path)));
+    };
+    let Some(version) = first_str.split(' ').nth(2) else {
+        return RequestAuthVerdict::Unauthorized(Some((method, path)));
+    };
+    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        return RequestAuthVerdict::Unauthorized(Some((method, path)));
+    }
+
+    let mut parsed_headers: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut auth_count = 0usize;
+    let mut auth_val: Option<&str> = None;
+    let mut cl_count = 0usize;
+    let mut cl_val: Option<u64> = None;
+    let mut cl_invalid = false;
+    let mut te_count = 0usize;
+    let mut te_invalid = false;
+    let mut has_upgrade = false;
+    let mut conn_upgrade = false;
+
+    for &line in &crlf_lines[1..] {
+        if matches!(line.first(), Some(b' ' | b'\t')) {
+            return RequestAuthVerdict::Unauthorized(Some((method, path)));
+        }
+        let Some(colon) = line.iter().position(|&b| b == b':') else {
+            return RequestAuthVerdict::Unauthorized(Some((method, path)));
+        };
+        let (name, val) = (&line[..colon], &line[colon + 1..]);
+        if !valid_header_name(name) {
+            return RequestAuthVerdict::Unauthorized(Some((method, path)));
+        }
+        if name.eq_ignore_ascii_case(b"authorization") {
+            auth_count += 1;
+            auth_val = std::str::from_utf8(val).ok();
+        } else if name.eq_ignore_ascii_case(b"content-length") {
+            cl_count += 1;
+            let trimmed = std::str::from_utf8(val).ok().map(|s| s.trim_matches(|c: char| c == ' ' || c == '\t')).unwrap_or("");
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                cl_invalid = true;
+            } else if let Ok(n) = trimmed.parse::<u64>() {
+                if let Some(prev) = cl_val && prev != n {
+                    cl_invalid = true;
+                }
+                cl_val = Some(n);
+            } else {
+                cl_invalid = true;
+            }
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            te_count += 1;
+            let trimmed = std::str::from_utf8(val).ok().map(|s| s.trim_matches(|c: char| c == ' ' || c == '\t')).unwrap_or("");
+            if !trimmed.eq_ignore_ascii_case("chunked") {
+                te_invalid = true;
+            }
+        } else if name.eq_ignore_ascii_case(b"upgrade") {
+            if val.iter().any(|&b| b != b' ' && b != b'\t') {
+                has_upgrade = true;
+            }
+        } else if name.eq_ignore_ascii_case(b"connection") && header_has_token(val, "upgrade") {
+            conn_upgrade = true;
+        }
+        parsed_headers.push((name, line));
+    }
+
+    if auth_count != 1 || !auth_val.is_some_and(|v| auth.matches_header(v)) {
+        return RequestAuthVerdict::Unauthorized(Some((method, path)));
+    }
+    if (cl_count > 0 && te_count > 0) || cl_count > 1 || te_count > 1 || cl_invalid || te_invalid {
+        return RequestAuthVerdict::BadRequest(method, path);
+    }
+
+    let is_upgrade = has_upgrade && conn_upgrade;
+    let body_mode = if is_upgrade {
+        BodyMode::Upgrade { initial_len: cl_val.unwrap_or(0) }
+    } else if te_count > 0 {
+        BodyMode::Chunked(ChunkTracker::new())
+    } else {
+        BodyMode::Fixed(cl_val.unwrap_or(0))
+    };
+
+    let mut rewritten = Vec::with_capacity(head.len() + 32);
+    rewritten.extend_from_slice(first_line);
+    rewritten.extend_from_slice(b"\r\n");
+    for (name, line) in parsed_headers {
+        if name.eq_ignore_ascii_case(b"authorization") {
+            continue;
+        }
+        if !is_upgrade && (name.eq_ignore_ascii_case(b"connection") || name.eq_ignore_ascii_case(b"keep-alive") || name.eq_ignore_ascii_case(b"proxy-connection")) {
+            continue;
+        }
+        rewritten.extend_from_slice(line);
+        rewritten.extend_from_slice(b"\r\n");
+    }
+    if !is_upgrade {
+        rewritten.extend_from_slice(b"Connection: close\r\n");
+    }
+    rewritten.extend_from_slice(b"\r\n");
+
+    RequestAuthVerdict::Authorized { method, path, rewritten_head: rewritten, body_mode }
+}
+
+fn rewrite_response_head_close(head: &[u8]) -> Vec<u8> {
+    let Some(lines) = split_crlf_lines(head) else {
+        let mut out = Vec::with_capacity(head.len() + 4);
+        out.extend_from_slice(head);
+        out.extend_from_slice(b"\r\n\r\n");
+        return out;
+    };
+    let mut out = Vec::with_capacity(head.len() + 32);
+    out.extend_from_slice(lines[0]);
+    out.extend_from_slice(b"\r\n");
+    for &line in &lines[1..] {
+        if let Some(colon) = line.iter().position(|&b| b == b':') {
+            let name = &line[..colon];
+            if name.eq_ignore_ascii_case(b"connection") || name.eq_ignore_ascii_case(b"keep-alive") || name.eq_ignore_ascii_case(b"proxy-connection") {
+                continue;
+            }
+        }
+        out.extend_from_slice(line);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out
 }
 
 impl Session {
@@ -1315,22 +2146,12 @@ impl Session {
 
     /// Starts a writer thread for a lane that writes with `write`, and adds it.
     fn add_lane(self: &Arc<Self>, write: impl Fn(&[u8]) -> io::Result<()> + Send + 'static) {
-        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(LANE_QUEUE);
-        let lane = Arc::new(Lane { tx, queued: AtomicUsize::new(0) });
-        let (sess, me) = (self.clone(), lane.clone());
-        let spawned = std::thread::Builder::new().name("share-lane-out".into()).spawn(move || {
-            while let Ok(f) = rx.recv() {
-                let r = write(&f);
-                me.queued.fetch_sub(f.len(), Ordering::Relaxed);
-                if r.is_err() {
-                    sess.lost_lane();
-                    break;
-                }
+        let sess = Arc::downgrade(self);
+        self.lanes.add(write, move || {
+            if let Some(s) = sess.upgrade() {
+                s.lost_lane();
             }
         });
-        if spawned.is_ok() && !self.lanes.over.load(Ordering::Acquire) {
-            self.lanes.list.lock().unwrap_or_else(|e| e.into_inner()).push(lane);
-        }
     }
 
     /// After a `Welcome` that allows lanes: the first connection becomes a
@@ -1352,10 +2173,13 @@ impl Session {
     fn run_lane(self: Arc<Self>, key: &str) {
         let Ok((sock, conn)) = dial(&self.srv, proto::ALPN) else { return };
         let (Ok(mut reader), Ok(keep)) = (sock.try_clone(), sock.try_clone()) else { return };
-        if self.lanes.over.load(Ordering::Acquire) {
-            return;
+        {
+            let mut socks = self.lanes.socks.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.lanes.over.load(Ordering::Acquire) {
+                return;
+            }
+            socks.push(keep);
         }
-        self.lanes.socks.lock().unwrap_or_else(|e| e.into_inner()).push(keep);
         let _ = reader.set_read_timeout(Some(IDLE));
         let conn = Arc::new((Mutex::new(conn), sock));
         let mut join = Vec::new();
@@ -1372,7 +2196,7 @@ impl Session {
                 _ => break,
             };
             {
-                let mut c = conn.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut c = conn.0.lock().unwrap_or_else(PoisonError::into_inner);
                 let mut input = &raw[..n];
                 while !input.is_empty() {
                     if c.read_tls(&mut input).is_err() || c.process_new_packets().is_err() {
@@ -1425,9 +2249,23 @@ impl Session {
 
     fn end_all(&self) {
         self.lanes.end();
-        for (_, s) in self.streams.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        for (_, s) in self.streams.lock().unwrap_or_else(PoisonError::into_inner).drain() {
             s.kill();
             let _ = s.to_local.send(None);
+        }
+    }
+
+    fn reset_all_streams(&self) {
+        let drained: Vec<(u32, Arc<Stream>)> = self
+            .streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+            .collect();
+        for (id, s) in drained {
+            s.kill();
+            let _ = s.to_local.send(None);
+            let _ = self.send(Msg::Reset { stream: id });
         }
     }
 
@@ -1452,30 +2290,30 @@ impl Session {
             Msg::Refused(r) => return Some(End::Final(r.to_owned())),
             Msg::Open { stream, .. } => self.open(stream),
             Msg::Data { stream, data } => {
-                let s = self.streams.lock().unwrap_or_else(|e| e.into_inner()).get(&stream).cloned();
+                let s = self.streams.lock().unwrap_or_else(PoisonError::into_inner).get(&stream).cloned();
                 if let Some(s) = s {
                     s.bytes_in.fetch_add(data.len() as u64, Ordering::Relaxed);
                     if s.to_local.send(Some(data.to_vec())).is_err() {
-                        self.streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&stream);
+                        self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&stream);
                         s.kill();
                         let _ = self.send(Msg::Reset { stream });
                     }
                 }
             }
             Msg::Window { stream, credit } => {
-                if let Some(s) = self.streams.lock().unwrap_or_else(|e| e.into_inner()).get(&stream) {
-                    let mut c = s.credit.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(s) = self.streams.lock().unwrap_or_else(PoisonError::into_inner).get(&stream) {
+                    let mut c = s.credit.lock().unwrap_or_else(PoisonError::into_inner);
                     *c = c.saturating_add(credit).min(self.lanes.window());
                     s.cv.notify_all();
                 }
             }
             Msg::Close { stream } => {
-                if let Some(s) = self.streams.lock().unwrap_or_else(|e| e.into_inner()).get(&stream) {
+                if let Some(s) = self.streams.lock().unwrap_or_else(PoisonError::into_inner).get(&stream) {
                     let _ = s.to_local.send(None);
                 }
             }
             Msg::Reset { stream } => {
-                if let Some(s) = self.streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&stream) {
+                if let Some(s) = self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&stream) {
                     s.kill();
                     let _ = s.to_local.send(None);
                 }
@@ -1520,12 +2358,14 @@ impl Session {
             bytes_out: AtomicU64::new(0),
             request: Mutex::new(None),
             status: Mutex::new(0),
+            upgrade_state: Mutex::new(UpgradeState::Pending),
+            upgrade_cv: Condvar::new(),
         });
-        self.streams.lock().unwrap_or_else(|e| e.into_inner()).insert(id, stream.clone());
+        self.streams.lock().unwrap_or_else(PoisonError::into_inner).insert(id, stream.clone());
         let sess = self.clone();
         let spawned = std::thread::Builder::new().name("share-stream".into()).spawn(move || sess.carry(id, stream, rx));
         if spawned.is_err() {
-            self.streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
             let _ = self.send(Msg::Reset { stream: id });
         }
     }
@@ -1541,15 +2381,79 @@ impl Session {
         Err(last)
     }
 
+    fn send_edge_bytes(&self, id: u32, stream: &Stream, seq: &mut u32, mut bytes: &[u8]) -> bool {
+        while !bytes.is_empty() {
+            let allow = {
+                let mut c = stream.credit.lock().unwrap_or_else(PoisonError::into_inner);
+                while *c == 0 && !stream.reset.load(Ordering::Acquire) {
+                    c = stream.cv.wait(c).unwrap_or_else(PoisonError::into_inner);
+                }
+                if stream.reset.load(Ordering::Acquire) {
+                    return false;
+                }
+                chunk_allowance(*c, proto::MAX_CHUNK, bytes.len())
+            };
+            let chunk = &bytes[..allow];
+            {
+                let mut c = stream.credit.lock().unwrap_or_else(PoisonError::into_inner);
+                *c = c.saturating_sub(allow as u32);
+            }
+            let sent = match self.lanes.pick() {
+                Some(lane) => {
+                    let mut frame = Vec::with_capacity(proto::CHUNK_HEADER + allow);
+                    frame.extend_from_slice(&proto::chunk_header(id, *seq, false, allow));
+                    frame.extend_from_slice(chunk);
+                    *seq = seq.wrapping_add(1);
+                    lane.send(frame)
+                }
+                None => {
+                    let mut frame = Vec::with_capacity(proto::HEADER + 4 + allow);
+                    frame.extend_from_slice(&proto::data_header(id, allow));
+                    frame.extend_from_slice(chunk);
+                    self.send_raw(&frame).is_ok()
+                }
+            };
+            if !sent {
+                return false;
+            }
+            stream.bytes_out.fetch_add(allow as u64, Ordering::Relaxed);
+            bytes = &bytes[allow..];
+        }
+        true
+    }
+
+    fn send_edge_close(&self, id: u32, seq: u32) {
+        match self.lanes.pick() {
+            Some(lane) => {
+                lane.send(proto::chunk_header(id, seq, true, 0).to_vec());
+            }
+            None => {
+                let _ = self.send(Msg::Close { stream: id });
+            }
+        }
+    }
+
+    fn notify_offline(&self, e: &io::Error) {
+        let mut last = self.offline_notice.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            *last = Some(Instant::now());
+            (self.on_event)(Event::Notice(format!("nothing is answering on {} ({e})", self.target.addr)));
+        }
+    }
+
     /// Runs one stream: this thread carries local → edge; a second carries
     /// edge → local.
     fn carry(self: Arc<Self>, id: u32, stream: Arc<Stream>, rx: mpsc::Receiver<Option<Vec<u8>>>) {
         let started = Instant::now();
         let at = SystemTime::now();
+        if let Some(auth) = self.stop.current_auth() {
+            self.carry_authed(id, stream, rx, &auth, started, at);
+            return;
+        }
         let local = match self.connect_local() {
             Ok(s) => s,
             Err(e) => {
-                self.streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
                 let _ = self.send(Msg::Reset { stream: id });
                 // The request line has usually arrived by now; log it as unanswered.
                 if let Ok(Some(first)) = rx.recv_timeout(Duration::from_millis(200))
@@ -1557,63 +2461,52 @@ impl Session {
                 {
                     (self.on_event)(Event::Request(Request { method, path, status: 0, ms: started.elapsed().as_millis() as u64, bytes_in: first.len() as u64, bytes_out: 0, at }));
                 }
-                let mut last = self.offline_notice.lock().unwrap_or_else(|e| e.into_inner());
-                if last.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
-                    *last = Some(Instant::now());
-                    (self.on_event)(Event::Notice(format!("nothing is answering on {} ({e})", self.target.addr)));
-                }
+                self.notify_offline(&e);
                 return;
             }
         };
         let _ = local.set_nodelay(true);
-        let (Ok(writer_sock), Ok(handle)) = (local.try_clone(), local.try_clone()) else {
-            self.streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-            let _ = self.send(Msg::Reset { stream: id });
-            return;
-        };
-        *stream.local.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        // Share one socket via Arc instead of TcpStream::try_clone(): on Windows,
+        // WSADuplicateSocketW immediately after connect_timeout() can return a
+        // handle whose shutdown()/getpeername() fails with WSAENOTCONN (10057).
+        let local = Arc::new(local);
+        *stream.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(local.clone());
         if stream.reset.load(Ordering::Acquire) {
             let _ = local.shutdown(Shutdown::Both);
         }
 
         let sess = self.clone();
         let st = stream.clone();
+        let writer_sock = local.clone();
         let writer = std::thread::Builder::new().name("share-stream-in".into()).spawn(move || sess.to_local(id, st, rx, writer_sock));
 
-        let mut local = local;
+        let mut reader: &TcpStream = &local;
         let mut buf = vec![0u8; proto::MAX_CHUNK];
         let mut first = true;
         // Over lanes, bytes go as numbered chunks on whichever lane is least busy.
         let mut seq = 0u32;
         loop {
             let allow = {
-                let mut c = stream.credit.lock().unwrap_or_else(|e| e.into_inner());
+                let mut c = stream.credit.lock().unwrap_or_else(PoisonError::into_inner);
                 while *c == 0 && !stream.reset.load(Ordering::Acquire) {
-                    c = stream.cv.wait(c).unwrap_or_else(|e| e.into_inner());
+                    c = stream.cv.wait(c).unwrap_or_else(PoisonError::into_inner);
                 }
                 if stream.reset.load(Ordering::Acquire) {
                     break;
                 }
                 (*c as usize).min(proto::MAX_CHUNK)
             };
-            let n = match local.read(&mut buf[..allow]) {
+            let n = match reader.read(&mut buf[..allow]) {
                 Ok(0) => {
                     if !stream.reset.load(Ordering::Acquire) {
-                        match self.lanes.pick() {
-                            Some(lane) => {
-                                lane.send(proto::chunk_header(id, seq, true, 0).to_vec());
-                            }
-                            None => {
-                                let _ = self.send(Msg::Close { stream: id });
-                            }
-                        }
+                        self.send_edge_close(id, seq);
                     }
                     break;
                 }
                 Ok(n) => n,
                 Err(_) => {
                     if !stream.reset.swap(true, Ordering::AcqRel) {
-                        self.streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                        self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
                         let _ = self.send(Msg::Reset { stream: id });
                     }
                     break;
@@ -1622,10 +2515,13 @@ impl Session {
             if first {
                 first = false;
                 if let Some(code) = parse_status_line(&buf[..n]) {
-                    *stream.status.lock().unwrap_or_else(|e| e.into_inner()) = code;
+                    *stream.status.lock().unwrap_or_else(PoisonError::into_inner) = code;
                 }
             }
-            *stream.credit.lock().unwrap_or_else(|e| e.into_inner()) -= n as u32;
+            {
+                let mut c = stream.credit.lock().unwrap_or_else(PoisonError::into_inner);
+                *c = c.saturating_sub(n as u32);
+            }
             let sent = match self.lanes.pick() {
                 Some(lane) => {
                     let mut frame = Vec::with_capacity(proto::CHUNK_HEADER + n);
@@ -1647,16 +2543,18 @@ impl Session {
             }
             stream.bytes_out.fetch_add(n as u64, Ordering::Relaxed);
         }
+        let _ = stream.to_local.send(None);
         if let Ok(w) = writer {
             let _ = w.join();
         }
-        self.streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-        let request = stream.request.lock().unwrap_or_else(|e| e.into_inner()).take();
+        *stream.local.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        let request = stream.request.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some((method, path)) = request {
             (self.on_event)(Event::Request(Request {
                 method,
                 path,
-                status: *stream.status.lock().unwrap_or_else(|e| e.into_inner()),
+                status: *stream.status.lock().unwrap_or_else(PoisonError::into_inner),
                 ms: started.elapsed().as_millis() as u64,
                 bytes_in: stream.bytes_in.load(Ordering::Relaxed),
                 bytes_out: stream.bytes_out.load(Ordering::Relaxed),
@@ -1665,8 +2563,450 @@ impl Session {
         }
     }
 
+    /// Reads the HTTP request head and enforces Basic Auth BEFORE connecting
+    /// to `self.target.addr`, so unauthenticated visitors never touch the local
+    /// service.
+    fn carry_authed(self: Arc<Self>, id: u32, stream: Arc<Stream>, rx: mpsc::Receiver<Option<Vec<u8>>>, auth: &ShareAuth, started: Instant, at: SystemTime) {
+        let mut req_buf: Vec<u8> = Vec::new();
+        let deadline = Instant::now() + AUTH_HEAD_TIMEOUT;
+        let split = loop {
+            if stream.reset.load(Ordering::Acquire) {
+                self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                return;
+            }
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break None;
+            }
+            match rx.recv_timeout(rem) {
+                Ok(Some(chunk)) => {
+                    req_buf.extend_from_slice(&chunk);
+                    if let Some(pos) = find_header_end(&req_buf) {
+                        if pos <= MAX_AUTH_HEAD {
+                            break Some(pos);
+                        }
+                        break None;
+                    }
+                    if req_buf.len() > MAX_AUTH_HEAD {
+                        break None;
+                    }
+                }
+                Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                    break None;
+                }
+            }
+        };
+
+        let reject_unauthed = |req_line: Option<(String, String)>| {
+            self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            if !stream.reset.load(Ordering::Acquire) {
+                let mut seq = 0u32;
+                if self.send_edge_bytes(id, &stream, &mut seq, UNAUTH_RESPONSE) {
+                    self.send_edge_close(id, seq);
+                }
+            }
+            if let Some((method, path)) = req_line {
+                (self.on_event)(Event::Request(Request {
+                    method,
+                    path,
+                    status: 401,
+                    ms: started.elapsed().as_millis() as u64,
+                    bytes_in: stream.bytes_in.load(Ordering::Relaxed),
+                    bytes_out: UNAUTH_RESPONSE.len() as u64,
+                    at,
+                }));
+            }
+        };
+
+        let Some(pos) = split else {
+            if !req_buf.is_empty() {
+                reject_unauthed(parse_request_line(&req_buf));
+            } else {
+                self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            }
+            return;
+        };
+
+        let (head, rest) = (&req_buf[..pos], req_buf[pos + 4..].to_vec());
+        let (method, path, rewritten_head, body_mode) = match inspect_authed_request(head, auth) {
+            RequestAuthVerdict::Authorized { method, path, rewritten_head, body_mode } => (method, path, rewritten_head, body_mode),
+            RequestAuthVerdict::Unauthorized(req_line) => {
+                reject_unauthed(req_line);
+                return;
+            }
+            RequestAuthVerdict::BadRequest(method, path) => {
+                self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                if !stream.reset.load(Ordering::Acquire) {
+                    let mut seq = 0u32;
+                    if self.send_edge_bytes(id, &stream, &mut seq, BAD_REQ_RESPONSE) {
+                        self.send_edge_close(id, seq);
+                    }
+                }
+                (self.on_event)(Event::Request(Request {
+                    method,
+                    path,
+                    status: 400,
+                    ms: started.elapsed().as_millis() as u64,
+                    bytes_in: stream.bytes_in.load(Ordering::Relaxed),
+                    bytes_out: BAD_REQ_RESPONSE.len() as u64,
+                    at,
+                }));
+                return;
+            }
+        };
+
+        let local = match self.connect_local() {
+            Ok(s) => s,
+            Err(e) => {
+                self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                let _ = self.send(Msg::Reset { stream: id });
+                (self.on_event)(Event::Request(Request {
+                    method,
+                    path,
+                    status: 0,
+                    ms: started.elapsed().as_millis() as u64,
+                    bytes_in: stream.bytes_in.load(Ordering::Relaxed),
+                    bytes_out: 0,
+                    at,
+                }));
+                self.notify_offline(&e);
+                return;
+            }
+        };
+        let _ = local.set_nodelay(true);
+        let local = Arc::new(local);
+        *stream.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(local.clone());
+        *stream.request.lock().unwrap_or_else(PoisonError::into_inner) = Some((method, path));
+        if stream.reset.load(Ordering::Acquire) {
+            let _ = local.shutdown(Shutdown::Both);
+        }
+
+        let initial_consumed = req_buf.len() as u32;
+        let sess = self.clone();
+        let st = stream.clone();
+        let writer_sock = local.clone();
+        let writer = std::thread::Builder::new()
+            .name("share-stream-in".into())
+            .spawn(move || sess.to_local_authed(id, st, rx, writer_sock, rewritten_head, rest, body_mode, initial_consumed));
+
+        let mut reader: &TcpStream = &local;
+        let mut resp_buf: Vec<u8> = Vec::new();
+        let mut header_done = false;
+        let mut buf = vec![0u8; proto::MAX_CHUNK];
+        let mut seq = 0u32;
+
+        while !header_done {
+            if stream.reset.load(Ordering::Acquire) {
+                break;
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(0) => {
+                    stream.set_upgrade_state(UpgradeState::Rejected);
+                    if !resp_buf.is_empty() {
+                        if let Some(code) = parse_status_line(&resp_buf) {
+                            *stream.status.lock().unwrap_or_else(PoisonError::into_inner) = code;
+                        }
+                        if !self.send_edge_bytes(id, &stream, &mut seq, &resp_buf) {
+                            stream.kill();
+                        }
+                    }
+                    if !stream.reset.load(Ordering::Acquire) {
+                        self.send_edge_close(id, seq);
+                    }
+                    let _ = stream.to_local.send(None);
+                    if let Ok(w) = writer {
+                        let _ = w.join();
+                    }
+                    *stream.local.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                    self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                    if let Some((method, path)) = stream.request.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                        (self.on_event)(Event::Request(Request {
+                            method,
+                            path,
+                            status: *stream.status.lock().unwrap_or_else(PoisonError::into_inner),
+                            ms: started.elapsed().as_millis() as u64,
+                            bytes_in: stream.bytes_in.load(Ordering::Relaxed),
+                            bytes_out: stream.bytes_out.load(Ordering::Relaxed),
+                            at,
+                        }));
+                    }
+                    return;
+                }
+                Ok(n) => n,
+                Err(_) => {
+                    stream.set_upgrade_state(UpgradeState::Rejected);
+                    if !stream.reset.swap(true, Ordering::AcqRel) {
+                        self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                        let _ = self.send(Msg::Reset { stream: id });
+                    }
+                    let _ = stream.to_local.send(None);
+                    if let Ok(w) = writer {
+                        let _ = w.join();
+                    }
+                    *stream.local.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                    if let Some((method, path)) = stream.request.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                        (self.on_event)(Event::Request(Request {
+                            method,
+                            path,
+                            status: *stream.status.lock().unwrap_or_else(PoisonError::into_inner),
+                            ms: started.elapsed().as_millis() as u64,
+                            bytes_in: stream.bytes_in.load(Ordering::Relaxed),
+                            bytes_out: stream.bytes_out.load(Ordering::Relaxed),
+                            at,
+                        }));
+                    }
+                    return;
+                }
+            };
+            resp_buf.extend_from_slice(&buf[..n]);
+            while let Some(pos) = find_header_end(&resp_buf) {
+                let code = parse_status_line(&resp_buf[..pos]);
+                if matches!(code, Some(100 | 102..=199)) {
+                    let end = pos + 4;
+                    if !self.send_edge_bytes(id, &stream, &mut seq, &resp_buf[..end]) {
+                        stream.kill();
+                        header_done = true;
+                        break;
+                    }
+                    resp_buf.drain(..end);
+                    continue;
+                }
+                if let Some(c) = code {
+                    *stream.status.lock().unwrap_or_else(PoisonError::into_inner) = c;
+                }
+                if code == Some(101) {
+                    stream.set_upgrade_state(UpgradeState::Confirmed);
+                    if !self.send_edge_bytes(id, &stream, &mut seq, &resp_buf) {
+                        stream.kill();
+                    }
+                } else {
+                    stream.set_upgrade_state(UpgradeState::Rejected);
+                    let mut out = if code.is_some() {
+                        rewrite_response_head_close(&resp_buf[..pos])
+                    } else {
+                        let mut v = resp_buf[..pos].to_vec();
+                        v.extend_from_slice(b"\r\n\r\n");
+                        v
+                    };
+                    out.extend_from_slice(&resp_buf[pos + 4..]);
+                    if !self.send_edge_bytes(id, &stream, &mut seq, &out) {
+                        stream.kill();
+                    }
+                }
+                resp_buf.clear();
+                header_done = true;
+                break;
+            }
+            if !header_done && resp_buf.len() > MAX_AUTH_HEAD {
+                stream.set_upgrade_state(UpgradeState::Rejected);
+                if let Some(code) = parse_status_line(&resp_buf) {
+                    *stream.status.lock().unwrap_or_else(PoisonError::into_inner) = code;
+                }
+                if !self.send_edge_bytes(id, &stream, &mut seq, &resp_buf) {
+                    stream.kill();
+                }
+                resp_buf.clear();
+                header_done = true;
+            }
+        }
+
+        stream.set_upgrade_state(UpgradeState::Rejected);
+        loop {
+            if stream.reset.load(Ordering::Acquire) {
+                break;
+            }
+            let allow = {
+                let mut c = stream.credit.lock().unwrap_or_else(PoisonError::into_inner);
+                while *c == 0 && !stream.reset.load(Ordering::Acquire) {
+                    c = stream.cv.wait(c).unwrap_or_else(PoisonError::into_inner);
+                }
+                if stream.reset.load(Ordering::Acquire) {
+                    break;
+                }
+                (*c as usize).min(proto::MAX_CHUNK)
+            };
+            let n = match reader.read(&mut buf[..allow]) {
+                Ok(0) => {
+                    if !stream.reset.load(Ordering::Acquire) {
+                        self.send_edge_close(id, seq);
+                    }
+                    break;
+                }
+                Ok(n) => n,
+                Err(_) => {
+                    if !stream.reset.swap(true, Ordering::AcqRel) {
+                        self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                        let _ = self.send(Msg::Reset { stream: id });
+                    }
+                    break;
+                }
+            };
+            if !self.send_edge_bytes(id, &stream, &mut seq, &buf[..n]) {
+                stream.kill();
+                break;
+            }
+        }
+
+        let _ = stream.to_local.send(None);
+        if let Ok(w) = writer {
+            let _ = w.join();
+        }
+        *stream.local.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        let request = stream.request.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some((method, path)) = request {
+            (self.on_event)(Event::Request(Request {
+                method,
+                path,
+                status: *stream.status.lock().unwrap_or_else(PoisonError::into_inner),
+                ms: started.elapsed().as_millis() as u64,
+                bytes_in: stream.bytes_in.load(Ordering::Relaxed),
+                bytes_out: stream.bytes_out.load(Ordering::Relaxed),
+                at,
+            }));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn to_local_authed(
+        &self,
+        id: u32,
+        stream: Arc<Stream>,
+        rx: mpsc::Receiver<Option<Vec<u8>>>,
+        local: Arc<TcpStream>,
+        rewritten_head: Vec<u8>,
+        rest: Vec<u8>,
+        mut body_mode: BodyMode,
+        initial_consumed: u32,
+    ) {
+        let mut writer: &TcpStream = &local;
+        let write_or_reset = |sock: &mut &TcpStream, bytes: &[u8]| -> bool {
+            if bytes.is_empty() {
+                return true;
+            }
+            if sock.write_all(bytes).is_err() {
+                if !stream.reset.swap(true, Ordering::AcqRel) {
+                    self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                    let _ = self.send(Msg::Reset { stream: id });
+                }
+                stream.kill();
+                return false;
+            }
+            true
+        };
+
+        if !write_or_reset(&mut writer, &rewritten_head) {
+            return;
+        }
+
+        let mut unacked = initial_consumed;
+        while unacked >= proto::INITIAL_WINDOW / 4 {
+            let grant = (proto::INITIAL_WINDOW / 4).min(unacked);
+            if self.send(Msg::Window { stream: id, credit: grant }).is_err() {
+                return;
+            }
+            unacked -= grant;
+        }
+
+        let mut done_writing = false;
+        let mut raw_passthrough = false;
+
+        let mut handle_slice = |slice: &[u8], sock: &mut &TcpStream| -> bool {
+            if done_writing {
+                if !slice.is_empty() {
+                    // Any second HTTP request arriving after Connection: close is dropped
+                    // without reaching local; signal EOF on local's read side.
+                    let _ = sock.shutdown(Shutdown::Write);
+                }
+                return true;
+            }
+            if raw_passthrough {
+                return write_or_reset(sock, slice);
+            }
+            match &mut body_mode {
+                BodyMode::Fixed(rem) => {
+                    let (take, left) = body_take(*rem, slice.len());
+                    if !write_or_reset(sock, &slice[..take]) {
+                        return false;
+                    }
+                    *rem = left;
+                    if *rem == 0 {
+                        done_writing = true;
+                        if take < slice.len() {
+                            // Never forward pipelined post-request bytes when auth + Connection: close are active.
+                            let _ = sock.shutdown(Shutdown::Write);
+                        }
+                    }
+                }
+                BodyMode::Chunked(tracker) => match tracker.scan(slice) {
+                    Ok((take, finished)) => {
+                        if !write_or_reset(sock, &slice[..take]) {
+                            return false;
+                        }
+                        if finished {
+                            done_writing = true;
+                            if take < slice.len() {
+                                let _ = sock.shutdown(Shutdown::Write);
+                            }
+                        }
+                    }
+                    Err(()) => {
+                        done_writing = true;
+                        let _ = sock.shutdown(Shutdown::Write);
+                    }
+                },
+                BodyMode::Upgrade { initial_len } => {
+                    let (take, left) = body_take(*initial_len, slice.len());
+                    if !write_or_reset(sock, &slice[..take]) {
+                        return false;
+                    }
+                    *initial_len = left;
+                    if *initial_len == 0 {
+                        match stream.wait_upgrade() {
+                            UpgradeState::Confirmed => {
+                                raw_passthrough = true;
+                                if !write_or_reset(sock, &slice[take..]) {
+                                    return false;
+                                }
+                            }
+                            UpgradeState::Rejected | UpgradeState::Pending => {
+                                done_writing = true;
+                                if take < slice.len() {
+                                    let _ = sock.shutdown(Shutdown::Write);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            true
+        };
+
+        if !handle_slice(&rest, &mut writer) {
+            return;
+        }
+
+        while let Ok(msg) = rx.recv() {
+            let Some(data) = msg else {
+                let _ = local.shutdown(Shutdown::Write);
+                break;
+            };
+            if !handle_slice(&data, &mut writer) {
+                break;
+            }
+            unacked = unacked.saturating_add(data.len() as u32);
+            if unacked >= proto::INITIAL_WINDOW / 4 {
+                if self.send(Msg::Window { stream: id, credit: unacked }).is_err() {
+                    break;
+                }
+                unacked = 0;
+            }
+        }
+    }
+
     /// Edge → local service, returning window credit as data is written.
-    fn to_local(&self, id: u32, stream: Arc<Stream>, rx: mpsc::Receiver<Option<Vec<u8>>>, mut local: TcpStream) {
+    fn to_local(&self, id: u32, stream: Arc<Stream>, rx: mpsc::Receiver<Option<Vec<u8>>>, local: Arc<TcpStream>) {
+        let mut writer: &TcpStream = &local;
         let mut unacked = 0u32;
         let mut first = true;
         while let Ok(msg) = rx.recv() {
@@ -1676,11 +3016,11 @@ impl Session {
             };
             if first {
                 first = false;
-                *stream.request.lock().unwrap_or_else(|e| e.into_inner()) = parse_request_line(&data);
+                *stream.request.lock().unwrap_or_else(PoisonError::into_inner) = parse_request_line(&data);
             }
-            if local.write_all(&data).is_err() {
+            if writer.write_all(&data).is_err() {
                 if !stream.reset.swap(true, Ordering::AcqRel) {
-                    self.streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                    self.streams.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
                     let _ = self.send(Msg::Reset { stream: id });
                 }
                 stream.kill();
@@ -1704,14 +3044,14 @@ fn issued_name(url: &str) -> String {
 
 /// One connection to the edge, until it ends. Returns how it ended and,
 /// if the edge welcomed the tunnel, the name it issued.
-fn session(srv: &Server, token: &str, who: &Who, name: &str, target: &Target, stop: &Stopper, on_event: &OnEvent) -> io::Result<(End, Option<String>)> {
+fn session(srv: &Server, token: &str, who: &Who, name: &str, target: &Target, stop: &Arc<Stopper>, on_event: &OnEvent) -> io::Result<(End, Option<String>)> {
     let (sock, conn) = dial(srv, proto::ALPN)?;
     if conn.alpn_protocol() != Some(proto::ALPN) {
         return Ok((End::Final(format!("{} isn't an Asagiri Share server", srv.host)), None));
     }
     let mut reader = sock.try_clone()?;
     reader.set_read_timeout(Some(IDLE))?;
-    *stop.sock.lock().unwrap_or_else(|e| e.into_inner()) = Some(sock.try_clone()?);
+    *stop.sock.lock().unwrap_or_else(PoisonError::into_inner) = Some(sock.try_clone()?);
     if stop.is_stopped() {
         let _ = sock.shutdown(Shutdown::Both);
     }
@@ -1726,7 +3066,9 @@ fn session(srv: &Server, token: &str, who: &Who, name: &str, target: &Target, st
         device: who.device.clone(),
         srv: srv.clone(),
         lanes: Lanes::default(),
+        stop: stop.clone(),
     });
+    *stop.active.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&sess));
     let features = proto::FEATURE_LANES | proto::FEATURE_WINDOW | if build_key().is_some() { proto::FEATURE_ATTEST } else { 0 };
     sess.send(Msg::Hello(proto::Hello {
         protocol: proto::PROTOCOL,
@@ -1742,9 +3084,10 @@ fn session(srv: &Server, token: &str, who: &Who, name: &str, target: &Target, st
 
     let mut welcomed = None;
     let end = read_loop(&sess, &mut reader, &mut welcomed);
+    *stop.active.lock().unwrap_or_else(PoisonError::into_inner) = None;
     sess.end_all();
     let _ = sess.sock.shutdown(Shutdown::Both);
-    *stop.sock.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *stop.sock.lock().unwrap_or_else(PoisonError::into_inner) = None;
     Ok((end, welcomed))
 }
 
@@ -1760,7 +3103,7 @@ fn read_loop(sess: &Arc<Session>, reader: &mut TcpStream, welcomed: &mut Option<
         };
         let mut closed = false;
         {
-            let mut c = sess.tls.lock().unwrap_or_else(|e| e.into_inner());
+            let mut c = sess.tls.lock().unwrap_or_else(PoisonError::into_inner);
             let mut input = &raw[..n];
             while !input.is_empty() {
                 if let Err(e) = c.read_tls(&mut input) {
@@ -1809,7 +3152,8 @@ fn read_loop(sess: &Arc<Session>, reader: &mut TcpStream, welcomed: &mut Option<
 // ---------------------------------------------------------------- the CLI
 
 const USAGE: &str = "\
-usage: asagiri share PORT | HOST:PORT | CONTAINER [NAME | --name NAME] [--no-reserve] [--json]
+usage: asagiri share PORT | HOST:PORT | CONTAINER [NAME | --name NAME] [--auth USER:PASS|PASSCODE] [--no-reserve] [--json]
+       asagiri share CONTAINER | PORT --FLAG [OPTIONS] [--json]   share on a way a plugin adds
        asagiri share reserve NAME     ask to keep NAME on your server for yourself
        asagiri share names            your reserved names, and requests waiting for review
        asagiri share release NAME     give a reserved name up, or withdraw a request
@@ -1821,32 +3165,39 @@ usage: asagiri share PORT | HOST:PORT | CONTAINER [NAME | --name NAME] [--no-res
 --name myapp) at the name assigned by your server once it's reserved. Your Share server checks each name before it's
 yours, usually within a day, and emails you; until then shares get a random address. If the name is free
 and your plan has a slot left, it's asked for first; --no-reserve uses it only as the start of a random
-address. --json prints
+address. --auth requires HTTP Basic Auth (`USER:PASS`, or a passcode alone with
+any username) before forwarding to your service. --json prints
 each event as a line of JSON (`event`: connecting, live, request, notice,
-reconnecting or ended), for programs that run a share.";
+reconnecting or ended), for programs that run a share.
+
+A plugin that adds a way to share gives it a flag: `asagiri share web --FLAG`
+shares container web that way, and its options are flags too (`--OPTION VALUE`,
+or one of an option's choices alone). `asagiri share --help` lists the flags your
+plugins add. Plugins share containers, so a PORT must be one a running
+container publishes. Ctrl+C stops the share.";
 
 #[derive(Debug, Clone, Copy)]
-struct Paint {
+pub(crate) struct Paint {
     on: bool,
 }
 
 impl Paint {
-    fn new() -> Paint {
+    pub(crate) fn new() -> Paint {
         Paint { on: io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() }
     }
 
-    fn wrap(&self, code: &str, s: &str) -> String {
+    pub(crate) fn wrap(&self, code: &str, s: &str) -> String {
         if self.on { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_owned() }
     }
 
     /// Asagiri's dawn coral, #F2684A.
-    fn accent(&self, s: &str) -> String {
+    pub(crate) fn accent(&self, s: &str) -> String {
         self.wrap("38;2;224;180;32", s)
     }
-    fn bold(&self, s: &str) -> String {
+    pub(crate) fn bold(&self, s: &str) -> String {
         self.wrap("1", s)
     }
-    fn dim(&self, s: &str) -> String {
+    pub(crate) fn dim(&self, s: &str) -> String {
         self.wrap("2", s)
     }
     fn status(&self, code: u16) -> String {
@@ -1907,7 +3258,7 @@ fn shorten(path: &str, max: usize) -> String {
 }
 
 /// Prints events the way `asagiri share` shows them.
-fn printer(target: String) -> impl Fn(Event) + Send + Sync + 'static {
+fn printer(target: String, protected: bool) -> impl Fn(Event) + Send + Sync + 'static {
     let p = Paint::new();
     let shown_url = Mutex::new(None::<String>);
     let header_done = AtomicBool::new(false);
@@ -1919,7 +3270,7 @@ fn printer(target: String) -> impl Fn(Event) + Send + Sync + 'static {
             }
         }
         Event::Live { url, rate, remaining, warning, domains } => {
-            let mut shown = shown_url.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shown = shown_url.lock().unwrap_or_else(PoisonError::into_inner);
             if shown.as_deref() == Some(url.as_str()) {
                 println!("  {}  {}", p.accent("●"), p.dim("back online"));
                 return;
@@ -1934,6 +3285,9 @@ fn printer(target: String) -> impl Fn(Event) + Send + Sync + 'static {
             println!("  {}  {:<9}{}", p.accent("●"), "live", p.accent(&p.bold(&url)));
             for d in &domains {
                 println!("  {}  {:<9}{}", p.accent("●"), "domain", p.accent(&p.bold(d)));
+            }
+            if protected {
+                println!("  {}  {:<9}{}", p.accent("●"), "access", p.dim("Password protected"));
             }
             println!("     {:<9}{}", "", p.dim(&limits_line(rate, remaining, warning)));
             println!();
@@ -1963,9 +3317,86 @@ fn printer(target: String) -> impl Fn(Event) + Send + Sync + 'static {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ShareCliArgs {
+    target: String,
+    name: Option<String>,
+    auth: Option<ShareAuth>,
+    no_reserve: bool,
+    json: bool,
+}
+
+fn parse_share_args(args: &[String]) -> io::Result<ShareCliArgs> {
+    let mut target: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut flag_name = false;
+    let mut auth: Option<ShareAuth> = None;
+    let mut no_reserve = false;
+    let mut json = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--name" {
+            let v = args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?;
+            if v.is_empty() {
+                return Err(io::Error::other("--name cannot be empty"));
+            }
+            if name.is_some() {
+                return Err(io::Error::other(format!("unexpected argument `{v}`\n{USAGE}")));
+            }
+            name = Some(v.clone());
+            flag_name = true;
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--name=") {
+            if v.is_empty() {
+                return Err(io::Error::other("--name cannot be empty"));
+            }
+            if name.is_some() {
+                return Err(io::Error::other(format!("unexpected argument `{v}`\n{USAGE}")));
+            }
+            name = Some(v.to_owned());
+            flag_name = true;
+            i += 1;
+        } else if a == "--auth" {
+            let v = args.get(i + 1).ok_or_else(|| io::Error::other("--auth requires USER:PASS or PASSCODE"))?;
+            auth = Some(ShareAuth::parse(v).map_err(|e| io::Error::other(format!("invalid --auth: {e}")))?);
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--auth=") {
+            auth = Some(ShareAuth::parse(v).map_err(|e| io::Error::other(format!("invalid --auth: {e}")))?);
+            i += 1;
+        } else if a == "--no-reserve" {
+            no_reserve = true;
+            i += 1;
+        } else if a == "--json" {
+            json = true;
+            i += 1;
+        } else if a.starts_with('-') {
+            return Err(io::Error::other(format!("unknown option `{a}`\n{USAGE}")));
+        } else if target.is_none() {
+            target = Some(a.clone());
+            i += 1;
+        } else if name.is_none() && !flag_name {
+            name = Some(a.clone());
+            i += 1;
+        } else {
+            return Err(io::Error::other(format!("unexpected argument `{a}`\n{USAGE}")));
+        }
+    }
+
+    let target = target.ok_or_else(|| io::Error::other(USAGE))?;
+    Ok(ShareCliArgs { target, name, auth, no_reserve, json })
+}
+
 pub fn run(args: &[String]) -> io::Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
     match args.first().map(String::as_str) {
-        None | Some("-h" | "--help" | "help") => Err(io::Error::other(USAGE)),
+        None => Err(io::Error::other(USAGE)),
         Some("login") => login_cli(&args[1..]),
         Some("logout") => {
             logout()?;
@@ -1994,36 +3425,29 @@ pub fn run(args: &[String]) -> io::Result<()> {
             println!("Released `{name}`. Anyone can ask for it now.");
             Ok(())
         }
-        Some(target) => {
-            let flag_name = match args.iter().position(|a| a == "--name") {
-                Some(i) => Some(args.get(i + 1).ok_or_else(|| io::Error::other(USAGE))?.clone()),
-                None => None,
-            };
-            // `asagiri 3000 myapp` is `asagiri 3000 --name myapp`.
-            let mut rest = args[1..].iter().filter(|a| !a.starts_with("--") && Some(*a) != flag_name.as_ref());
-            let name = match (flag_name.as_ref(), rest.next()) {
-                (None, Some(n)) => Some(n.clone()),
-                (Some(n), None) => Some(n.clone()),
-                (None, None) => None,
-                (Some(_), Some(extra)) => return Err(io::Error::other(format!("unexpected argument `{extra}`\n{USAGE}"))),
-            };
-            if let Some(extra) = rest.next() {
-                return Err(io::Error::other(format!("unexpected argument `{extra}`\n{USAGE}")));
-            }
-            // --json: one JSON object per line on stdout, for programs that run a share.
-            let json = args.iter().any(|a| a == "--json");
-            let target = match resolve(target) {
-                Ok(t) => t,
-                Err(e) if json => {
+        Some(_) => {
+            let json_flag = args.iter().any(|a| a == "--json");
+            let parsed = match parse_share_args(args) {
+                Ok(p) => p,
+                Err(e) if json_flag => {
                     println!("{}", serde_json::json!({ "event": "ended", "reason": e.to_string(), "error": true }));
                     return Err(e);
                 }
                 Err(e) => return Err(e),
             };
-            if let Some(n) = name.as_ref().filter(|_| !args.iter().any(|a| a == "--no-reserve")) {
+            let target = match resolve(&parsed.target) {
+                Ok(t) => t,
+                Err(e) if parsed.json => {
+                    println!("{}", serde_json::json!({ "event": "ended", "reason": e.to_string(), "error": true }));
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
+            let name = parsed.name;
+            if let Some(n) = name.as_ref().filter(|_| !parsed.no_reserve) {
                 let p = Paint::new();
                 match auto_reserve(n) {
-                    Ok(AutoReserve::Reserved(_) | AutoReserve::Requested(_) | AutoReserve::Waiting | AutoReserve::Full(_)) if json => {}
+                    Ok(AutoReserve::Reserved(_) | AutoReserve::Requested(_) | AutoReserve::Waiting | AutoReserve::Full(_)) if parsed.json => {}
                     Ok(AutoReserve::Reserved(url)) => {
                         println!();
                         println!("  {}  Reserved {} for you. It's yours across restarts.", p.accent("●"), p.bold(&url));
@@ -2049,12 +3473,13 @@ pub fn run(args: &[String]) -> io::Result<()> {
                 }
             }
             let failed = Arc::new(Mutex::new(None::<String>));
-            let print: Box<dyn Fn(Event) + Send + Sync> = if json { Box::new(|e| println!("{}", event_json(&e))) } else { Box::new(printer(target.display.clone())) };
+            let protected = parsed.auth.is_some();
+            let print: Box<dyn Fn(Event) + Send + Sync> = if parsed.json { Box::new(|e| println!("{}", event_json(&e))) } else { Box::new(printer(target.display.clone(), protected)) };
             let f = failed.clone();
             let traffic = TrafficFile::start();
-            let handle = start(Options { target, name, app: false }, move |e| {
+            let handle = start(Options { target, name, app: false, auth: parsed.auth }, move |e| {
                 if let Event::Ended { reason, error: true } = &e {
-                    *f.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.clone());
+                    *f.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason.clone());
                 }
                 if let Some(t) = &traffic {
                     t.on(&e);
@@ -2063,14 +3488,14 @@ pub fn run(args: &[String]) -> io::Result<()> {
             });
             let handle = match handle {
                 Ok(h) => h,
-                Err(e) if json => {
+                Err(e) if parsed.json => {
                     println!("{}", serde_json::json!({ "event": "ended", "reason": e.to_string(), "error": true }));
                     return Err(e);
                 }
                 Err(e) => return Err(e),
             };
             handle.wait();
-            match failed.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            match failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
                 Some(_) => Err(io::Error::other("the tunnel closed")),
                 None => Ok(()),
             }
@@ -2200,6 +3625,83 @@ fn status_cli(json: bool) -> io::Result<()> {
 mod tests {
 
     #[test]
+    fn each_asagiri_keeps_its_own_sign_in() {
+        use super::resolve_config_path as at;
+        let home = std::env::temp_dir().join(format!("asagiri-home-{}", std::process::id()));
+        // Outside a test, under HOME: Asagiri's stays where it always was, a feature app's beside its state.
+        assert_eq!(at(None, Some(home.clone()), ".asagiri", false).unwrap(), home.join(".asagiri/share.json"));
+        assert_eq!(at(None, Some(home.clone()), ".asagiri-builds", false).unwrap(), home.join(".asagiri-builds/share.json"));
+        assert_eq!(at(None, Some(home.clone()), ".asagiri-repro", false).unwrap(), home.join(".asagiri-repro/share.json"));
+        assert_eq!(super::state_file(&home, ".asagiri"), home.join(".asagiri/share.json"));
+        assert!(at(None, None, ".asagiri", false).is_err(), "no HOME, no guess");
+        // ASAGIRI_SHARE_CONFIG wins, test or not; an empty one is no setting.
+        assert_eq!(at(Some("/x/share.json".into()), Some(home.clone()), ".asagiri", true).unwrap(), std::path::PathBuf::from("/x/share.json"));
+        assert_eq!(at(Some("".into()), Some(home.clone()), ".asagiri", false).unwrap(), home.join(".asagiri/share.json"));
+        // A test build never reaches the person's file, whatever HOME says.
+        let p = at(None, Some(home.clone()), ".asagiri", true).unwrap();
+        assert!(p.starts_with(std::env::temp_dir()) && !p.starts_with(&home), "{}", p.display());
+        // And this test binary is one: its own sign-in file, not HOME's.
+        if std::env::var_os("ASAGIRI_SHARE_CONFIG").is_none() {
+            assert_eq!(super::config_path().unwrap(), super::test_config_path());
+        }
+    }
+
+    #[test]
+    fn each_test_has_its_own_sign_in_file() {
+        let mine = super::test_config_path();
+        assert_eq!(mine, super::test_config_path(), "stable within a test");
+        assert!(mine.starts_with(std::env::temp_dir()) && mine.to_string_lossy().contains("each_test_has_its_own_sign_in_file"), "{}", mine.display());
+        // Another test (another libtest thread name) has another file.
+        let other = std::thread::Builder::new().name("share::tests::another_test".into()).spawn(super::test_config_path).unwrap().join().unwrap();
+        assert_ne!(mine, other);
+        // Work this test starts keeps its file, as the window's workers do.
+        assert_eq!(super::spawn(super::test_config_path).join().unwrap(), mine, "a worker keeps the test's file");
+        assert_eq!(super::spawn(|| super::spawn(super::test_config_path).join().unwrap()).join().unwrap(), mine, "and its workers too");
+        if std::env::var_os("ASAGIRI_SHARE_CONFIG").is_none() {
+            assert_eq!(super::spawn(|| super::config_path().unwrap()).join().unwrap(), mine);
+        }
+    }
+
+    #[test]
+    fn discover_asks_the_sign_in_server_without_a_token() {
+        let cfg = super::Config { server: Some("cloud.example.com:8443".into()), token: Some("ks_secret".into()), login: Some("ada".into()), device: "d".into() };
+        let (srv, path, token) = super::discover_request(&cfg, " ada+x@acme.dev ").unwrap();
+        assert_eq!(token, None, "never a token, even signed in");
+        assert_eq!(path, "/v1/sso/discover?email=ada%2Bx%40acme.dev");
+        if std::env::var_os("ASAGIRI_SHARE_SERVER").is_none() {
+            assert_eq!((srv.host.as_str(), srv.port), ("cloud.example.com", 8443), "the person's own server");
+            // No server by default: nothing is asked (Asagiri has no hosted Share server).
+            let e = super::discover_request(&super::Config::default(), "a@b.co").unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::Unsupported, "no Share server by default");
+        }
+    }
+
+    #[test]
+    fn discovery_reads_only_plain_fields() {
+        use super::parse_discovery;
+        use serde_json::json;
+        let d = parse_discovery(&json!({"sso": true, "team": {"name": "Acme", "slug": "acme"}, "start_url": "https://x/v1/orgs/1/sso/start", "provider": "Okta"}));
+        assert_eq!((d.sso, d.team.as_ref().map(|t| t.slug.as_str()), d.provider.as_deref()), (true, Some("acme"), Some("Okta")));
+        assert_eq!(parse_discovery(&json!({"sso": true, "team": {"name": "Acme", "slug": "acme"}})).provider, None);
+        // No team, or a slug that isn't one: nothing found.
+        assert_eq!(parse_discovery(&json!({"sso": true, "provider": "Okta"})), super::Discovery::default());
+        assert_eq!(parse_discovery(&json!({"sso": true, "team": {"slug": "<b>x</b>"}})), super::Discovery::default());
+        // Control characters go; a missing name falls back to the slug.
+        let d = parse_discovery(&json!({"sso": true, "team": {"slug": "Acme", "name": "Ac\u{7}me"}, "provider": "\u{0}"}));
+        assert_eq!((d.team.as_ref().map(|t| (t.slug.as_str(), t.name.as_str())), d.provider), (Some(("acme", "Acme")), None));
+        assert_eq!(parse_discovery(&json!({"sso": false, "team": {"slug": "acme"}})).team.map(|t| t.name), Some("acme".into()));
+        for good in ["ada@acme.dev", " ada@acme.co.uk "] {
+            assert!(super::plausible_email(good), "{good}");
+        }
+        for bad in ["ada", "@acme.dev", "ada@acme", "ada@.acme.dev", "ada@acme.dev.", "a da@acme.dev", "ada@@acme.dev"] {
+            assert!(!super::plausible_email(bad), "{bad}");
+        }
+        assert_eq!(super::encode_query_component("ada+x@acme.dev"), "ada%2Bx%40acme.dev");
+        let e = super::sso_discover("not an email").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
     fn a_name_waiting_for_review_is_pending() {
         let v = serde_json::json!({ "name": "acme-shop", "url": "https://acme-shop.share.example.org", "in_use": false, "status": "pending", "created_at": "2026-11-01T05:00:00Z" });
         assert!(super::reserved_name(&v).pending);
@@ -2213,8 +3715,9 @@ mod tests {
     #[test]
     fn a_asagiri_share_writes_its_traffic_for_the_window() {
         let dir = std::env::temp_dir().join(format!("asagiri-traffic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let f = TrafficFile { path: dir.join("1.json"), url: Mutex::new(String::new()), counts: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)], dirty: AtomicBool::new(false), done: AtomicBool::new(false) };
+        let f = TrafficFile::new(dir.join("1.json"));
         f.on(&Event::Live { url: "https://dock-4k.share.example.org".into(), rate: 0, remaining: 0, warning: false, domains: Vec::new() });
         let req = |i, o| Event::Request(Request { method: "GET".into(), path: "/".into(), status: 200, ms: 1, bytes_in: i, bytes_out: o, at: SystemTime::now() });
         f.on(&req(100, 2000));
@@ -2223,6 +3726,11 @@ mod tests {
         assert_eq!(traffic_in(&dir).get("https://dock-4k.share.example.org"), Some(&[2, 150, 2048]));
         f.on(&Event::Ended { reason: "stopped".into(), error: false });
         assert!(traffic_in(&dir).is_empty(), "removed when it ends");
+        // A late timer tick or event after `Ended` must never resurrect the traffic file.
+        f.write();
+        f.on(&Event::Live { url: "https://dock-4k.share.example.org".into(), rate: 0, remaining: 0, warning: false, domains: Vec::new() });
+        assert!(traffic_in(&dir).is_empty(), "must not resurrect after Ended");
+        assert!(!f.path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2261,19 +3769,43 @@ mod tests {
     }
 
     #[test]
-    fn status_lines() {
-        assert_eq!(parse_status_line(b"HTTP/1.1 200 OK\r\n"), Some(200));
-        assert_eq!(parse_status_line(b"HTTP/1.0 404 Not Found\r\n"), Some(404));
-        assert_eq!(parse_status_line(b"HTTP/1.1 101\r\n"), Some(101));
-        assert_eq!(parse_status_line(b"HTTP/1.1 2000 OK"), None);
-        assert_eq!(parse_status_line(b"<html>"), None);
-    }
-
-    #[test]
     fn server_addresses() {
         assert_eq!(parse_server("share.example.org"), ("share.example.org".into(), 443));
         assert_eq!(parse_server("https://Edge.Example:8443/"), ("edge.example".into(), 8443));
         assert_eq!(parse_server("localhost:"), ("localhost:".into(), 443));
+    }
+
+    /// ASAGIRI_SHARE_CA stays loud: a PEM section that doesn't decode fails
+    /// `share_ca_roots` (what `tls_config` builds from the variable), a
+    /// parseable CA is added and passes. (A file with no PEM sections at
+    /// all iterates as empty upstream, pki-types 1.15.) `share_ca_roots` is
+    /// called with the file, not through the variable: setting one races
+    /// every other test reading the environment.
+    #[test]
+    fn asagiri_share_ca_fails_loud_but_a_valid_ca_is_added() {
+        let dir = std::env::temp_dir();
+        let bad = dir.join(format!("asagiri-share-ca-bad-{}.pem", std::process::id()));
+        std::fs::write(
+            &bad,
+            "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let ca = ca_params.self_signed(&key).unwrap();
+        let good = dir.join(format!("asagiri-share-ca-good-{}.pem", std::process::id()));
+        std::fs::write(&good, ca.pem()).unwrap();
+        let oversized = dir.join(format!("asagiri-share-ca-big-{}.pem", std::process::id()));
+        std::fs::write(&oversized, vec![b'A'; MAX_SHARE_CA_BYTES as usize + 1]).unwrap();
+        let loud = share_ca_roots(&bad).is_err();
+        let added = share_ca_roots(&good).is_ok_and(|r| r.len() == 1);
+        let too_big = share_ca_roots(&oversized).is_err();
+        let _ = std::fs::remove_file(&bad);
+        let _ = std::fs::remove_file(&good);
+        let _ = std::fs::remove_file(&oversized);
+        assert!(loud, "an undecodable ASAGIRI_SHARE_CA fails loudly");
+        assert!(added, "a parseable ASAGIRI_SHARE_CA is added");
+        assert!(too_big, "an oversized ASAGIRI_SHARE_CA is refused");
     }
 
     #[test]
@@ -2288,27 +3820,15 @@ mod tests {
         assert!(port_or_addr("web").is_none());
     }
 
-    #[test]
-    fn remote_share_targets_are_flagged() {
-        assert!(target_is_global(&port_or_addr("10.0.0.5:6379").unwrap()));
-        assert!(target_is_global(&port_or_addr("nas.home.arpa:445").unwrap()));
-        assert!(!target_is_global(&port_or_addr("3000").unwrap()));
-        assert!(!target_is_global(&port_or_addr("127.0.0.1:5173").unwrap()));
-        assert!(!target_is_global(&port_or_addr("[::1]:3000").unwrap()));
-    }
-
     #[cfg(unix)]
     #[test]
     fn traffic_files_are_user_only() {
         let dir = std::env::temp_dir().join(format!("asagiri-traffic-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let f = TrafficFile {
-            path: dir.join("t.json"),
-            url: Mutex::new(String::new()),
-            counts: [AtomicU64::new(1), AtomicU64::new(2), AtomicU64::new(3)],
-            dirty: AtomicBool::new(false),
-            done: AtomicBool::new(false),
-        };
+        let f = TrafficFile::new(dir.join("t.json"));
+        for (c, n) in f.counts.iter().zip([1, 2, 3]) {
+            c.store(n, Ordering::Relaxed);
+        }
         let tmp = f.path.with_extension("tmp");
         std::fs::write(&tmp, "old traffic").unwrap();
         {
@@ -2324,6 +3844,9 @@ mod tests {
         // A pre-existing symlink must not expose or overwrite another file.
         let unrelated = dir.join("unrelated");
         std::fs::write(&unrelated, "keep").unwrap();
+        // write() uses a fresh temp name each time (write_private_atomic), so
+        // the stale `.tmp` is left alone; put the symlink where it was.
+        std::fs::remove_file(&tmp).unwrap();
         std::os::unix::fs::symlink(&unrelated, &tmp).unwrap();
         f.write();
         assert_eq!(std::fs::read_to_string(&unrelated).unwrap(), "keep");
@@ -2338,8 +3861,12 @@ mod tests {
             "53/udp": [{"HostIp": "", "HostPort": "5353"}],
             "9000/tcp": null,
         }}});
-        assert_eq!(published_port(&inspect).as_deref(), Some("localhost:8080"));
-        assert_eq!(published_port(&json!({"NetworkSettings": {"Ports": {"80/tcp": null}}})), None);
+        assert_eq!(published_port(&inspect, None).as_deref(), Some("localhost:8080"));
+        // The Share picker's port: the one asked for, or none.
+        assert_eq!(published_port(&inspect, Some(8443)).as_deref(), Some("127.0.0.1:8443"));
+        assert_eq!(published_port(&inspect, Some(5353)), None, "udp isn't shared");
+        assert_eq!(published_port(&inspect, Some(9999)), None);
+        assert_eq!(published_port(&json!({"NetworkSettings": {"Ports": {"80/tcp": null}}}), None), None);
     }
 
     #[test]
@@ -2349,6 +3876,15 @@ mod tests {
         let (s, v) = parse_http_response(b"HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n2\r\n1}\r\n0\r\n\r\n").unwrap();
         assert_eq!((s, v["a"].as_i64()), (202, Some(1)));
         assert!(parse_http_response(b"garbage").is_err());
+    }
+
+    #[test]
+    fn chunked_bodies_need_hex_sizes_and_crlf_after_each_chunk() {
+        assert_eq!(dechunk(b"5\r\nhello\r\n0\r\n\r\n"), Some(b"hello".to_vec()));
+        assert_eq!(dechunk(b"5;ext=1\r\nhello\r\n0\r\n\r\n"), Some(b"hello".to_vec()));
+        assert_eq!(dechunk(b"+5\r\nhello\r\n0\r\n\r\n"), None);
+        assert_eq!(dechunk(b"5\r\nhelloXX0\r\n\r\n"), None);
+        assert_eq!(dechunk(b"5\r\nhello"), None);
     }
 
     #[test]
@@ -2441,5 +3977,731 @@ mod tests {
         assert_eq!(device_code_deadline(now, 900), now + Duration::from_secs(900));
         // A hostile expires_in neither panics nor waits more than an hour.
         assert_eq!(device_code_deadline(now, u64::MAX), now + Duration::from_secs(MAX_DEVICE_CODE_SECS));
+    }
+
+    #[test]
+    fn remote_share_targets_are_flagged() {
+        for remote in ["10.0.0.5:6379", "169.254.169.254:80", "nas.home.arpa:445", "[fd00::1]:8080"] {
+            let t = port_or_addr(remote).unwrap();
+            assert!(target_is_global(&t), "{remote} should be flagged as non-localhost");
+            let msg = non_local_warning(&t).unwrap();
+            assert!(msg.contains("not localhost") && msg.contains(&t.display), "{msg}");
+        }
+        for local in [
+            "3000",
+            "localhost:3000",
+            "LOCALHOST:3000",
+            "127.0.0.1:5173",
+            "127.0.0.2:8080",
+            "[::1]:3000",
+            "0.0.0.0:3000",
+            "[::]:3000",
+            "[::ffff:127.0.0.1]:3000",
+        ] {
+            let t = port_or_addr(local).unwrap();
+            assert!(!target_is_global(&t), "{local} should be treated as local");
+            assert!(non_local_warning(&t).is_none());
+        }
+    }
+
+    #[test]
+    fn traffic_and_state_files_are_user_only_0600() {
+        let dir = std::env::temp_dir().join(format!("asagiri-traffic-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let f = TrafficFile::new(dir.join("t.json"));
+        *f.url.lock().unwrap() = "https://demo.share.example.org".into();
+        f.counts[0].store(1, Ordering::Relaxed);
+        f.counts[1].store(2, Ordering::Relaxed);
+        f.counts[2].store(3, Ordering::Relaxed);
+        f.write();
+        assert!(f.path.is_file());
+        let leftover_tmp = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+        };
+        assert!(!leftover_tmp(), "no .tmp files left behind after atomic write");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&f.path), 0o600);
+
+            // Atomic write uses create_new on a unique temp file and atomically
+            // replaces the target without following a pre-existing symlink.
+            let victim = dir.join("victim");
+            std::fs::write(&victim, b"untouched").unwrap();
+            let state_path = dir.join("share.json");
+            std::os::unix::fs::symlink(&victim, &state_path).unwrap();
+            write_private_atomic(&state_path, b"{\"device\":\"abc\"}", true).unwrap();
+            assert!(!std::fs::symlink_metadata(&state_path).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+            assert_eq!(std::fs::read(&state_path).unwrap(), b"{\"device\":\"abc\"}");
+            assert_eq!(mode(&state_path), 0o600);
+            assert!(!leftover_tmp());
+
+            // Pre-existing symlink at a candidate temp filename is skipped
+            // (never followed) thanks to `create_new(true)`.
+            let colliding_tmp = dir.join("colliding.tmp");
+            let fallback_tmp = dir.join("fallback.tmp");
+            std::os::unix::fs::symlink(&victim, &colliding_tmp).unwrap();
+            let mut candidates = [colliding_tmp.clone(), fallback_tmp.clone()].into_iter();
+            write_private_atomic_with(&state_path, b"{\"device\":\"def\"}", true, || candidates.next().unwrap()).unwrap();
+            assert!(candidates.next().is_none(), "colliding symlink must be skipped to fallback candidate");
+            assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+            assert_eq!(std::fs::read(&state_path).unwrap(), b"{\"device\":\"def\"}");
+            assert_eq!(mode(&state_path), 0o600);
+            let _ = std::fs::remove_file(&colliding_tmp);
+            assert!(!leftover_tmp());
+        }
+
+        // Rename error (target is a directory) cleans up its temporary file.
+        let dir_target = dir.join("not-a-file");
+        std::fs::create_dir_all(&dir_target).unwrap();
+        assert!(write_private_atomic(&dir_target, b"data", false).is_err());
+        assert!(!leftover_tmp(), "temp file must be removed when rename fails");
+
+        // Concurrent TrafficFile writes and `Event::Ended` never leave a
+        // resurrected traffic file or stray temp files behind.
+        for i in 0..32 {
+            let tf = Arc::new(TrafficFile::new(dir.join(format!("race-{i}.json"))));
+            *tf.url.lock().unwrap() = "https://race.share.example.org".into();
+            let writer = tf.clone();
+            let t = std::thread::spawn(move || {
+                for _ in 0..20 {
+                    writer.write();
+                }
+            });
+            tf.on(&Event::Ended { reason: "stopped".into(), error: false });
+            t.join().unwrap();
+            assert!(!tf.path.exists(), "race-{i}.json resurrected after Ended");
+        }
+        assert!(!leftover_tmp());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn encode_b64(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0];
+            let b1 = chunk.get(1).copied().unwrap_or(0);
+            let b2 = chunk.get(2).copied().unwrap_or(0);
+            out.push(TABLE[(b0 >> 2) as usize] as char);
+            out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+            out.push(if chunk.len() > 1 { TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { TABLE[(b2 & 0x3f) as usize] as char } else { '=' });
+        }
+        out
+    }
+
+    fn basic_header(user: &str, pass: &str) -> String {
+        format!("Basic {}", encode_b64(format!("{user}:{pass}").as_bytes()))
+    }
+
+    struct FakeEdge {
+        srv: rustls::ServerConnection,
+        sock: TcpStream,
+        plain: Vec<u8>,
+        stop: Arc<Stopper>,
+        ev_rx: mpsc::Receiver<Event>,
+        loop_thread: Option<JoinHandle<End>>,
+    }
+
+    impl FakeEdge {
+        fn start(target_addr: String, auth: Option<ShareAuth>) -> Self {
+            let params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+            let key = rcgen::KeyPair::generate().unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            let cert_der = rustls::pki_types::CertificateDer::from(cert.der().to_vec());
+            let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let mut srv_cfg = rustls::ServerConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der.clone()], key_der)
+                .unwrap();
+            srv_cfg.alpn_protocols = vec![proto::ALPN.to_vec()];
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(cert_der).unwrap();
+            let mut cli_cfg = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            cli_cfg.alpn_protocols = vec![proto::ALPN.to_vec()];
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accept_thread = std::thread::spawn(move || listener.accept().unwrap().0);
+            let mut client_sock = TcpStream::connect(addr).unwrap();
+            let mut server_sock = accept_thread.join().unwrap();
+            let _ = client_sock.set_nodelay(true);
+            let _ = server_sock.set_nodelay(true);
+            let _ = client_sock.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = server_sock.set_read_timeout(Some(Duration::from_secs(5)));
+
+            let mut server_tls = rustls::ServerConnection::new(Arc::new(srv_cfg)).unwrap();
+            let mut client_tls = rustls::ClientConnection::new(Arc::new(cli_cfg), ServerName::try_from("localhost").unwrap()).unwrap();
+            let srv_hs = std::thread::spawn(move || {
+                while server_tls.is_handshaking() {
+                    server_tls.complete_io(&mut server_sock).unwrap();
+                }
+                (server_tls, server_sock)
+            });
+            while client_tls.is_handshaking() {
+                client_tls.complete_io(&mut client_sock).unwrap();
+            }
+            let (server_tls, server_sock) = srv_hs.join().unwrap();
+            client_tls.set_buffer_limit(None);
+
+            let (ev_tx, ev_rx) = mpsc::channel();
+            let stop = Arc::new(Stopper::with_auth(auth));
+            *stop.sock.lock().unwrap() = Some(client_sock.try_clone().unwrap());
+            let mut reader = client_sock.try_clone().unwrap();
+            let sess = Arc::new(Session {
+                tls: Mutex::new(client_tls),
+                sock: client_sock,
+                streams: Mutex::new(HashMap::new()),
+                target: Target { addr: target_addr, label: "app".into(), display: "app".into() },
+                on_event: Arc::new(move |ev| {
+                    let _ = ev_tx.send(ev);
+                }),
+                offline_notice: Mutex::new(None),
+                token: "tok".into(),
+                device: "dev".into(),
+                srv: Server { host: "localhost".into(), dial: addr.to_string(), port: addr.port() },
+                lanes: Lanes::default(),
+                stop: stop.clone(),
+            });
+            *stop.active.lock().unwrap() = Some(Arc::downgrade(&sess));
+            let loop_sess = sess.clone();
+            let loop_thread = std::thread::spawn(move || {
+                let mut welcomed = None;
+                read_loop(&loop_sess, &mut reader, &mut welcomed)
+            });
+
+            Self { srv: server_tls, sock: server_sock, plain: Vec::new(), stop, ev_rx, loop_thread: Some(loop_thread) }
+        }
+
+        fn send_msg(&mut self, msg: Msg<'_>) {
+            let mut buf = Vec::new();
+            msg.encode(&mut buf);
+            let mut slice = buf.as_slice();
+            while !slice.is_empty() {
+                let n = self.srv.writer().write(slice).unwrap();
+                slice = &slice[n..];
+                while self.srv.wants_write() {
+                    self.srv.write_tls(&mut self.sock).unwrap();
+                }
+            }
+        }
+
+        fn open_stream(&mut self, stream: u32) {
+            self.send_msg(Msg::Open { stream, remote: "127.0.0.1" });
+        }
+
+        fn next_frame(&mut self) -> Option<Vec<u8>> {
+            let mut raw = [0u8; 16 * 1024];
+            loop {
+                if self.plain.len() >= 4
+                    && let Ok(len) = proto::frame_len(self.plain[..4].try_into().unwrap())
+                    && self.plain.len() >= len
+                {
+                    let frame = self.plain[..len].to_vec();
+                    self.plain.drain(..len);
+                    return Some(frame);
+                }
+                let n = match self.sock.read(&mut raw) {
+                    Ok(0) | Err(_) => return None,
+                    Ok(n) => n,
+                };
+                let mut input = &raw[..n];
+                while !input.is_empty() {
+                    self.srv.read_tls(&mut input).unwrap();
+                    self.srv.process_new_packets().unwrap();
+                    match self.srv.reader().read_to_end(&mut self.plain) {
+                        Ok(_) => {}
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(e) => panic!("edge tls read failed: {e}"),
+                    }
+                }
+                while self.srv.wants_write() {
+                    let _ = self.srv.write_tls(&mut self.sock);
+                }
+            }
+        }
+
+        fn read_stream_to_end(&mut self, target_stream: u32) -> (Vec<u8>, bool) {
+            let mut out = Vec::new();
+            let mut was_reset = false;
+            while let Some(frame) = self.next_frame() {
+                match proto::decode(&frame).unwrap() {
+                    Msg::Data { stream, data } if stream == target_stream => out.extend_from_slice(data),
+                    Msg::Close { stream } if stream == target_stream => break,
+                    Msg::Reset { stream } if stream == target_stream => {
+                        was_reset = true;
+                        break;
+                    }
+                    Msg::Window { .. } => {}
+                    _ => {}
+                }
+            }
+            (out, was_reset)
+        }
+
+        fn read_until(&mut self, target_stream: u32, needle: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            while let Some(frame) = self.next_frame() {
+                match proto::decode(&frame).unwrap() {
+                    Msg::Data { stream, data } if stream == target_stream => {
+                        out.extend_from_slice(data);
+                        if out.windows(needle.len()).any(|w| w == needle) {
+                            break;
+                        }
+                    }
+                    Msg::Close { stream } | Msg::Reset { stream } if stream == target_stream => break,
+                    _ => {}
+                }
+            }
+            out
+        }
+
+        fn next_request_event(&self) -> Request {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Ok(ev) = self.ev_rx.recv_timeout(Duration::from_millis(50))
+                    && let Event::Request(r) = ev
+                {
+                    return r;
+                }
+            }
+            panic!("timed out waiting for Event::Request");
+        }
+    }
+
+    impl Drop for FakeEdge {
+        fn drop(&mut self) {
+            *self.stop.stopped.lock().unwrap() = true;
+            self.stop.cv.notify_all();
+            let _ = self.sock.shutdown(Shutdown::Both);
+            if let Some(s) = self.stop.sock.lock().unwrap().as_ref() {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+            if let Some(t) = self.loop_thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    #[test]
+    fn share_auth_parsing_and_debug_redaction() {
+        assert!(ShareAuth::parse("").is_err());
+        assert!(ShareAuth::parse("alice:").is_err());
+        assert!(ShareAuth::parse("bad\rpass").is_err());
+        assert!(ShareAuth::parse("bad\npass").is_err());
+        assert!(ShareAuth::parse("bad\0pass").is_err());
+
+        let up = ShareAuth::parse("alice:s3cr3t:colon").unwrap();
+        assert!(up.matches_header(&basic_header("alice", "s3cr3t:colon")));
+        assert!(!up.matches_header(&basic_header("bob", "s3cr3t:colon")));
+        assert!(!up.matches_header(&basic_header("alice", "wrong")));
+
+        let passcode = ShareAuth::parse("pass-99").unwrap();
+        assert!(passcode.matches_header(&basic_header("", "pass-99")));
+        assert!(passcode.matches_header(&basic_header("anyone", "pass-99")));
+        assert!(!passcode.matches_header(&basic_header("anyone", "pass-98")));
+
+        let opts = Options { target: Target::default(), name: Some("app".into()), app: true, auth: Some(up.clone()) };
+        let dbg = format!("{up:?} {opts:?}");
+        assert!(!dbg.contains("s3cr3t"), "Debug must redact credentials: {dbg}");
+        assert!(dbg.contains("[redacted]"), "{dbg}");
+
+        let stop = Arc::new(Stopper::with_auth(Some(passcode)));
+        let dbg_stop = format!("{stop:?}");
+        assert!(!dbg_stop.contains("pass-99"), "Stopper Debug must redact passcode: {dbg_stop}");
+    }
+
+    #[test]
+    fn ct_eq_and_basic_auth_header_validation() {
+        assert!(ct_eq(b"secret", b"secret"));
+        assert!(!ct_eq(b"secret", b"secre"));
+        assert!(!ct_eq(b"secret", b"secrets"));
+        assert!(!ct_eq(b"secret", b"secreX"));
+        assert!(ct_eq(b"", b""));
+
+        let auth = ShareAuth::parse("pass123").unwrap();
+        let valid_b64 = encode_b64(b":pass123");
+        assert!(auth.matches_header(&format!("Basic {valid_b64}")));
+        assert!(auth.matches_header(&format!("\t bAsIc \t {valid_b64} \t")));
+
+        // Scheme errors and malformed Base64 must fail cleanly.
+        assert!(!auth.matches_header(&format!("Bearer {valid_b64}")));
+        assert!(!auth.matches_header(&valid_b64));
+        assert!(!auth.matches_header("Basic "));
+        assert!(!auth.matches_header(&format!("Basic {}", encode_b64(b"nocolon"))));
+        // Unpadded or trailing non-zero bits or mid-string '=' must be rejected.
+        assert!(!auth.matches_header("Basic YT1i")); // "a=b" has 4 chars? No, strip padding test:
+        assert!(!auth.matches_header("Basic cGFzcw")); // unpadded "pass"
+        assert!(!auth.matches_header("Basic c==c"));
+        assert!(!auth.matches_header("Basic cGFz!"));
+        // decode_base64_strict itself ("YWI=" accepted, "YWL=" refused) is
+        // proved by proofs/asagiri-share-decode-base64-strict.rs.
+    }
+
+    #[test]
+    fn cli_parse_share_args_auth() {
+        let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let parsed = parse_share_args(&s(&["3000", "--auth", "alice:secret"])).unwrap();
+        assert_eq!(parsed.target, "3000");
+        assert_eq!(parsed.auth, Some(ShareAuth::parse("alice:secret").unwrap()));
+
+        let parsed = parse_share_args(&s(&["--auth=secret123", "--no-reserve", "--json", "web", "myapp"])).unwrap();
+        assert_eq!(parsed.target, "web");
+        assert_eq!(parsed.name.as_deref(), Some("myapp"));
+        assert!(parsed.no_reserve && parsed.json);
+        assert_eq!(parsed.auth, Some(ShareAuth::parse("secret123").unwrap()));
+
+        assert!(parse_share_args(&s(&["3000", "--auth", ""])).is_err());
+        assert!(parse_share_args(&s(&["3000", "--auth="])).is_err());
+        assert!(parse_share_args(&s(&["3000", "--auth", "alice:"])).is_err());
+        assert!(parse_share_args(&s(&["3000", "--auth"])).is_err());
+        assert!(parse_share_args(&s(&["3000", "--unknown"])).is_err());
+        assert!(USAGE.contains("--auth"));
+    }
+
+    #[test]
+    fn auth_proxy_blocks_unauthenticated_before_dialing_local() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let _srv = std::thread::spawn(move || {
+            for _ in listener.incoming().flatten() {
+                hits_srv.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        let mut edge = FakeEdge::start(addr, Some(ShareAuth::parse("alice:topsecret").unwrap()));
+        let wrong_user = basic_header("bob", "topsecret");
+        let wrong_pass = basic_header("alice", "bad");
+        let valid = basic_header("alice", "topsecret");
+        let bad_cases = [
+            "GET /private HTTP/1.1\r\nHost: x\r\n\r\n".to_owned(),
+            format!("GET /private HTTP/1.1\r\nHost: x\r\nAuthorization: {wrong_user}\r\n\r\n"),
+            format!("GET /private HTTP/1.1\r\nHost: x\r\nAuthorization: {wrong_pass}\r\n\r\n"),
+            "GET /private HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer tok\r\n\r\n".to_owned(),
+            "GET /private HTTP/1.1\r\nHost: x\r\nAuthorization: Basic !!!\r\n\r\n".to_owned(),
+            format!("GET /private HTTP/1.1\r\nHost: x\r\nAuthorization: {wrong_pass}\r\nAuthorization: {valid}\r\n\r\n"),
+            format!("GET /private HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 6\r\nAuthorization: {wrong_pass}\r\n\r\n"),
+        ];
+
+        for (idx, req) in bad_cases.iter().enumerate() {
+            let sid = (idx + 1) as u32;
+            edge.open_stream(sid);
+            edge.send_msg(Msg::Data { stream: sid, data: req.as_bytes() });
+            edge.send_msg(Msg::Close { stream: sid });
+            let (resp, was_reset) = edge.read_stream_to_end(sid);
+            assert!(!was_reset, "case {idx}: expected clean 401 response");
+            let text = std::str::from_utf8(&resp).unwrap();
+            assert!(text.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "case {idx}: {text}");
+            assert!(text.contains("WWW-Authenticate: Basic realm=\"Asagiri Share\", charset=\"UTF-8\"\r\n"));
+            assert!(text.contains("\r\nConnection: close\r\n"));
+            assert!(text.ends_with("\r\n\r\nUnauthorized\n"));
+            let ev = edge.next_request_event();
+            assert_eq!((ev.method.as_str(), ev.path.as_str(), ev.status), ("GET", "/private", 401));
+        }
+
+        assert_eq!(hits.load(Ordering::Relaxed), 0, "local service must never receive a connection on auth failures");
+    }
+
+    #[test]
+    fn auth_proxy_forwards_valid_request_strips_header_and_blocks_keepalive() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let received = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let rec_srv = received.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while let Ok(n) = s.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if find_header_end(&buf).is_some() {
+                        break;
+                    }
+                }
+                rec_srv.lock().unwrap().push(buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\nok");
+                // Read briefly after response to confirm any second pipelined request never reaches local.
+                let mut trailing = Vec::new();
+                let _ = s.set_read_timeout(Some(Duration::from_millis(120)));
+                let _ = s.read_to_end(&mut trailing);
+                let _ = done_tx.send(trailing);
+            }
+        });
+
+        let mut edge = FakeEdge::start(addr, Some(ShareAuth::parse("secret123").unwrap()));
+        // Split headers across multiple chunks, lowercase header & scheme, empty username in passcode mode,
+        // keep-alive header + pipelined 2nd request without Authorization.
+        let hdr = format!(
+            "GET /ok HTTP/1.1\r\nHost: localhost\r\nconnection: keep-alive\r\nKeep-Alive: timeout=5\r\nX-Test: yes\r\nauthorization:   basic {}\t\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            encode_b64(b":secret123")
+        );
+        edge.open_stream(1);
+        for chunk in hdr.as_bytes().chunks(13) {
+            edge.send_msg(Msg::Data { stream: 1, data: chunk });
+        }
+        // Send another pipelined request later on the same stream.
+        edge.send_msg(Msg::Data { stream: 1, data: b"GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n" });
+        edge.send_msg(Msg::Close { stream: 1 });
+
+        let (resp, was_reset) = edge.read_stream_to_end(1);
+        assert!(!was_reset);
+        let resp_str = std::str::from_utf8(&resp).unwrap();
+        assert!(resp_str.starts_with("HTTP/1.1 200 OK\r\n"), "{resp_str}");
+        assert!(resp_str.contains("Connection: close\r\n"), "{resp_str}");
+        assert!(!resp_str.to_ascii_lowercase().contains("keep-alive"), "{resp_str}");
+        assert!(resp_str.ends_with("\r\n\r\nok"), "{resp_str}");
+
+        let trailing = done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(trailing.is_empty(), "pipelined post-request bytes must never reach local: {:?}", String::from_utf8_lossy(&trailing));
+
+        let recs = received.lock().unwrap();
+        assert_eq!(recs.len(), 1);
+        let req_str = std::str::from_utf8(&recs[0]).unwrap();
+        assert!(!req_str.to_ascii_lowercase().contains("authorization:"), "Authorization must be stripped: {req_str}");
+        assert!(!req_str.contains("secret123") && !req_str.contains(&encode_b64(b":secret123")));
+        assert!(req_str.contains("Connection: close\r\n"), "{req_str}");
+        assert!(req_str.contains("X-Test: yes\r\n"), "{req_str}");
+        assert!(!req_str.contains("/smuggled"), "{req_str}");
+
+        let ev = edge.next_request_event();
+        assert_eq!((ev.method.as_str(), ev.path.as_str(), ev.status), ("GET", "/ok", 200));
+    }
+
+    #[test]
+    fn auth_proxy_forwards_chunked_body_and_blocks_post_body_smuggling() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut req = Vec::new();
+                let _ = s.read_to_end(&mut req);
+                let _ = s.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 4\r\n\r\ndone");
+                let _ = tx.send(req);
+            }
+        });
+
+        let mut edge = FakeEdge::start(addr, Some(ShareAuth::parse("secret").unwrap()));
+        let mut payload = format!(
+            "POST /upload HTTP/1.1\r\nHost: x\r\nAuthorization: {}\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-End: 1\r\n\r\n",
+            basic_header("bob", "secret")
+        )
+        .into_bytes();
+        payload.extend_from_slice(b"GET /evil HTTP/1.1\r\nHost: x\r\n\r\n");
+
+        edge.open_stream(1);
+        edge.send_msg(Msg::Data { stream: 1, data: &payload });
+        let (resp, _) = edge.read_stream_to_end(1);
+        assert!(std::str::from_utf8(&resp).unwrap().starts_with("HTTP/1.1 201 Created"));
+
+        let req = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let req_str = std::str::from_utf8(&req).unwrap();
+        assert!(req_str.contains("5\r\nhello\r\n0\r\nX-End: 1\r\n\r\n"), "{req_str}");
+        assert!(!req_str.contains("/evil"), "post-chunked pipelined request must be blocked: {req_str}");
+    }
+
+    #[test]
+    fn auth_proxy_websocket_upgrade_and_rejected_upgrade_smuggling() {
+        // Case A: valid Upgrade -> 101 Switching Protocols relays raw bidirectional data.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (req_tx, req_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut incoming = listener.incoming();
+            // Connection 1: genuine WebSocket 101 upgrade.
+            if let Some(Ok(mut s)) = incoming.next() {
+                let mut head = Vec::new();
+                let mut b = [0u8; 512];
+                while let Ok(n) = s.read(&mut b) {
+                    if n == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&b[..n]);
+                    if find_header_end(&head).is_some() {
+                        break;
+                    }
+                }
+                let _ = req_tx.send(String::from_utf8_lossy(&head).into_owned());
+                let _ = s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+                let mut msg = [0u8; 64];
+                let n = s.read(&mut msg).unwrap();
+                if &msg[..n] == b"ping" {
+                    let _ = s.write_all(b"pong");
+                }
+            }
+            // Connection 2: server refuses Upgrade (responds 200 OK instead of 101).
+            if let Some(Ok(mut s)) = incoming.next() {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno");
+                let mut rest = Vec::new();
+                let _ = s.read_to_end(&mut rest);
+                let _ = req_tx.send(String::from_utf8_lossy(&rest).into_owned());
+            }
+        });
+
+        let mut edge = FakeEdge::start(addr, Some(ShareAuth::parse("ws-pass").unwrap()));
+        // Unauthenticated WebSocket request must get 401 and zero local hits.
+        edge.open_stream(1);
+        edge.send_msg(Msg::Data {
+            stream: 1,
+            data: b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        });
+        edge.send_msg(Msg::Close { stream: 1 });
+        let (resp1, _) = edge.read_stream_to_end(1);
+        assert!(std::str::from_utf8(&resp1).unwrap().starts_with("HTTP/1.1 401 Unauthorized"));
+
+        // Authenticated WebSocket upgrade + bidirectional frame relay.
+        let hs = format!(
+            "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nAuthorization: {}\r\n\r\n",
+            basic_header("", "ws-pass")
+        );
+        edge.open_stream(2);
+        edge.send_msg(Msg::Data { stream: 2, data: hs.as_bytes() });
+        let hs_resp = edge.read_until(2, b"\r\n\r\n");
+        let hs_resp_str = std::str::from_utf8(&hs_resp).unwrap();
+        assert!(hs_resp_str.starts_with("HTTP/1.1 101 Switching Protocols"), "{hs_resp_str}");
+        assert!(hs_resp_str.contains("Connection: Upgrade\r\n"), "{hs_resp_str}");
+
+        let seen_hs = req_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(!seen_hs.to_ascii_lowercase().contains("authorization:"), "{seen_hs}");
+        assert!(seen_hs.contains("Connection: keep-alive, Upgrade\r\n"), "{seen_hs}");
+
+        edge.send_msg(Msg::Data { stream: 2, data: b"ping" });
+        let (ws_echo, _) = edge.read_stream_to_end(2);
+        assert_eq!(&ws_echo, b"pong");
+
+        // Case B: smuggling attempt where client sends Upgrade + pipelined GET /secret, server refuses with 200 OK.
+        let smuggle = format!(
+            "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nAuthorization: {}\r\n\r\nGET /secret HTTP/1.1\r\nHost: x\r\n\r\n",
+            basic_header("", "ws-pass")
+        );
+        edge.open_stream(3);
+        edge.send_msg(Msg::Data { stream: 3, data: smuggle.as_bytes() });
+        edge.send_msg(Msg::Close { stream: 3 });
+        let (resp3, _) = edge.read_stream_to_end(3);
+        let resp3_str = std::str::from_utf8(&resp3).unwrap();
+        assert!(resp3_str.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp3_str.contains("Connection: close\r\n"));
+        let trailing = req_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(!trailing.contains("/secret"), "rejected upgrade must block pipelined GET /secret: {trailing}");
+    }
+
+    #[test]
+    fn auth_proxy_live_toggle_via_handle_resets_and_enforces() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                let mut s = s;
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nopen");
+            }
+        });
+
+        let mut edge = FakeEdge::start(addr, None);
+        let auth_h = ShareAuthHandle { stop: edge.stop.clone() };
+
+        // 1. Unprotected initially -> 200 OK without Authorization.
+        edge.open_stream(1);
+        edge.send_msg(Msg::Data { stream: 1, data: b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n" });
+        edge.send_msg(Msg::Close { stream: 1 });
+        let (r1, _) = edge.read_stream_to_end(1);
+        assert!(std::str::from_utf8(&r1).unwrap().starts_with("HTTP/1.1 200 OK"));
+
+        // 2. Enable protection live -> unauthenticated request gets 401.
+        auth_h.set(Some(ShareAuth::parse("live-pass").unwrap()));
+        edge.open_stream(2);
+        edge.send_msg(Msg::Data { stream: 2, data: b"GET /b HTTP/1.1\r\nHost: x\r\n\r\n" });
+        edge.send_msg(Msg::Close { stream: 2 });
+        let (r2, _) = edge.read_stream_to_end(2);
+        assert!(std::str::from_utf8(&r2).unwrap().starts_with("HTTP/1.1 401 Unauthorized"));
+
+        // 3. Disable protection live -> unauthenticated request passes again.
+        auth_h.set(None);
+        edge.open_stream(3);
+        edge.send_msg(Msg::Data { stream: 3, data: b"GET /c HTTP/1.1\r\nHost: x\r\n\r\n" });
+        edge.send_msg(Msg::Close { stream: 3 });
+        let (r3, _) = edge.read_stream_to_end(3);
+        assert!(std::str::from_utf8(&r3).unwrap().starts_with("HTTP/1.1 200 OK"));
+    }
+
+    #[test]
+    fn share_lanes_end_drops_senders_exits_writer_threads_and_releases_resources() {
+        struct DropGuard(Arc<AtomicUsize>);
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        let lanes = Lanes::default();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let writes = Arc::new(AtomicUsize::new(0));
+
+        // 16 lanes (matching a live multi-lane share session): each closure owns a
+        // DropGuard just like a live lane owns its Arc<(Mutex<ClientConnection>, TcpStream)>.
+        for _ in 0..16 {
+            let guard = DropGuard(dropped.clone());
+            let w = writes.clone();
+            lanes.add(
+                move |_bytes| {
+                    let _keep = &guard;
+                    w.fetch_add(1, Ordering::AcqRel);
+                    Ok(())
+                },
+                || {},
+            );
+        }
+        for _ in 0..16 {
+            assert!(lanes.pick().unwrap().send(b"hello".to_vec()));
+        }
+
+        lanes.end();
+
+        // Every share-lane-out thread must exit promptly once Lanes::end() clears the
+        // list and drops the sole SyncSenders; previously `Arc<Lane>` inside the
+        // thread kept `tx` alive forever, leaking 16 threads + 16 sockets per reconnect
+        // until the GUI hit macOS's 256-fd limit (os error 24).
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while dropped.load(Ordering::Acquire) < 16 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(dropped.load(Ordering::Acquire), 16, "all 16 lane writers must exit and drop their resources");
+        assert!(writes.load(Ordering::Acquire) >= 1);
+
+        // Adding a lane after end() must also drop its closure immediately without spawning/leaking.
+        let late_guard = DropGuard(dropped.clone());
+        lanes.add(
+            move |_| {
+                let _keep = &late_guard;
+                Ok(())
+            },
+            || {},
+        );
+        assert_eq!(dropped.load(Ordering::Acquire), 17, "late add after end() must drop immediately");
     }
 }

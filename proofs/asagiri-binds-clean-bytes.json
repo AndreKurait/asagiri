@@ -1,0 +1,66 @@
+{
+  "summary": "A WSL path's bytes come back with every run of '/' as one '/' and a final '/' dropped unless it is all that is left: no '//' and no trailing '/' remain, the first byte and a final non-slash byte are kept, and the result is empty only for empty input.",
+  "source": "crates/asagiri/src/daemon/binds/clean_bytes.rs",
+  "signature": "pub(super) fn clean_bytes(path: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < path.len() {\n",
+      "file": "proofs/asagiri-binds-clean-bytes-loop.txt"
+    },
+    {
+      "anchor": "        let byte = path[index];\n",
+      "file": "proofs/asagiri-binds-clean-bytes-step.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }\n",
+      "file": "proofs/asagiri-binds-clean-bytes-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "doubles-kept",
+      "before": "let repeated = byte == b'/' && !out.is_empty() && out[out.len() - 1] == b'/';",
+      "after": "let repeated = byte == b'/' && !out.is_empty() && out[out.len() - 1] == b'.';"
+    },
+    {
+      "name": "root-emptied",
+      "before": "    if out.len() > 1 && out[out.len() - 1] == b'/' {\n        out.pop();",
+      "after": "    if !out.is_empty() && out[out.len() - 1] == b'/' {\n        out.pop();"
+    },
+    {
+      "name": "trailing-kept",
+      "before": "        out.pop();\n",
+      "after": "\n"
+    },
+    {
+      "name": "first-slash-dropped",
+      "before": "let repeated = byte == b'/' && !out.is_empty() && out[out.len() - 1] == b'/';",
+      "after": "let repeated = byte == b'/' && (out.is_empty() || out[out.len() - 1] == b'/');"
+    },
+    {
+      "name": "last-byte-dropped",
+      "before": "    if out.len() > 1 && out[out.len() - 1] == b'/' {\n        out.pop();",
+      "after": "    if out.len() > 1 {\n        out.pop();"
+    },
+    {
+      "name": "review-drops-byte-after-slash",
+      "before": "let repeated = byte == b'/' && !out.is_empty()",
+      "after": "let repeated = byte == byte && !out.is_empty()"
+    },
+    {
+      "name": "review-byte-changed",
+      "before": "            out.push(byte);",
+      "after": "            out.push(byte | 32);"
+    }
+  ],
+  "retired_tests": []
+}

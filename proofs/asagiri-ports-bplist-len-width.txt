@@ -1,0 +1,5 @@
+    proof {
+        assert(marker & 0x0fu8 < 16u8) by (bit_vector);
+        lemma_one_shl(marker & 0x0fu8);
+    }
+    let nbytes = 1usize << (marker & 0x0f);

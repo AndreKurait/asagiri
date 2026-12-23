@@ -1,0 +1,5 @@
+        } else if !matches!(byte, b'0'..=b'9') {
+            proof {
+                lemma_field_rejected(bytes@, field as nat, index as int, value, any_digit);
+                lemma_bad_field(bytes@, field as nat);
+            }

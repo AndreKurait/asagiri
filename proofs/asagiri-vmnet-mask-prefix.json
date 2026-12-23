@@ -1,0 +1,115 @@
+{
+  "summary": "An IPv4 netmask gives a prefix exactly when it is p leading ones and then zeros with 1 <= p <= 30 (so /0, /31, /32 and masks with holes give none), and the mask of every prefix from 0 to 32 is 2^32 - 2^(32 - prefix), so the two round-trip.",
+  "sources": [
+    {
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs",
+      "signature": "pub(super) fn mask_to_prefix(mask: [u8; 4]) -> Option<u8> {",
+      "marker": "to"
+    },
+    {
+      "source": "crates/asagiri/src/daemon/vmnet/mask_from_prefix.rs",
+      "signature": "pub(super) fn mask_from_prefix(prefix: u8) -> u32 {",
+      "marker": "from"
+    }
+  ],
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "| u32::from(mask[3]);",
+      "file": "proofs/asagiri-vmnet-mask-prefix-be.txt",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "anchor": " {\n        if bits == u32::MAX << (32 - ones) {",
+      "file": "proofs/asagiri-vmnet-mask-prefix-loop.txt",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "anchor": "    if prefix == 0 {",
+      "file": "proofs/asagiri-vmnet-mask-prefix-from.txt",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_from_prefix.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "serve-slash-31",
+      "before": "ones <= 30",
+      "after": "ones <= 31",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "name": "skip-slash-1",
+      "before": "let mut ones: u32 = 1;",
+      "after": "let mut ones: u32 = 2;",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "name": "prefix-one-short",
+      "before": "return Some(ones as u8);",
+      "after": "return Some((ones - 1) as u8);",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "name": "skip-odd-lengths",
+      "before": "        ones += 1;",
+      "after": "        ones += 2;",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "name": "third-byte-ignored",
+      "before": "(u32::from(mask[2]) << 8)",
+      "after": "(u32::from(mask[2]) << 7)",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "name": "bytes-swapped",
+      "before": "(u32::from(mask[0]) << 24) | (u32::from(mask[1]) << 16)",
+      "after": "(u32::from(mask[1]) << 24) | (u32::from(mask[0]) << 16)",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "name": "slash-zero-one-bit",
+      "before": "{ 0 } else",
+      "after": "{ 1 } else",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_from_prefix.rs"
+    },
+    {
+      "name": "low-bit-set",
+      "before": "u32::MAX << (32 - u32::from(prefix))",
+      "after": "(u32::MAX << (32 - u32::from(prefix))) | 1",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_from_prefix.rs"
+    },
+    {
+      "name": "low-bits-instead",
+      "before": "u32::MAX << (32 - u32::from(prefix))",
+      "after": "u32::MAX >> (32 - u32::from(prefix))",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_from_prefix.rs"
+    },
+    {
+      "name": "low-bit-forced",
+      "before": "(u32::from(mask[1]) << 16)",
+      "after": "(u32::from(mask[1]) << 16) | 1",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_to_prefix.rs"
+    },
+    {
+      "name": "top-bit-dropped",
+      "before": "u32::MAX << (32 - u32::from(prefix))",
+      "after": "0x7fff_ffff << (32 - u32::from(prefix))",
+      "source": "crates/asagiri/src/daemon/vmnet/mask_from_prefix.rs"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::vmnet::tests::decodes_truncated_bsd_netmask_sockaddrs",
+      "covered_by": "asagiri-vmnet-parse-bsd-sockaddr-ipv4's octet clause gives 255.0.0.0, 255.255.255.0 and 255.255.255.252 for the three sockaddrs; mask_to_prefix's Some clause with its None clause and lemma_one_length give exactly 8, 24 and 30 (the main witnesses check these three masks)"
+    }
+  ]
+}

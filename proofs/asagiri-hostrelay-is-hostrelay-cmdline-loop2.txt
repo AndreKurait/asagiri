@@ -1,0 +1,16 @@
+    proof {
+        assert(HOSTRELAY@ =~= word());
+    }
+    while k < HOSTRELAY.len()
+        invariant
+            0 < end0 < cmdline@.len(),
+            start1 == end0 + 1,
+            field_end(cmdline@, 0) == end0,
+            field_end(cmdline@, start1 as int) == end1,
+            end1 <= cmdline@.len(),
+            end1 == start1 + 9,
+            HOSTRELAY@ == word(),
+            0 <= k <= 9,
+            forall|q: int| 0 <= q < k ==> #[trigger] cmdline@[start1 + q] == word()[q],
+        decreases 9 - k,
+    {

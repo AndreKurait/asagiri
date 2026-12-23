@@ -1,0 +1,21 @@
+{
+  "summary": "Leaving distrusted roots out keeps exactly the roots that no distrusted certificate matches, in their original order, for any deterministic match.",
+  "source": "crates/asagiri-image/src/roots/without_matching.rs",
+  "signature": "pub(super) fn without_matching<'a, T>(roots: &'a [T], distrusted: &[T], same: impl Fn(&T, &T) -> bool, kept: &mut Vec<&'a T>) {",
+  "minimum_verified": 5,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    while index < roots.len() {", "file": "proofs/image-roots-without-outer.txt"},
+    {"anchor": "        while j < distrusted.len() && !found {", "file": "proofs/image-roots-without-inner.txt"}
+  ],
+  "mutants": [
+    {"name": "keep-the-distrusted", "before": "if !found {", "after": "if found {"},
+    {"name": "skip-every-other-distrusted", "before": "j += 1;", "after": "j += 2;"},
+    {"name": "skip-the-first-root", "before": "let mut index = 0usize;", "after": "let mut index = 1usize;"},
+    {"name": "swap-match-arguments", "before": "same(&roots[index], &distrusted[j])", "after": "same(&distrusted[j], &roots[index])"},
+    {"name": "keep-the-wrong-root", "before": "kept.push(&roots[index]);", "after": "kept.push(&roots[0]);"},
+    {"name": "inverted-match", "before": "found = same(&roots[index], &distrusted[j]);", "after": "found = !same(&roots[index], &distrusted[j]);"},
+    {"name": "kept-twice", "before": "kept.push(&roots[index]);", "after": "kept.push(&roots[index]);\n            kept.push(&roots[index]);"}
+  ],
+  "retired_tests": []
+}

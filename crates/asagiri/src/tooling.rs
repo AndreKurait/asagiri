@@ -9,7 +9,14 @@ use serde_json::{Value, json};
 use crate::integrations::Permissions;
 use crate::local_api::{Client, Control, JSON_LIMIT};
 
-const LOG_LIMIT: usize = 32 * 1024;
+mod container_start;
+mod log_bytes;
+mod permission_gate;
+
+use container_start::container_start;
+use log_bytes::{LOG_LIMIT, LogFrameError, log_bytes};
+use permission_gate::{Denied, permission_gate};
+
 const NAMES: [(&str, &str); 10] = [
     ("asagiri_status", "Check engine availability, version, resource use and VM state."),
     ("asagiri_list_containers", "List containers. Environment values, commands and labels are excluded."),
@@ -69,9 +76,10 @@ pub fn call(client: &Client, authorize: &dyn Fn() -> io::Result<Permissions>, na
     let allowed = || -> Result<(), String> {
         control.check().map_err(|e| e.to_string())?;
         let p = authorize().map_err(|e| format!("cannot read integration permissions: {e}"))?;
-        if !p.enabled { return Err("Asagiri integration access is disabled. Enable this integration in Asagiri settings or its CLI command.".into()); }
-        if changes(name) && !p.allow_container_changes { return Err("Container changes are disabled. Enable Allow container changes first.".into()); }
-        Ok(())
+        permission_gate(p.enabled, p.allow_container_changes, changes(name)).map_err(|denied| match denied {
+            Denied::Disabled => "Asagiri integration access is disabled. Enable this integration in Asagiri settings or its CLI command.".to_string(),
+            Denied::ChangesDisabled => "Container changes are disabled. Enable Allow container changes first.".to_string(),
+        })
     };
     allowed()?;
     let request = |method: &str, path: &str, limit: usize, truncate: bool| {
@@ -171,36 +179,16 @@ fn integer(arguments: &Value, name: &str, default: u64, min: u64, max: u64) -> R
 
 fn container(arguments: &Value) -> Result<&str, String> {
     let value = arguments["container"].as_str().ok_or("container must be an ID or name")?;
-    let name = value.strip_prefix('/').unwrap_or(value);
-    if value.len() > 128 || !name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-    { return Err("invalid container ID or name".into()); }
-    Ok(name)
+    // the start is 0 or 1, after an ASCII `/`, so it is a char boundary
+    let start = container_start(value.as_bytes()).ok_or("invalid container ID or name")?;
+    Ok(&value[start..])
 }
 
 fn logs(body: &[u8], tty: bool, cut: bool) -> Result<(String, bool), String> {
-    let mut output = Vec::new();
-    let mut truncated = cut;
-    if tty { output.extend_from_slice(body); } else {
-        let mut rest = body;
-        while !rest.is_empty() {
-            if rest.len() < 8 {
-                if cut { break; }
-                return Err("engine returned an incomplete log frame".into());
-            }
-            if !matches!(rest[0], 1 | 2) || rest[1..4] != [0, 0, 0] { return Err("engine returned an invalid log frame".into()); }
-            let size = u32::from_be_bytes(rest[4..8].try_into().unwrap()) as usize;
-            rest = &rest[8..];
-            if size > rest.len() {
-                if !cut { return Err("engine returned an incomplete log frame".into()); }
-                output.extend_from_slice(rest);
-                break;
-            }
-            output.extend_from_slice(&rest[..size]);
-            rest = &rest[size..];
-        }
-    }
-    if output.len() > LOG_LIMIT { output.truncate(LOG_LIMIT); truncated = true; }
+    let (output, truncated) = log_bytes(body, tty, cut).map_err(|e| match e {
+        LogFrameError::Incomplete => "engine returned an incomplete log frame",
+        LogFrameError::Invalid => "engine returned an invalid log frame",
+    })?;
     Ok((String::from_utf8_lossy(&output).into_owned(), truncated))
 }
 

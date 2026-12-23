@@ -9,6 +9,14 @@
 //! Patterns, not parsing: it runs over any text (log lines, panic
 //! messages, macOS crash reports), so it errs towards taking out too much.
 
+// By path, so that asagiri-win, which mounts this file by #[path], finds it too.
+#[path = "redact/bearer_spans.rs"]
+mod bearer_spans;
+#[path = "redact/home_spans.rs"]
+mod home_spans;
+use bearer_spans::bearer_spans;
+use home_spans::home_spans;
+
 const MARK: &str = "[redacted]";
 
 #[derive(Debug, Default)]
@@ -71,12 +79,13 @@ fn is_word(b: u8) -> bool {
 }
 
 /// A key whose value is secret: `token`, `access_token`, `PASSWORD`,
-/// `client_secret`, `API-KEY`, `PGPASS`, docker's `auth`, `identitytoken`…
+/// `client_secret`, `API-KEY`, `PGPASS`, docker's `auth`, `identitytoken`,
+/// `privateKey`…
 fn sensitive(key: &str) -> bool {
     let k = key.trim_start_matches('-').to_ascii_lowercase().replace(['-', '.'], "_");
     matches!(k.as_str(), "auth" | "authorization" | "pass" | "pgpass")
         || k.ends_with("_pass")
-        || ["token", "password", "passwd", "passphrase", "secret", "apikey", "api_key", "access_key", "private_key", "credential", "crashreporterkey", "cookie", "session"].iter().any(|w| k.contains(w))
+        || ["token", "password", "passwd", "passphrase", "secret", "apikey", "api_key", "accesskey", "access_key", "privatekey", "private_key", "credential", "crashreporterkey", "cookie", "session"].iter().any(|w| k.contains(w))
 }
 
 /// The home folder as logs may write it. A Windows one (`C:\Users\Ada`) is
@@ -106,8 +115,9 @@ fn home_forms(home: &str) -> Vec<(String, bool)> {
     if home.starts_with('/') && home.len() > 1 { vec![(home.to_owned(), false)] } else { Vec::new() }
 }
 
-/// A PEM private key, whole; without its end line, everything after its
-/// start, since the rest of the key may be in there.
+/// A PEM private key (or an OpenPGP `PRIVATE KEY BLOCK`), whole; without
+/// its end line, everything after its start, since the rest of the key may
+/// be in there.
 fn private_keys(s: &str) -> String {
     const BEGIN: &str = "-----BEGIN ";
     const DASHES: &str = "-----";
@@ -116,7 +126,7 @@ fn private_keys(s: &str) -> String {
         let after = &rest[i + BEGIN.len()..];
         let Some(label_len) = after.find(DASHES) else { break };
         let label = &after[..label_len];
-        if !label.ends_with("PRIVATE KEY") {
+        if !(label.ends_with("PRIVATE KEY") || label.ends_with("PRIVATE KEY BLOCK")) {
             out.push_str(&rest[..i + BEGIN.len()]);
             rest = after;
             continue;
@@ -196,20 +206,14 @@ fn authorization(s: &str) -> String {
 /// `/Users/ada/x` → `~/x`, but not `/Users/adam`. `any_case` matches
 /// `c:\users\ADA` too.
 fn replace_home(s: &str, home: &str, any_case: bool) -> String {
-    // ASCII lower-casing keeps every byte where it was.
-    let (hay, needle) = if any_case { (s.to_ascii_lowercase(), home.to_ascii_lowercase()) } else { (s.to_owned(), home.to_owned()) };
+    // Each occurrence starts and ends where `home`'s characters do, so both
+    // ends are char boundaries.
     let mut out = String::with_capacity(s.len());
     let mut last = 0;
-    let mut from = 0;
-    while let Some(i) = hay[from..].find(&needle).map(|i| i + from) {
-        let end = i + needle.len();
-        let whole = s.as_bytes().get(end).is_none_or(|&b| !(is_word(b) || b == b'-' || b == b'.'));
-        if whole {
-            out.push_str(&s[last..i]);
-            out.push('~');
-            last = end;
-        }
-        from = end;
+    for i in home_spans(s.as_bytes(), home.as_bytes(), any_case) {
+        out.push_str(&s[last..i]);
+        out.push('~');
+        last = i + home.len();
     }
     out.push_str(&s[last..]);
     out
@@ -217,25 +221,13 @@ fn replace_home(s: &str, home: &str, any_case: bool) -> String {
 
 /// `Bearer <token>` (any case) → `Bearer [redacted]`.
 fn bearer(s: &str) -> String {
-    let lower = s.to_ascii_lowercase();
-    let b = s.as_bytes();
-    let token_byte = |c: u8| c.is_ascii_alphanumeric() || b"-._~+/=".contains(&c);
-    let (mut out, mut last, mut from) = (String::with_capacity(s.len()), 0, 0);
-    while let Some(i) = lower[from..].find("bearer").map(|i| i + from) {
-        let mut j = i + 6;
-        while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-            j += 1;
-        }
-        let start = j;
-        while j < b.len() && token_byte(b[j]) {
-            j += 1;
-        }
-        if (i == 0 || !is_word(b[i - 1])) && start > i + 6 && j - start >= 8 {
-            out.push_str(&s[last..start]);
-            out.push_str(MARK);
-            last = j;
-        }
-        from = j.max(i + 6);
+    // Every range starts after an ASCII blank and ends after ASCII token
+    // bytes, so both ends are char boundaries.
+    let (mut out, mut last) = (String::with_capacity(s.len()), 0);
+    for (start, end) in bearer_spans(s.as_bytes()) {
+        out.push_str(&s[last..start]);
+        out.push_str(MARK);
+        last = end;
     }
     out.push_str(&s[last..]);
     out
@@ -280,6 +272,14 @@ fn json_values(s: &str, q: &str) -> String {
                     from = last + q.len();
                     continue;
                 }
+                // The value is never closed (a body cut short): the rest of
+                // its line is the value; a JSON string holds no line break.
+                let end = s[start..].find(['\n', '\r']).map_or(s.len(), |n| start + n);
+                out.push_str(&s[last..start]);
+                out.push_str(MARK);
+                last = end;
+                from = end;
+                continue;
             }
             from = j;
             continue;
@@ -626,6 +626,16 @@ mod tests {
     }
 
     #[test]
+    fn pgp_private_key_blocks() {
+        // Put together here so the file itself holds no delimiter.
+        let label = ["PGP", "PRIVATE", "KEY", "BLOCK"].join(" ");
+        let key = format!("-----BEGIN {label}-----\nlQOYBGXyz0123\n-----END {label}-----");
+        assert_eq!(patterns(&format!("before {key} after")), "before [redacted] after");
+        let public = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQENBGXyz0123\n-----END PGP PUBLIC KEY BLOCK-----";
+        assert_eq!(patterns(public), public);
+    }
+
+    #[test]
     fn secret_flags() {
         assert_eq!(patterns("--password hunter2 --verbose"), "--password [redacted] --verbose");
         assert_eq!(patterns("login --token 'two words' x"), "login --token '[redacted]' x");
@@ -644,6 +654,12 @@ mod tests {
         for text in ["bypass=1", "compass=north", "passed=3", "MONKEY=1"] {
             assert_eq!(patterns(text), text);
         }
+    }
+
+    #[test]
+    fn camel_case_secret_keys() {
+        assert_eq!(patterns(r#"{"privateKey":"abc123"}"#), r#"{"privateKey":"[redacted]"}"#);
+        assert_eq!(patterns("accessKey=abc123"), "accessKey=[redacted]");
     }
 
     #[test]
@@ -749,5 +765,22 @@ mod tests {
     fn leaves_other_text_and_unicode_alone() {
         let text = "VM booted in 112 ms → 4 CPUs, café=ok, a = b";
         assert_eq!(patterns(text), text);
+    }
+
+    /// A body cut short inside a secret's value (an HTTP error keeps 200
+    /// characters of it) loses the rest of the text, not the redaction.
+    #[test]
+    fn a_json_value_cut_off_by_the_end_of_the_text_is_taken_out() {
+        assert_eq!(
+            patterns(r#"https://auth.example.com/token returned HTTP 500: {"token":"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOi"#),
+            r#"https://auth.example.com/token returned HTTP 500: {"token":"[redacted]"#
+        );
+        assert_eq!(patterns(r#"body="{\"secret\":\"abcdefghijkl"#), r#"body="{\"secret\":\"[redacted]"#);
+        assert_eq!(patterns(r#"{"token":"aaaa1111","n":1,"password":"bbbb2222"#), r#"{"token":"[redacted]","n":1,"password":"[redacted]"#);
+        // A cut value of any other key stays.
+        assert_eq!(patterns(r#"{"name":"webapp-unfinished"#), r#"{"name":"webapp-unfinished"#);
+        // In a whole report, only the rest of that line goes.
+        let report = "error: {\"token\":\"abcdefghijkl\n== Engine ==\nrunning: yes\r\nlast line";
+        assert_eq!(Redactor::new(None, Vec::new()).apply(report), "error: {\"token\":\"[redacted]\n== Engine ==\nrunning: yes\r\nlast line");
     }
 }

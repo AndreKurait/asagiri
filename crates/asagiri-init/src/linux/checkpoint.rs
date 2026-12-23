@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
@@ -27,11 +27,63 @@ mod volumes;
 mod writable;
 pub(super) use volumes::{FILESYSTEM_HOOK, run_filesystem_hook};
 
+/// Whether the daemon was started with `ASAGIRI_LIVE_CHECKPOINT=1`: on a
+/// Linux host this process has its environment, and a VM has it as a word of
+/// its kernel command line. Off otherwise, and then nothing here runs.
+pub(super) fn enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        if super::transport::is_host_process() {
+            std::env::var_os("ASAGIRI_LIVE_CHECKPOINT").is_some_and(|v| v == "1")
+        } else {
+            fs::read_to_string("/proc/cmdline").is_ok_and(|words| requested(&words))
+        }
+    })
+}
+
+fn requested(cmdline: &str) -> bool {
+    cmdline.split_ascii_whitespace().any(|word| word == "asagiri.live_checkpoint=1")
+}
+
+/// The requests of this feature, all refused while it is off.
+pub(super) fn is_request(message: &asagiri_proto::Msg<'_>) -> bool {
+    use asagiri_proto::Msg;
+    matches!(message, Msg::GuestPlatformQuery | Msg::CheckpointCreate(_) | Msg::CheckpointList { .. } | Msg::CheckpointMountQuery { .. }
+        | Msg::CheckpointVerifyReceiver { .. } | Msg::CheckpointInstallProcess { .. } | Msg::CheckpointRestoreInput { .. }
+        | Msg::CheckpointFenceReceiver { .. } | Msg::CheckpointActivateGroup(_) | Msg::CheckpointRetireSource { .. })
+}
+
+/// A new file only root can read: what a checkpoint holds is process memory
+/// and container data. Its folder is private too; this does not rely on it.
+fn create_private(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(path)
+}
+
+/// Puts the bundled tar and gzip, which CRIU runs by name, and their
+/// libraries at the paths they were built for in the VM's own root.
+pub(super) fn link_helpers() -> io::Result<()> {
+    let helpers = Path::new("/bundle/helpers");
+    if !helpers.is_dir() { return Ok(()); }
+    for dir in ["bin", "usr", "lib64"] {
+        if helpers.join(dir).is_dir() { std::os::unix::fs::symlink(helpers.join(dir), Path::new("/").join(dir))?; }
+    }
+    for entry in fs::read_dir(helpers.join("lib"))? {
+        let name = entry?.file_name();
+        if name != "modules" { std::os::unix::fs::symlink(helpers.join("lib").join(&name), Path::new("/lib").join(name))?; }
+    }
+    Ok(())
+}
+
 const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
 pub(super) fn verify_receiver(containers: &Path, run: &super::container::Process, name: &str, destinations: asagiri_proto::StrList<'_>) -> io::Result<()> {
     restore_mounts::external_mounts(containers, &run.id, run.pid, name, destinations)?;
-    if run.awaiting_checkpoint_restore {
+    if run.checkpoint.awaiting_restore {
         let images = containers.join(&run.id).join("checkpoints").join(name);
         let network: serde_json::Value = receive::manifest(&images.join("network.json"))?;
         if let Some(external) = network.get("externalNetwork") {
@@ -333,7 +385,7 @@ impl Capture {
     }
 
     pub(super) fn start(runtime: &Runtime, run: &super::container::Process, group: &Path, containers: &Path, spec: asagiri_proto::CheckpointSpec<'_>, input: CheckpointInput<'_>, busy: impl Fn(&str) -> bool) -> io::Result<Self> {
-        if run.awaiting_checkpoint_restore {
+        if run.checkpoint.awaiting_restore {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "receiver is waiting for checkpoint restore"));
         }
         let name = spec.name;
@@ -357,11 +409,11 @@ impl Capture {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        DirBuilder::new().mode(0o700).create(&staging)?;
+        create_private_dir(&staging)?;
         let start = || {
             let queued = if run.tty { None } else { stdio::queued_input(input.queued)? };
             stdio::capture(&staging, run, input.close_when_drained)?;
-            if !spec.network.is_empty() { fs::write(staging.join("network.json"), spec.network)?; }
+            if !spec.network.is_empty() { create_private(&staging.join("network.json"))?.write_all(spec.network.as_bytes())?; }
             let mut command = runtime.command();
             command.env_remove("ASAGIRI_CHECKPOINT_REPLAY_FILE").env_remove("ASAGIRI_CHECKPOINT_REPLAY_OFFSET");
             let replay = input.replay.map(|r| r.snapshot(&mut command)).transpose()?.flatten();
@@ -449,8 +501,8 @@ fn dump(mut command: Command, run: &super::container::Process, group: &Path, ima
         let inode = private_bridge_namespace(run)?.metadata()?.ino();
         command.arg("--external").arg(format!("net[{inode}]:{}", asagiri_proto::CHECKPOINT_NETNS));
     }
-    network_files::prepare(&mut command, &run.network_files_dir);
-    writable::prepare(images, &run.image_layers)?;
+    network_files::prepare(&mut command, &run.checkpoint.network_files_dir);
+    writable::prepare(images, &run.checkpoint.image_layers)?;
     command.env("ASAGIRI_CHECKPOINT_CONTAINER_DIR", container_dir);
     volumes::prepare(&mut command, images, mounts)?;
     command.spawn()
@@ -459,6 +511,40 @@ fn dump(mut command: Command, run: &super::container::Process, group: &Path, ima
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_exact_kernel_word_turns_it_on() {
+        assert!(requested("console=hvc0 asagiri.live_checkpoint=1 quiet\n"));
+        for off in ["", "console=hvc0", "asagiri.live_checkpoint", "asagiri.live_checkpoint=0", "asagiri.live_checkpoint=10", "xasagiri.live_checkpoint=1"] {
+            assert!(!requested(off), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn every_checkpoint_request_is_known_as_one() {
+        use asagiri_proto::{Msg, decode, kind};
+        // Kinds the daemon sends; the replies between them are not requests.
+        let replies = [kind::CHECKPOINTS, kind::CHECKPOINT_RESULT, kind::GUEST_PLATFORM, kind::CHECKPOINT_MOUNTS, kind::CHECKPOINT_RESTORED];
+        for k in kind::CHECKPOINT_CREATE..=kind::CHECKPOINT_RETIRE_SOURCE {
+            // A header, then enough zero bytes for any of them: empty strings and lists.
+            let mut frame = vec![0; 80];
+            frame[4..6].copy_from_slice(&k.to_le_bytes());
+            let Ok(message) = decode(&frame) else { panic!("kind {k} does not decode") };
+            assert_eq!(is_request(&message), !replies.contains(&k), "kind {k}");
+        }
+        assert!(!is_request(&Msg::Shutdown));
+    }
+
+    #[test]
+    fn what_a_capture_writes_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("asagiri-checkpoint-private-{}", std::process::id()));
+        create_private_dir(&dir).unwrap();
+        create_private(&dir.join("file")).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(dir.join("file")).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn checkpoint_mounts_use_only_exact_mountpoints() {

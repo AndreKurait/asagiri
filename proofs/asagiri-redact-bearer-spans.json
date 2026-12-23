@@ -1,0 +1,103 @@
+{
+  "summary": "The token ranges redact takes out after Bearer are, for every byte string, exactly those of a left-to-right scan for bearer in any ASCII case not after a letter, digit or '_', then one or more spaces or tabs, then a run of at least 8 bytes of [A-Za-z0-9-._~+/=], resuming after each run; each range is in bounds, a whole run after a blank, and the ranges are ordered with gaps.",
+  "source": "crates/asagiri/src/diag/redact/bearer_spans.rs",
+  "signature": "pub(super) fn bearer_spans(b: &[u8]) -> Vec<(usize, usize)> {",
+  "minimum_verified": 9,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut out = Vec::new();",
+      "file": "proofs/asagiri-redact-bearer-spans-start.txt"
+    },
+    {
+      "anchor": "    while i < b.len() {",
+      "file": "proofs/asagiri-redact-bearer-spans-loop.txt"
+    },
+    {
+      "anchor": "            let mut j = i + 6;",
+      "file": "proofs/asagiri-redact-bearer-spans-word.txt"
+    },
+    {
+      "anchor": ") {\n                j += 1;\n            }\n            let start = j;",
+      "file": "proofs/asagiri-redact-bearer-spans-blanks.txt"
+    },
+    {
+      "anchor": ") {\n                j += 1;\n            }\n            if (",
+      "file": "proofs/asagiri-redact-bearer-spans-run.txt"
+    },
+    {
+      "anchor": "            i = j;",
+      "file": "proofs/asagiri-redact-bearer-spans-next.txt"
+    },
+    {
+      "anchor": "            i += 1;",
+      "file": "proofs/asagiri-redact-bearer-spans-skip.txt"
+    },
+    {
+      "anchor": "    }\n    out",
+      "file": "proofs/asagiri-redact-bearer-spans-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "seven-byte-token-taken",
+      "before": "j - start >= 8",
+      "after": "j - start >= 7"
+    },
+    {
+      "name": "no-blank-needed",
+      "before": "start > i + 6",
+      "after": "start >= i + 6"
+    },
+    {
+      "name": "word-byte-before-ignored",
+      "before": "(i == 0 || !matches!",
+      "after": "(true || !matches!"
+    },
+    {
+      "name": "tab-not-blank",
+      "before": "|| b[j] == b'\\t')",
+      "after": "|| b[j] == b'\\n')"
+    },
+    {
+      "name": "upper-case-b-missed",
+      "before": "(b[i] | 0x20) == b'b'",
+      "after": "b[i] == b'b'"
+    },
+    {
+      "name": "tilde-not-token",
+      "before": "| b'~' | b'+'",
+      "after": "| b'+'"
+    },
+    {
+      "name": "last-letter-wrong",
+      "before": "(b[i + 5] | 0x20) == b'r'",
+      "after": "(b[i + 5] | 0x20) == b's'"
+    },
+    {
+      "name": "space-not-blank",
+      "before": "(b[j] == b' ' ||",
+      "after": "(b[j] == b'_' ||"
+    },
+    {
+      "name": "review-range-end-one-short",
+      "before": "out.push((start, j));",
+      "after": "out.push((start, j - 1));"
+    },
+    {
+      "name": "review-third-letter-fold-too-wide",
+      "before": "(b[i + 2] | 0x20) == b'a'",
+      "after": "(b[i + 2] | 0x21) == b'a'"
+    }
+  ],
+  "retired_tests": []
+}

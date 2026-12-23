@@ -1,0 +1,4 @@
+        Some((r, p)) => {
+            proof {
+                lemma_size(p);
+            }

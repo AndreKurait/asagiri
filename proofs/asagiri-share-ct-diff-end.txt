@@ -1,0 +1,7 @@
+    }
+    proof {
+        if diff == 0 {
+            assert(a@ =~= b@);
+        }
+    }
+    diff

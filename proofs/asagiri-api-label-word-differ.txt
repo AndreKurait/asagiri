@@ -1,0 +1,6 @@
+        if lower != word[index] {
+            proof {
+                assert(lowered(key@)[index as int] != word@[index as int]);
+                assert(!starts(lowered(key@), word@.push(0x2eu8)));
+            }
+            return false;

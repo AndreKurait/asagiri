@@ -1,0 +1,8 @@
+    while index < words.len()
+        invariant
+            0 <= index <= 12,
+            words@.len() == 12,
+            words@ == unlink_words(seq, status),
+            wire(words@.subrange(0, index as int), m@),
+        decreases 12 - index,
+    {

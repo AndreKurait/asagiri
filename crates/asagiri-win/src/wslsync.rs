@@ -6,6 +6,18 @@
 use std::path::Path;
 use std::sync::{Mutex, TryLockError};
 
+// Proved for every input by proofs/win-wslsync-sh-quote.
+mod sh_quote;
+pub(crate) use sh_quote::sh_quote;
+// Whether a name is one WSL distro name; proved for every input by
+// proofs/win-wslsync-valid-distro-name.
+mod valid_distro_name;
+pub(crate) use valid_distro_name::valid_distro_name;
+// Standard base64 for `base64 -d` in WSL; proved for every input by
+// proofs/win-wslsync-base64.
+mod base64_text;
+use base64_text::base64;
+
 /// Asagiri Linux's own files, as this version has them.
 const ASAGIRI_START: &str = include_str!("../../../contrib/wsl/asagiri-linux/asagiri-start");
 const WSL_CONF: &str = include_str!("../../../contrib/wsl/asagiri-linux/wsl.conf");
@@ -25,10 +37,12 @@ pub fn sync_script(from: &Path, root: &str, asagiri_linux: bool) -> String {
     let mut s = format!(
         "d=/tmp/asagiri-sync.$$; trap 'rm -f $d.*' EXIT; c=0; \
          fail() {{ echo \"$1\" >&2; exit 1; }}; \
-         put() {{ cmp -s \"$1\" \"$2\" && return 0; cp -f \"$1\" \"$2.new.$$\" && chmod \"$3\" \"$2.new.$$\" && mv -f \"$2.new.$$\" \"$2\" && c=1 || {{ rm -f \"$2.new.$$\"; fail \"could not put $2 into WSL\"; }}; }}; \
-         put \"$(wslpath -a {})\" {bin}/asagiri 755; put \"$(wslpath -a {})\" {bin}/asagiri-init 755; ",
+         put() {{ [ ! -L \"$2\" ] && cmp -s \"$1\" \"$2\" && return 0; cp -f \"$1\" \"$2.new.$$\" && chmod \"$3\" \"$2.new.$$\" && mv -f \"$2.new.$$\" \"$2\" && c=1 || {{ rm -f \"$2.new.$$\"; fail \"could not put $2 into WSL\"; }}; }}; \
+         put \"$(wslpath -a {})\" {bin}/asagiri 755; put \"$(wslpath -a {})\" {bin}/asagiri-init 755; \
+         f_forge=\"$(wslpath -a {})\"; if [ -f \"$f_forge\" ]; then put \"$f_forge\" {bin}/asagiri-forge 755; elif [ ! -e {bin}/asagiri-forge ] && [ ! -L {bin}/asagiri-forge ]; then ln -s asagiri {bin}/asagiri-forge && c=1; fi; ",
         win("asagiri"),
-        win("asagiri-init")
+        win("asagiri-init"),
+        win("asagiri-forge")
     );
     if asagiri_linux {
         // As base64, decoded there: the newlines, quotes and `$` of a
@@ -58,8 +72,9 @@ fn boot_command() -> &'static str {
 /// spaces, a `#` comment, or the `\r` of a file saved with CRLF
 /// ([[:space:]] has it). On one line, with no backslash, as the rest of
 /// the script.
-const BOOT_AWK: &str = "function key(l) { sub(/#.*/, \"\", l); gsub(/[[:space:]]/, \"\", l); return l } \
+const BOOT_AWK: &str = "function key(l) { if (NR == 1) sub(/^\u{feff}/, \"\", l); sub(/[#;].*/, \"\", l); gsub(/[[:space:]]/, \"\", l); return tolower(l) } \
      function flush() { if (boot && !done) { print want; done = 1 } } \
+     NR == 1 { sub(/^\u{feff}/, \"\") } \
      substr(key($0), 1, 1) == \"[\" { flush(); boot = key($0) == \"[boot]\"; print; next } \
      boot && index(key($0), \"command=\") == 1 { if (!done) { print want; done = 1 } next } \
      { print } \
@@ -103,23 +118,6 @@ impl CatchUp {
     }
 }
 
-/// `s` as one sh word.
-pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = c.iter().enumerate().fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
-        for i in 0..4 {
-            out.push(if i <= c.len() { char::from(ABC[(n >> (18 - 6 * i) & 63) as usize]) } else { '=' });
-        }
-    }
-    out
-}
-
 /// wsl.exe's arguments to run `script` with sh as root in `distro`. With
 /// `-e` (`--exec`), not `--`: after `--` wsl.exe hands the rest of its
 /// command line to the distro's login shell, which expands the script's
@@ -129,13 +127,12 @@ pub fn wsl_sh<'a>(distro: &'a str, script: &'a str) -> [&'a str; 8] {
     ["-d", distro, "-u", "root", "-e", "sh", "-c", script]
 }
 
-/// Whether `name` is a valid single-component WSL distro name.
-pub fn valid_distro_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains(['/', '\\', '\0'])
-        && !name.bytes().any(|b| b.is_ascii_control())
+/// Decodes `wsl.exe` output (UTF-16LE with or without BOM, or UTF-8),
+/// dropping any leading BOM and NUL bytes, through the one decoder in
+/// crate::wsl_text.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wsl_text(bytes: &[u8]) -> String {
+    crate::wsl_text::decode(bytes).trim_start_matches('\u{feff}').replace('\0', "")
 }
 
 /// Parses `wsl.exe --list --quiet` output into user distros eligible for WSL
@@ -185,6 +182,107 @@ pub fn encode_enabled_distros(distros: &[String], pending: &[String]) -> Vec<u8>
     serde_json::to_vec_pretty(&serde_json::json!({ "distros": distros, "pendingDisable": pending })).unwrap_or_default()
 }
 
+/// Why Asagiri's WSL 2 storage filesystem (`/` or `/var/lib/asagiri`) is read-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WslReadOnly {
+    /// Linux ext4 aborted its journal (`errors=remount-ro`) and added `emergency_ro`.
+    EmergencyRo,
+    /// Mounted read-only (`ro`).
+    ReadOnly,
+}
+
+impl WslReadOnly {
+    fn merge(self, other: Self) -> Self {
+        if self == Self::EmergencyRo || other == Self::EmergencyRo {
+            Self::EmergencyRo
+        } else {
+            Self::ReadOnly
+        }
+    }
+}
+
+fn unescape_proc_mount_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1..i + 4].iter().all(|b| (b'0'..=b'7').contains(b))
+        {
+            let val = ((bytes[i + 1] - b'0') << 6) | ((bytes[i + 2] - b'0') << 3) | (bytes[i + 3] - b'0');
+            out.push(val);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_mount_opts(opts: &str) -> Option<WslReadOnly> {
+    let mut ro = false;
+    for opt in opts.split(',') {
+        match opt.trim() {
+            "emergency_ro" => return Some(WslReadOnly::EmergencyRo),
+            "ro" => ro = true,
+            _ => {}
+        }
+    }
+    ro.then_some(WslReadOnly::ReadOnly)
+}
+
+fn mount_for_target(proc_mounts: &str, target: &str) -> Option<WslReadOnly> {
+    let mut best: Option<(usize, Option<WslReadOnly>)> = None;
+    for line in proc_mounts.lines() {
+        let mut f = line.split_whitespace();
+        let (Some(_spec), Some(mp_raw), Some(_fstype), Some(opts)) = (f.next(), f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let mp = unescape_proc_mount_path(mp_raw);
+        let mp_norm = {
+            let t = mp.trim_end_matches('/');
+            if t.is_empty() { "/" } else { t }
+        };
+        let covers = mp_norm == "/"
+            || target == mp_norm
+            || (target.starts_with(mp_norm) && target.as_bytes().get(mp_norm.len()) == Some(&b'/'));
+        if covers && best.is_none_or(|(len, _)| mp_norm.len() >= len) {
+            best = Some((mp_norm.len(), parse_mount_opts(opts)));
+        }
+    }
+    best.and_then(|(_, kind)| kind)
+}
+
+/// Checks `/proc/mounts` text from Asagiri's WSL distro for `/` or `/var/lib/asagiri`
+/// mounted read-only (`ro` or ext4 `emergency_ro`, #768).
+pub fn parse_wsl_readonly_mounts(proc_mounts: &str) -> Option<WslReadOnly> {
+    match (mount_for_target(proc_mounts, "/"), mount_for_target(proc_mounts, "/var/lib/asagiri")) {
+        (Some(a), Some(b)) => Some(a.merge(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
+/// Formats an actionable recovery message naming `vhdx_path` when known.
+pub fn wsl_readonly_message(kind: WslReadOnly, vhdx_path: Option<&Path>) -> String {
+    let state = match kind {
+        WslReadOnly::EmergencyRo => "was remounted read-only by Linux (emergency_ro)",
+        WslReadOnly::ReadOnly => "is mounted read-only (emergency_ro)",
+    };
+    let vhdx = vhdx_path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| r"<path>\ext4.vhdx".to_owned());
+    format!(
+        "Asagiri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
+         To recover: 1) run `wsl --shutdown` in PowerShell; \
+         2) attach the disk bare with `wsl --mount \"{vhdx}\" --vhd --bare`; \
+         3) from another Linux distro in WSL, find the device with `lsblk` and run `sudo e2fsck -f -y -D /dev/<disk>`, then `wsl --unmount`; \
+         or move/recreate storage in Settings -> Storage."
+    )
+}
+
 /// SHA-256 of `"asagiri"`, used by the Docker CLI for `~/.docker/contexts/meta/<hash>/meta.json`.
 const ASAGIRI_CONTEXT_HASH: &str = "bd307c5353f0c43cbcaff76bb185bb7b0bdf9522a9beed5c276499d62f9aa4f9";
 
@@ -206,6 +304,7 @@ const PASSWD_AWK: &str = "def != \"\" && $1 == def && $3 != 0 && $4 ~ /^[0-9]+$/
 ///    unless `/var/run/docker.sock` belongs to a running `dockerd` inside `distro`,
 ///    and writes the `asagiri` Docker context for the default user.
 /// 4. Prints the numeric GID on stdout.
+///
 /// `root` is `""` in production and a stand-in directory in unit tests.
 pub fn wsl_enable_script(distro: &str, root: &str) -> String {
     let bind_root = sh_quote(&format!("{root}/mnt/wsl/asagiri/roots/{distro}"));
@@ -251,10 +350,20 @@ pub fn wsl_enable_script(distro: &str, root: &str) -> String {
          fi; \
          vr={var_run}; mkdir -p \"$vr\" || exit 1; \
          if [ ! -e \"$vr/docker.sock\" ] && [ ! -L \"$vr/docker.sock\" ]; then ln -s {sock_target} \"$vr/docker.sock\" || exit 1; fi; \
-         if [ -n \"$uhome\" ] && [ -d {host_prefix}\"$uhome\" ]; then \
-           cdir={host_prefix}\"$uhome/.docker/contexts/meta/{ASAGIRI_CONTEXT_HASH}\"; \
-           mkdir -p \"$cdir\" 2>/dev/null && printf %s {} | base64 -d >\"$cdir/meta.json\" 2>/dev/null; \
-           [ -n \"$uuid\" ] && [ -n \"$ugid\" ] && chown -R \"$uuid:$ugid\" {host_prefix}\"$uhome/.docker\" 2>/dev/null || true; \
+         if [ -n \"$uhome\" ] && [ -d {host_prefix}\"$uhome\" ] && [ ! -L {host_prefix}\"$uhome/.docker\" ]; then \
+           dctx={host_prefix}\"$uhome/.docker/contexts\"; \
+           if [ -L \"$dctx\" ]; then \
+             dt=$(readlink \"$dctx\" 2>/dev/null || true); \
+             case \"$dt\" in */mnt/*) \
+               tmp=\"$dctx.asagiri.$$\"; rm -rf \"$tmp\"; mkdir -p \"$tmp\" && cp -r \"$dctx/.\" \"$tmp/\" 2>/dev/null || true; \
+               rm -f \"$dctx\" && mv \"$tmp\" \"$dctx\" ;; \
+             esac; \
+           fi; \
+           if [ ! -L \"$dctx\" ]; then \
+             cdir=\"$dctx/meta/{ASAGIRI_CONTEXT_HASH}\"; \
+             mkdir -p \"$cdir\" 2>/dev/null && printf %s {} | base64 -d >\"$cdir/meta.json\" 2>/dev/null; \
+             [ -n \"$uuid\" ] && [ -n \"$ugid\" ] && chown -R \"$uuid:$ugid\" {host_prefix}\"$uhome/.docker\" 2>/dev/null || true; \
+           fi; \
          fi; \
          echo \"$gid\"",
         sh_quote(DEFAULT_USER_AWK),
@@ -327,19 +436,26 @@ mod tests {
         assert_eq!(read("etc/wsl.conf"), format!("[boot]\nsystemd = false\n\n{want}\n[user]\ndefault = root\n[automount]\noptions = metadata\n"));
         let mode = |p: &str| std::fs::metadata(root.join(p)).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode("usr/local/bin/asagiri"), mode("usr/local/bin/asagiri-start"), mode("etc/wsl.conf")), (0o755, 0o755, 0o644));
-        // No temp file left behind.
+        // No temp file left behind, and multicall asagiri-forge symlink created when not bundled.
         let left: Vec<_> = std::fs::read_dir(root.join("usr/local/bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left.len(), 3, "{left:?}");
+        assert_eq!(left.len(), 4, "{left:?}");
+        assert_eq!(std::fs::read_link(root.join("usr/local/bin/asagiri-forge")).unwrap(), std::path::Path::new("asagiri"));
+        assert!(std::fs::symlink_metadata(root.join("usr/local/bin/kfg")).is_err(), "no kfg alias");
         // Everything is this version's now: nothing copied.
         let out = run();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "");
-        // Ubuntu's: the binaries only.
+        // Ubuntu's: the binaries only, including bundled asagiri-forge when present.
         std::fs::write(from.join("asagiri"), "newer asagiri").unwrap();
+        std::fs::write(from.join("asagiri-forge"), "bundled forge").unwrap();
         std::fs::write(root.join("usr/local/bin/asagiri-start"), "keep").unwrap();
         let out = Command::new("sh").args(["-c", &sync_script(&from, &root.to_string_lossy(), false)]).env("PATH", &path).output().unwrap();
         assert!(out.status.success());
-        assert_eq!((read("usr/local/bin/asagiri").as_str(), read("usr/local/bin/asagiri-start").as_str()), ("newer asagiri", "keep"));
+        assert_eq!(
+            (read("usr/local/bin/asagiri").as_str(), read("usr/local/bin/asagiri-forge").as_str(), read("usr/local/bin/asagiri-start").as_str()),
+            ("newer asagiri", "bundled forge", "keep")
+        );
+        assert_eq!(mode("usr/local/bin/asagiri-forge"), 0o755);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -386,6 +502,16 @@ mod tests {
         assert_eq!(run(Some("[boot] # Asagiri's\ncommand=/old # mine\n")), format!("[boot] # Asagiri's\n{want}\n"));
         // A commented-out command is left, and one added.
         assert_eq!(run(Some("[boot]\n# command = /off\n")), format!("[boot]\n# command = /off\n{want}\n"));
+        // Case-insensitive [Boot]/Command, UTF-8 BOM, and ';' comments.
+        assert_eq!(run(Some("[Boot]\nCommand = /old\nsystemd = false\n")), format!("[Boot]\n{want}\nsystemd = false\n"));
+        assert_eq!(
+            run(Some("\u{feff}[BOOT]\nCOMMAND = /old\n[automount]\noptions = metadata;umask=22\n")),
+            format!("[BOOT]\n{want}\n[automount]\noptions = metadata;umask=22\n")
+        );
+        assert_eq!(
+            run(Some("; [boot]\n[boot] ; header\n; command = /off\ncommand = /old ; inline\n")),
+            format!("; [boot]\n[boot] ; header\n; command = /off\n{want}\n")
+        );
         assert_eq!(run(None), format!("[boot]\n{want}\n"));
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
@@ -410,7 +536,33 @@ mod tests {
     /// is Windows' quoting, not sh's.
     #[test]
     fn the_script_has_no_backslash() {
+        assert!(!ASAGIRI_START.contains('\\'));
         assert!(!sync_script(Path::new("C:/Users/x/AppData/Local/Asagiri"), "", true).contains('\\'));
+    }
+
+    #[test]
+    fn asagiri_start_refuses_emergency_ro_with_clean_recovery_message() {
+        let dir = std::env::temp_dir().join(format!("asagiri-start-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mounts = dir.join("mounts");
+        std::fs::write(
+            &mounts,
+            "/dev/sdd / ext4 rw,relatime,discard,errors=remount-ro,data=ordered,emergency_ro 0 0\ntmpfs /run tmpfs rw,nosuid,nodev,mode=755 0 0\n",
+        )
+        .unwrap();
+        let out = Command::new("sh")
+            .args(["-c", ASAGIRI_START])
+            .env("ASAGIRI_PROC_MOUNTS", &mounts)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("Asagiri's WSL2 disk (ext4.vhdx) was remounted read-only by Linux (emergency_ro)"), "{err}");
+        assert!(err.contains("wsl --shutdown") && err.contains("wsl --mount") && err.contains("e2fsck -f -y -D"), "{err}");
+        assert!(err.contains("Settings -> Storage"), "{err}");
+        assert!(!err.contains(r"'\''") && !err.contains('\x1b'), "unescaped quotes or control chars leaked: {err:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An engine older than this app is restarted once: not again after
@@ -461,25 +613,11 @@ mod tests {
         assert!(first.join().unwrap());
     }
 
-    #[test]
-    fn base64_as_base64_d_reads_it() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foob"), "Zm9vYg==");
-    }
-
     /// sh runs the script itself (-e), not the distro's login shell (--),
     /// which would expand its `$` first.
     #[test]
     fn runs_sh_itself() {
         assert_eq!(wsl_sh("asagiri", "echo $$"), ["-d", "asagiri", "-u", "root", "-e", "sh", "-c", "echo $$"]);
-    }
-
-    #[test]
-    fn quotes_one_word() {
-        assert_eq!(sh_quote("C:/Users/O'Neil/x"), r"'C:/Users/O'\''Neil/x'");
     }
 
     #[test]
@@ -507,6 +645,8 @@ mod tests {
     fn wsl_integration_scripts_have_no_backslash() {
         assert!(!wsl_enable_script("Ubuntu", "").contains('\\'));
         assert!(!wsl_disable_script("Ubuntu", "").contains('\\'));
+        assert_eq!(ASAGIRI_CONTEXT_HASH.len(), 64);
+        assert!(ASAGIRI_CONTEXT_HASH.starts_with("bd307c5353f0c43c"));
     }
 
     #[test]
@@ -582,7 +722,34 @@ mod tests {
         }
         std::fs::remove_file(socket).unwrap();
 
-        // 4. When a live dockerd owns /var/run/docker.sock, enable leaves it untouched.
+        // 4. When Docker Desktop symlinked ~/.docker/contexts -> /mnt/c/Users/<WinUser>/.docker/contexts,
+        //    enable materializes a local Linux contexts dir instead of overwriting Windows's npipe asagiri context.
+        let win_ctx = root.join("mnt/c/Users/Alice/.docker/contexts");
+        let win_asagiri = win_ctx.join("meta").join(ASAGIRI_CONTEXT_HASH);
+        let win_colima = win_ctx.join("meta/colima-hash");
+        std::fs::create_dir_all(&win_asagiri).unwrap();
+        std::fs::create_dir_all(&win_colima).unwrap();
+        let win_meta_json = r#"{"Name":"asagiri","Endpoints":{"docker":{"Host":"npipe:////./pipe/asagiri"}}}"#;
+        std::fs::write(win_asagiri.join("meta.json"), win_meta_json).unwrap();
+        std::fs::write(win_colima.join("meta.json"), r#"{"Name":"colima"}"#).unwrap();
+        let linux_ctx = root.join("home/alice/.docker/contexts");
+        std::fs::remove_dir_all(&linux_ctx).unwrap();
+        std::os::unix::fs::symlink(&win_ctx, &linux_ctx).unwrap();
+        let out = Command::new("sh").args(["-c", &enable]).env("PATH", &path).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            std::fs::read_to_string(win_asagiri.join("meta.json")).unwrap(),
+            win_meta_json,
+            "Windows npipe asagiri context must not be overwritten through a /mnt/* symlink"
+        );
+        assert!(!std::fs::symlink_metadata(&linux_ctx).unwrap().file_type().is_symlink());
+        assert!(linux_ctx.join("meta/colima-hash/meta.json").is_file(), "existing contexts are preserved");
+        let linux_asagiri = std::fs::read_to_string(linux_ctx.join("meta").join(ASAGIRI_CONTEXT_HASH).join("meta.json")).unwrap();
+        assert!(linux_asagiri.contains("/mnt/wsl/asagiri/sockets/NixOS/docker.sock"), "{linux_asagiri}");
+        let out = Command::new("sh").args(["-c", &disable]).env("PATH", &path).output().unwrap();
+        assert!(out.status.success());
+
+        // 5. When a live dockerd owns /var/run/docker.sock, enable leaves it untouched.
         let own_sock = root.join("var/run/docker.sock");
         let _listener = UnixListener::bind(&own_sock).unwrap();
         std::fs::write(root.join("var/run/docker.pid"), std::process::id().to_string()).unwrap();
@@ -595,5 +762,137 @@ mod tests {
         assert!(own_sock.exists(), "running dockerd socket must not be removed on disable");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// install.sh's unit is the Linux package's (packaging/linux/asagiri.service)
+    /// on Asagiri's WSL socket, which stays the daemon's home socket that
+    /// asagiri-win's bridge reads (serve.rs), with the `asagiri` group only.
+    #[test]
+    fn wsl_install_sh_unit_matches_linux_host() {
+        const WSL_SOCK: &str = "/var/lib/asagiri-daemon/.asagiri/run/docker.sock";
+        let dir = std::env::temp_dir().join(format!("asagiri-wsl-install-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (bundle, root, tools) = (dir.join("bundle"), dir.join("root"), dir.join("tools"));
+        for d in [
+            &bundle,
+            &root.join("etc"),
+            &root.join("run/systemd/system"),
+            &tools,
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::fs::copy(repo_root.join("contrib/wsl/install.sh"), bundle.join("install.sh")).unwrap();
+        let cli_log = dir.join("cli-calls.log");
+        std::fs::write(
+            bundle.join("asagiri"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = install-cli ]; then\n  echo \"$*\" >> '{}'\n  mkdir -p '{}' '{}'\n  ln -sfn '{}' '{}'\n  ln -sfn '{}' '{}'\n  ln -sfn '{}' '{}'\n  exit 0\nfi\nexit 0\n",
+                cli_log.display(),
+                root.join("usr/local/lib/asagiri/cli/bin").display(),
+                root.join("usr/local/lib/asagiri/cli/cli-plugins").display(),
+                root.join("usr/local/lib/asagiri/cli/docker").display(),
+                root.join("usr/local/bin/docker").display(),
+                root.join("usr/local/lib/asagiri/cli/cli-plugins/docker-compose").display(),
+                root.join("usr/local/lib/docker/cli-plugins/docker-compose").display(),
+                root.join("usr/local/lib/asagiri/cli/cli-plugins/docker-buildx").display(),
+                root.join("usr/local/lib/docker/cli-plugins/docker-buildx").display(),
+            ),
+        )
+        .unwrap();
+        std::fs::write(bundle.join("asagiri-init"), "#!/bin/sh\nexit 0\n").unwrap();
+        for b in ["install.sh", "asagiri", "asagiri-init"] {
+            std::fs::set_permissions(bundle.join(b), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let sysctl_log = dir.join("systemctl.log");
+        std::fs::write(
+            tools.join("systemctl"),
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", sysctl_log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(tools.join("systemctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap_or_default());
+
+        // 1. `install.sh` with `asagiri` group matches `packaging/linux/asagiri.service` directive-for-directive.
+        std::fs::write(root.join("etc/group"), "root:x:0:\nasagiri:x:990:\n").unwrap();
+        let out = Command::new("sh")
+            .arg(bundle.join("install.sh"))
+            .env("PATH", &path)
+            .env("ASAGIRI_INSTALL_ROOT", &root)
+            .env("ASAGIRI_SYSTEMD_DIR", root.join("run/systemd/system"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("Asagiri runs in WSL on {WSL_SOCK}"));
+
+        let strip_comments = |s: &str| -> Vec<String> {
+            s.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        let pkg_unit = std::fs::read_to_string(repo_root.join("packaging/linux/asagiri.service"))
+            .unwrap()
+            .replace("ExecStart=/usr/bin/asagiri daemon", "ExecStart=/usr/local/bin/asagiri daemon")
+            .replace("/run/asagiri/docker.sock", WSL_SOCK);
+        let wsl_unit = std::fs::read_to_string(root.join("etc/systemd/system/asagiri.service")).unwrap();
+        assert_eq!(strip_comments(&wsl_unit), strip_comments(&pkg_unit), "install.sh unit drifted from packaging/linux/asagiri.service");
+        assert!(wsl_unit.contains(&format!("[ \"$$(readlink /run/docker.sock)\" = {WSL_SOCK} ]")), "{wsl_unit}");
+        assert!(wsl_unit.contains("TasksMax=infinity") && wsl_unit.contains("LimitNPROC=infinity") && wsl_unit.contains("LimitCORE=infinity"));
+
+        // 2. A `docker` group changes nothing: the socket group stays `asagiri`. `--with-docker-cli` runs `install-cli`.
+        std::fs::write(root.join("etc/group"), "root:x:0:\ndocker:x:131:\nasagiri:x:990:\n").unwrap();
+        std::fs::create_dir_all(root.join("usr/local/lib/docker/cli-plugins")).unwrap();
+        let out = Command::new("sh")
+            .arg(bundle.join("install.sh"))
+            .arg("--with-docker-cli")
+            .env("PATH", &path)
+            .env("ASAGIRI_INSTALL_ROOT", &root)
+            .env("ASAGIRI_SYSTEMD_DIR", root.join("run/systemd/system"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let wsl_unit_docker = std::fs::read_to_string(root.join("etc/systemd/system/asagiri.service")).unwrap();
+        assert!(wsl_unit_docker.contains("Environment=ASAGIRI_SOCKET_GROUP=asagiri\n"), "{wsl_unit_docker}");
+        assert!(!wsl_unit_docker.contains("ASAGIRI_SOCKET_GROUP=docker"), "{wsl_unit_docker}");
+        assert!(String::from_utf8_lossy(&std::fs::read(&cli_log).unwrap()).contains("install-cli --if-missing --root"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod ro_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn parses_wsl_proc_mounts_and_formats_vhdx_recovery_message() {
+        let healthy = "/dev/sdd / ext4 rw,relatime,discard,errors=remount-ro,data=ordered 0 0\n";
+        assert_eq!(parse_wsl_readonly_mounts(healthy), None);
+
+        let emergency = "/dev/sdd / ext4 rw,relatime,discard,errors=remount-ro,data=ordered,emergency_ro 0 0\n";
+        assert_eq!(parse_wsl_readonly_mounts(emergency), Some(WslReadOnly::EmergencyRo));
+
+        let separate_ro = "/dev/sda1 / ext4 rw,relatime 0 0\n/dev/sdb1 /var/lib/asagiri ext4 ro,relatime 0 0\n";
+        assert_eq!(parse_wsl_readonly_mounts(separate_ro), Some(WslReadOnly::ReadOnly));
+
+        let overmounted_rw = "/dev/sda1 / ext4 rw,relatime 0 0\n/dev/sdb1 /var/lib/asagiri ext4 ro,relatime 0 0\n/dev/sdb1 /var/lib/asagiri ext4 rw,relatime 0 0\n";
+        assert_eq!(parse_wsl_readonly_mounts(overmounted_rw), None);
+
+        let msg = wsl_readonly_message(WslReadOnly::EmergencyRo, Some(Path::new(r"D:\AsagiriData\ext4.vhdx")));
+        assert!(msg.contains(r#"wsl --mount "D:\AsagiriData\ext4.vhdx" --vhd --bare"#), "{msg}");
+        assert!(msg.contains("wsl --shutdown") && msg.contains("e2fsck -f -y -D") && msg.contains("Settings -> Storage"), "{msg}");
+    }
+
+    #[test]
+    fn filters_distro_names_and_sync_script_has_no_backslash() {
+        assert_eq!(parse_enabled_distros(br#"{"distros":["Ubuntu","--shutdown","bad:name","NixOS"]}"#), vec!["Ubuntu".to_owned(), "NixOS".to_owned()]);
+        assert!(!sync_script(Path::new("C:/Users/x/AppData/Local/Asagiri"), "", true).contains('\\'));
+        // The distro that runs the engine is not offered for integration: its
+        // socket is root-only (contrib/wsl/install.sh).
+        assert!(parse_wsl_distros(b"asagiri\nUbuntu\ndocker-desktop\n", Some("Ubuntu")).is_empty());
     }
 }

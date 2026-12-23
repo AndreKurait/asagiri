@@ -1,0 +1,54 @@
+{
+  "summary": "An agent request is a key listing exactly when its first byte is 11 and a sign request exactly when it is 13; an empty request and every other type byte are neither, so they are refused and never reach the user's agent.",
+  "source": "crates/asagiri/src/sshfwd/request_kind.rs",
+  "signature": "pub(super) fn request_kind(req: &[u8]) -> Kind {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "empty-is-a-listing",
+      "before": "        return Kind::Other;\n    }\n    if",
+      "after": "        return Kind::Identities;\n    }\n    if"
+    },
+    {
+      "name": "everything-else-is-signed",
+      "before": "    } else {\n        Kind::Other\n    }",
+      "after": "    } else {\n        Kind::Sign\n    }"
+    },
+    {
+      "name": "listing-is-a-sign-request",
+      "before": "        Kind::Identities\n",
+      "after": "        Kind::Sign\n"
+    },
+    {
+      "name": "add-identity-passes",
+      "before": "REQUEST_IDENTITIES: u8 = 11;",
+      "after": "REQUEST_IDENTITIES: u8 = 17;"
+    },
+    {
+      "name": "lock-passes",
+      "before": "SIGN_REQUEST: u8 = 13;",
+      "after": "SIGN_REQUEST: u8 = 22;"
+    },
+    {
+      "name": "no-empty-check",
+      "before": "    if req.is_empty() {",
+      "after": "    if false {"
+    },
+    {
+      "name": "review-sign-range",
+      "before": "req[0] == SIGN_REQUEST",
+      "after": "req[0] >= SIGN_REQUEST"
+    },
+    {
+      "name": "review-last-byte",
+      "before": "if req[0] == REQUEST_IDENTITIES {",
+      "after": "if req[req.len() - 1] == REQUEST_IDENTITIES {"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,17 @@
+    proof {
+        if first > 0 {
+            assert(path@[first - 1] == 47u8);
+        }
+        assert forall|a: int, b: int| component(path@, a, b) implies !is_dotdot(#[trigger] path@.subrange(a, b)) by {
+            if a < first {
+                if a < b {
+                    assert(path@[a] == 47u8);
+                    assert(false);
+                }
+                assert(path@.subrange(a, b).len() == 0);
+            } else {
+                lemma_no_parent(path@, first, a, b);
+            }
+        }
+    }
+    HostPath::Inside

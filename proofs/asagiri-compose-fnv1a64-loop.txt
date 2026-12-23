@@ -1,0 +1,10 @@
+    while i < bytes.len()
+        invariant
+            0 <= i <= bytes@.len(),
+            h == fnv(bytes@.subrange(0, i as int)),
+        decreases bytes@.len() - i,
+    {
+        proof {
+            assert(bytes@.subrange(0, i + 1).drop_last() =~= bytes@.subrange(0, i as int));
+            assert(bytes@.subrange(0, i + 1).last() == bytes@[i as int]);
+        }

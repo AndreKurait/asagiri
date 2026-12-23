@@ -38,18 +38,29 @@ fi
   -e "ASAGIRI_CGROUP_STARTUP_COMMIT=$source_commit" \
   -e CARGO_INCREMENTAL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_TEST_DEBUG \
   "${ASAGIRI_CI_RUST_IMAGE:-rust:1.99.1-alpine}" sh -ec '
-    apk add --no-cache -q build-base
+    # e2fsprogs(-extra): the asagiri-init root tests make, check and grow
+    # ext4 images (mkfs.ext4, e2fsck, resize2fs). python3: the plugin
+    # install test runs a mock plugin and the UI test a minifier with it.
+    apk add --no-cache -q build-base e2fsprogs e2fsprogs-extra python3
     set -- "$1" crates/*-init/Cargo.toml
     [ "$#" -eq 2 ] && [ -f "$2" ]
     mode=$1
     engine=${2#crates/}; engine=${engine%/Cargo.toml}; engine=${engine%-init}
+    # Every workspace crate is compiled afresh, so a shared target directory
+    # never gives one checkout the build of a crate from another: the sources
+    # of a second checkout can be older than the outputs of the first, and
+    # Cargo then takes those outputs as current. Only registry dependencies
+    # are reused. Each comparison baseline cleans the crates it has.
     clean_workspace() {
-      set -- -p "$engine" -p "$engine-init" -p "$engine-image" \
-        -p "$engine-proto" -p "$engine-vmm"
-      # Older comparison baselines predate the shared protocol crate.
-      if [ -f "crates/$engine-share-proto/Cargo.toml" ]; then
-        set -- "$@" -p "$engine-share-proto"
-      fi
+      set --
+      for manifest in crates/*/Cargo.toml; do
+        name=$(sed -n "s/^name = \"\(.*\)\"\$/\1/p" "$manifest" | head -n 1)
+        [ -n "$name" ]
+        if grep -qx "name = \"$name\"" Cargo.lock; then
+          set -- "$@" -p "$name"
+        fi
+      done
+      [ "$#" -gt 0 ]
       cargo clean --locked "$@"
       cargo clean --locked --release "$@"
     }

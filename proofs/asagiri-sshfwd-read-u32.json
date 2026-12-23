@@ -1,0 +1,17 @@
+{
+  "summary": "An SSH uint32 is read exactly when four bytes are there: its value is those four bytes big-endian and the rest is everything after them; with fewer than four bytes nothing is read, and no input indexes out of bounds or overflows.",
+  "source": "crates/asagiri/src/sshfwd/read_u32.rs",
+  "signature": "pub(super) fn read_u32(b: &[u8]) -> Option<(u32, &[u8])> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "precondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "three-bytes-enough", "before": "b.len() < 4", "after": "b.len() < 3"},
+    {"name": "five-bytes-needed", "before": "b.len() < 4", "after": "b.len() < 5"},
+    {"name": "byte-order-swapped", "before": "b[2] as u32 * 0x100 + b[3] as u32", "after": "b[3] as u32 * 0x100 + b[2] as u32"},
+    {"name": "rest-overlaps", "before": "&b[4..]", "after": "&b[3..]"},
+    {"name": "high-byte-weight", "before": "b[0] as u32 * 0x100_0000", "after": "b[0] as u32 * 0x10_0000"},
+    {"name": "review-short-input-reads-zero", "before": "        return None;", "after": "        return Some((0, b));"},
+    {"name": "review-low-bit-lost", "before": "b[3] as u32;", "after": "(b[3] & 0xfe) as u32;"}
+  ],
+  "retired_tests": []
+}

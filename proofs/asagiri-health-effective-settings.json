@@ -1,0 +1,53 @@
+{
+  "summary": "Each healthcheck duration is its field when positive and Docker's default (30 s, 30 s, 0, 5 s) otherwise, and retries is 3 when not positive, the value itself up to u32::MAX, and u32::MAX above it.",
+  "source": "crates/asagiri/src/daemon/health/effective_settings.rs",
+  "signature": "pub(super) fn effective_settings(interval: i64, timeout: i64, start_period: i64, start_interval: i64, retries: i64) -> (u64, u64, u64, u64, u32) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "zero-interval-kept",
+      "before": "let interval_ns = if interval <= 0",
+      "after": "let interval_ns = if interval < 0"
+    },
+    {
+      "name": "wrong-start-interval-default",
+      "before": "DEFAULT_START_INTERVAL_NS: u64 = 5_000_000_000",
+      "after": "DEFAULT_START_INTERVAL_NS: u64 = 1_000_000_000"
+    },
+    {
+      "name": "wrong-retries-default",
+      "before": "DEFAULT_RETRIES: u32 = 3",
+      "after": "DEFAULT_RETRIES: u32 = 0"
+    },
+    {
+      "name": "swapped-start-fields",
+      "before": "{ start_period as u64 }",
+      "after": "{ start_interval as u64 }"
+    },
+    {
+      "name": "zero-retries-kept",
+      "before": "let retries = if retries <= 0 {",
+      "after": "let retries = if retries < 0 {"
+    },
+    {
+      "name": "retries-truncated",
+      "before": "} else if retries > u32::MAX as i64 {",
+      "after": "} else if false {"
+    },
+    {
+      "name": "timeout-from-interval",
+      "before": "{ timeout as u64 }",
+      "after": "{ interval as u64 }"
+    },
+    {
+      "name": "negative-start-period-kept",
+      "before": "if start_period <= 0",
+      "after": "if start_period == 0"
+    }
+  ],
+  "retired_tests": []
+}

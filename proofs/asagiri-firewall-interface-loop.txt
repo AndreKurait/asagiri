@@ -1,0 +1,9 @@
+    while i < bytes.len()
+        invariant
+            bytes@ == encode_utf8(name@),
+            1 <= bytes@.len() < 16,
+            bytes@[0] != 45,
+            0 <= i <= bytes@.len(),
+            forall|k: int| 0 <= k < i ==> allowed(#[trigger] bytes@[k]),
+        decreases bytes@.len() - i,
+    {

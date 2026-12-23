@@ -92,8 +92,9 @@ fn record(mut reader: impl BufRead, path: &Path, max: u64) -> io::Result<()> {
     }
 }
 
-/// A bounded scanner that follows PEM delimiters in stream order, including
-/// when a delimiter straddles a read or lies in an omitted line's tail.
+/// A bounded scanner that follows PEM delimiters (and OpenPGP's armored
+/// `PRIVATE KEY BLOCK`) in stream order, including when a delimiter
+/// straddles a read or lies in an omitted line's tail.
 #[derive(Default)]
 struct KeyLatch {
     open: bool,
@@ -118,7 +119,7 @@ impl KeyLatch {
                 self.delimiter = Some(true);
             } else if self.tail.ends_with(b"-----END ") {
                 self.delimiter = Some(false);
-            } else if self.tail.ends_with(b"PRIVATE KEY-----") {
+            } else if self.tail.ends_with(b"PRIVATE KEY-----") || self.tail.ends_with(b"PRIVATE KEY BLOCK-----") {
                 if let Some(open) = self.delimiter.take() {
                     self.open = open;
                     covered |= open;
@@ -148,11 +149,9 @@ mod tests {
         let (fd, reader) = capture_to(&path, MAX_FILE).unwrap();
         let mut serial = std::fs::File::from(fd);
         serial.write_all(b"password=hun").unwrap();
-        serial
-            .write_all(
-                b"ter2\n-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----\n",
-            )
-            .unwrap();
+        // A key block, put together here so the file itself holds none.
+        let key = format!("ter2\n-----BEGIN {k}-----\nprivate-data\n-----END {k}-----\n", k = ["PRIVATE", "KEY"].join(" "));
+        serial.write_all(key.as_bytes()).unwrap();
         serial
             .write_all(b"kernel BUG at net/core/skbuff.c:4854!\nlast frame")
             .unwrap();
@@ -250,5 +249,16 @@ mod tests {
         assert!(!text.contains("second-secret"));
         assert!(text.contains("boot continued"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pgp_private_key_blocks_are_covered_from_begin_to_end() {
+        // Put together here so the file itself holds no delimiter.
+        let label = ["PGP", "PRIVATE", "KEY", "BLOCK"].join(" ");
+        let mut keys = KeyLatch::default();
+        assert!(keys.feed(format!("-----BEGIN {label}-----\n").as_bytes()));
+        assert!(keys.feed(b"lQOYBGXyz0123\n"));
+        assert!(keys.feed(format!("-----END {label}-----\n").as_bytes()));
+        assert!(!keys.feed(b"boot continued\n"));
     }
 }

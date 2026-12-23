@@ -1,0 +1,64 @@
+{
+  "summary": "A server WebSocket frame is FIN plus the opcode, an unmasked payload length in exactly the RFC 6455 encoding for its size (one byte below 126, 126 and two big-endian bytes up to 65535, 127 and eight above), then the payload unchanged, for every opcode and payload.",
+  "source": "crates/asagiri/src/daemon/cri/ws/frame.rs",
+  "signature": "pub(super) fn frame(op: u8, data: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "            // Network byte order, as `u16::to_be_bytes`.",
+      "file": "proofs/asagiri-ws-frame-be16.txt"
+    },
+    {
+      "anchor": "            // Network byte order, as `u64::to_be_bytes`.",
+      "file": "proofs/asagiri-ws-frame-be64.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "one-byte-up-to-126",
+      "before": "n if n < 126",
+      "after": "n if n <= 126"
+    },
+    {
+      "name": "two-bytes-up-to-65536",
+      "before": "n if n <= 0xffff",
+      "after": "n if n <= 0x10000"
+    },
+    {
+      "name": "fin-dropped",
+      "before": "f.push(0x80 | op);",
+      "after": "f.push(op);"
+    },
+    {
+      "name": "long-marker-wrong",
+      "before": "f.push(127);",
+      "after": "f.push(126);"
+    },
+    {
+      "name": "short-bytes-swapped",
+      "before": "&[(n >> 8) as u8, n as u8]",
+      "after": "&[n as u8, (n >> 8) as u8]"
+    },
+    {
+      "name": "long-byte-shift-wrong",
+      "before": "(n >> 40) as u8",
+      "after": "(n >> 41) as u8"
+    },
+    {
+      "name": "short-length-masked",
+      "before": "f.push(n as u8)",
+      "after": "f.push((n as u8) | 0x80)"
+    },
+    {
+      "name": "payload-dropped",
+      "before": "f.extend_from_slice(data);",
+      "after": ""
+    }
+  ],
+  "retired_tests": []
+}

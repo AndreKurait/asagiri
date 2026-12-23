@@ -1,0 +1,24 @@
+    proof {
+        assert(s@.subrange(0, s@.len() as int) =~= s@);
+        lemma_round_trip(s@);
+        lemma_wf_clean(esc(s@));
+        reveal_strlit("&amp;");
+        reveal_strlit("&lt;");
+    }
+    for c in walk: s.chars()
+        invariant
+            walk.iter.obeys_prophetic_iter_laws(),
+            walk.seq() == s@,
+            s@.subrange(0, s@.len() as int) == s@,
+            unesc(esc(s@)) == s@,
+            wf(esc(s@)),
+            forall|i: int| 0 <= i < esc(s@).len() ==> #[trigger] esc(s@)[i] != '<',
+            "&amp;"@ == amp(),
+            "&lt;"@ == lt(),
+            out@ == esc(walk.seq().subrange(0, walk.index() as int)),
+    {
+        proof {
+            let i = walk.index() as int;
+            assert(walk.seq().subrange(0, i + 1).drop_last() =~= walk.seq().subrange(0, i));
+            assert(walk.seq().subrange(0, i + 1).last() == c);
+        }

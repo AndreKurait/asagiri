@@ -1,0 +1,6 @@
+        let low = b[index] & 0x0f;
+        proof {
+            let c = b@[index as int];
+            assert(c >> 4 == c / 16) by (bit_vector);
+            assert(c & 0x0f == c % 16) by (bit_vector);
+        }

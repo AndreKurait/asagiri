@@ -1,0 +1,22 @@
+{
+  "summary": "After each DATA frame a credited bridge connection acknowledges exactly when the bytes waiting reach the ACK threshold or the daemon's side is broken, the ACK carries all of them and resets the count, an uncredited one never acknowledges, and no byte is lost or invented while the counts fit in u32.",
+  "source": "crates/asagiri/src/bridge/after_data.rs",
+  "signature": "pub(super) fn after_data(done: usize, len: usize, broken: bool, credit: bool, every: usize) -> (usize, Option<u32>) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "threshold-off-by-one", "before": "total >= every", "after": "total > every"},
+    {"name": "broken-not-acknowledged", "before": "|| broken)", "after": "|| false)"},
+    {"name": "acknowledged-without-credit", "before": "if credit && (", "after": "if true && ("},
+    {"name": "count-not-reset", "before": "(0, Some(total as u32))", "after": "(total, Some(total as u32))"},
+    {"name": "only-this-frame-acknowledged", "before": "Some(total as u32)", "after": "Some(len as u32)"},
+    {"name": "frame-not-counted", "before": "let total = done + len;", "after": "let total = done;"},
+    {"name": "broken-waits-for-threshold", "before": "(total >= every || broken)", "after": "(total >= every && broken)"},
+    {"name": "ack-carries-threshold", "before": "Some(total as u32)", "after": "Some(every as u32)"}
+  ],
+  "retired_tests": []
+}

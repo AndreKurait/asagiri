@@ -1,0 +1,10 @@
+    while index < text.len()
+        invariant
+            colon_at(text@, colon as int),
+            number(text@, 0, colon as int) == Some(major as int),
+            start_of(text@, colon as int + 1, text@.len() as int) < text@.len(),
+            start_of(text@, colon as int + 1, text@.len() as int) <= index <= text@.len(),
+            forall|i: int| start_of(text@, colon as int + 1, text@.len() as int) <= i < index ==> dig(#[trigger] text@[i]),
+            value(text@, start_of(text@, colon as int + 1, text@.len() as int), index as int) == minor as int,
+        decreases text@.len() - index,
+    {

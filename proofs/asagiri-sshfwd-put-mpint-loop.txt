@@ -1,0 +1,12 @@
+0
+        invariant
+            0 <= start <= v@.len(),
+            trimmed(v@.subrange(start as int, v@.len() as int)) == trimmed(v@),
+            // What the loop's exit needs, stated where it costs one unfolding.
+            (start == v@.len() || v@[start as int] != 0) ==> trimmed(v@.subrange(start as int, v@.len() as int)) == v@.subrange(start as int, v@.len() as int),
+        decreases v@.len() - start,
+    {
+        proof {
+            assert(v@.subrange(start as int, v@.len() as int).subrange(1, v@.len() - start) =~= v@.subrange(start + 1, v@.len() as int));
+        }
+        start += 1;

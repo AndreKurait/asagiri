@@ -1,0 +1,67 @@
+{
+  "summary": "A credential helper's name is accepted exactly when it is nonempty, does not begin with '.', and holds only ASCII letters, digits, '-', '_' and '.', so docker-credential-<name> is one file name: no '/', '\\', NUL, and never '.' or '..'.",
+  "source": "crates/asagiri/src/ui/logins/valid_helper.rs",
+  "signature": "pub(super) fn valid_helper(name: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-logins-valid-helper-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "bytes.is_empty() || bytes[0] == b'.'",
+      "after": "!bytes.is_empty() && bytes[0] == b'.'"
+    },
+    {
+      "name": "dot-may-lead",
+      "before": " || bytes[0] == b'.' {",
+      "after": " {"
+    },
+    {
+      "name": "accept-slash",
+      "before": "| b'-' | b'_' | b'.' =>",
+      "after": "| b'-' | b'_' | b'.' | b'/' =>"
+    },
+    {
+      "name": "refuse-dot-inside",
+      "before": "| b'-' | b'_' | b'.' =>",
+      "after": "| b'-' | b'_' =>"
+    },
+    {
+      "name": "refuse-uppercase",
+      "before": "b'A'..=b'Z' | ",
+      "after": ""
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "=> index += 1,",
+      "after": "=> index += 2,"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "_ => return false,",
+      "after": "_ => return true,"
+    },
+    {
+      "name": "review-first-byte-unchecked",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "review-dot-checked-at-end",
+      "before": "bytes[0] == b'.'",
+      "after": "bytes[bytes.len() - 1] == b'.'"
+    }
+  ],
+  "retired_tests": []
+}

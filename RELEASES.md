@@ -33,8 +33,9 @@ capacity constraints. It retries only that job and its dependents, retains
 successful jobs, and stops after three total attempts. It checks the exact
 attempt, source ancestry and provider annotations using trusted default-branch
 code. Manual cancellations, jobs that started running, real build failures,
-and ambiguous diagnostics still require investigation. macOS jobs use the
-explicit `macos-26` and `macos-26-intel` images for their native architectures.
+and ambiguous diagnostics still require investigation. Both macOS package jobs use
+the Apple silicon `macos-26` image: the Intel app is cross-compiled there and
+its unit tests run under Rosetta 2.
 
 The pipeline builds Linux packages, static engines and AppImages on native
 x86_64 and arm64 runners; macOS apps and DMGs on Apple Silicon and Intel; and Windows

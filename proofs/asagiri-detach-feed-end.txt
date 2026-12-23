@@ -1,0 +1,4 @@
+    proof {
+        assert(input@.subrange(0, input@.len() as int) =~= input@);
+    }
+    (output, false)

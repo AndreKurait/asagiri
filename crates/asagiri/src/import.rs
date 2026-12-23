@@ -1,9 +1,10 @@
 //! Moving to Asagiri from OrbStack or Docker Desktop: images, volumes and
 //! containers, copied through the docker CLI so each engine speaks its own
 //! API. The source is only read: `docker save` for images, `inspect` for
-//! containers, and for a volume a short-lived helper container that mounts
-//! it read-only and is removed after (that keeps file owners, which a copy
-//! through the Finder would lose). Containers arrive stopped.
+//! containers, and for a volume a short-lived GNU tar helper container that
+//! mounts it read-only and is removed after (that keeps file owners and
+//! `user.*` extended attributes, which `docker cp` or a copy through the
+//! Finder would lose). Containers arrive stopped.
 
 use std::io;
 use std::path::PathBuf;
@@ -12,6 +13,20 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 use crate::client;
+
+// The path is spelled out: asagiri-win and the import fixture include this
+// file with #[path], and its children are then looked for beside it.
+// A 64-hex name is an anonymous volume: not worth moving by default.
+#[path = "import/anonymous.rs"]
+mod anonymous;
+
+use anonymous::anonymous;
+
+// Which exit codes of the source tar a volume copy accepts.
+#[path = "import/read_ok.rs"]
+mod read_ok;
+
+use read_ok::read_ok;
 
 /// The engines Asagiri can import from: docker context name, label. Docker
 /// Desktop's context has the same name on Windows; OrbStack is Mac-only.
@@ -30,7 +45,13 @@ fn cli() -> io::Result<Command> {
     let mut cmd = Command::new(docker()?);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd.env_remove("DOCKER_HOST").env_remove("DOCKER_CONTEXT");
     Ok(cmd)
+}
+
+/// The name a person knows the source by: "OrbStack".
+fn label(id: &str) -> &str {
+    SOURCES.iter().find(|(c, _)| *c == id).map_or(id, |(_, l)| *l)
 }
 
 fn known(source: &str) -> io::Result<&'static str> {
@@ -43,9 +64,25 @@ fn json_lines(ctx: &str, args: &[&str]) -> io::Result<Vec<Value>> {
     if !out.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned()));
     }
-    out.stdout.split(|&byte| byte == b'\n').filter(|line| !line.iter().all(u8::is_ascii_whitespace)).map(|line| {
+    parse_json_lines(ctx, &out.stdout)
+}
+
+fn parse_json_lines(ctx: &str, stdout: &[u8]) -> io::Result<Vec<Value>> {
+    stdout.split(|&byte| byte == b'\n').filter(|line| !line.iter().all(u8::is_ascii_whitespace)).map(|line| {
         serde_json::from_slice(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{ctx}: invalid JSON from docker: {e}")))
     }).collect()
+}
+
+/// [`json_lines`] for `inspect` of several: what was found, though one of
+/// them is gone (docker then fails, having printed the others).
+fn json_lines_found(ctx: &str, args: &[&str]) -> io::Result<Vec<Value>> {
+    let out = cli()?.arg("--context").arg(ctx).args(args).stderr(Stdio::piped()).output()?;
+    // Only "No such ..." is a container that went; any other failure is one.
+    let said = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() && said.lines().any(|l| !l.trim().is_empty() && !l.contains("No such")) {
+        return Err(io::Error::other(said.trim().to_owned()));
+    }
+    parse_json_lines(ctx, &out.stdout)
 }
 
 /// Which sources are installed and answering.
@@ -56,11 +93,6 @@ pub fn sources() -> Vec<Value> {
             json!({"id": ctx, "label": label, "running": answers(ctx)})
         })
         .collect()
-}
-
-/// A 64-hex name is an anonymous volume: not worth moving by default.
-fn anonymous(name: &str) -> bool {
-    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn listed_image_name(row: &Value) -> Option<String> {
@@ -119,13 +151,6 @@ pub fn inventory(source: &str) -> io::Result<Value> {
     let journal = ImportJournal::open()?;
     let asagiri_volumes = mine(&["volume", "ls", "--format", "{{json .}}"], "Name")?;
     let asagiri_containers = mine(&["ps", "-a", "--format", "{{json .}}"], "Names")?;
-    let images: Vec<Value> = json_lines(ctx, &image_list)?
-        .into_iter()
-        .filter_map(|v| {
-            let name = listed_image_name(&v)?;
-            Some(json!({"name": name, "size": v["Size"], "have": asagiri_images.contains(&name)}))
-        })
-        .collect();
     let volumes: Vec<Value> = json_lines(ctx, &["volume", "ls", "--format", "{{json .}}"])?
         .into_iter()
         .filter_map(|v| v["Name"].as_str().map(str::to_owned))
@@ -138,13 +163,20 @@ pub fn inventory(source: &str) -> io::Result<Value> {
     let ids: Vec<_> = rows.iter().filter_map(|row| row["ID"].as_str()).collect();
     let mut modes = std::collections::HashMap::new();
     let mut helpers = std::collections::HashSet::new();
+    let mut found = std::collections::HashSet::new();
+    // The image each names, as created: `ps` shows an untagged one by id.
+    let mut used = Vec::new();
     for batch in ids.chunks(128) {
-        let mut args = vec!["container", "inspect", "--format", r#"{"id":{{json .Id}},"mode":{{json .HostConfig.NetworkMode}},"labels":{{json .Config.Labels}}}"#];
+        let mut args = vec!["container", "inspect", "--format", r#"{"id":{{json .Id}},"mode":{{json .HostConfig.NetworkMode}},"labels":{{json .Config.Labels}},"image":{{json .Config.Image}}}"#];
         args.extend_from_slice(batch);
-        for item in json_lines(ctx, &args)? {
+        // One removed since `ps` is left out, not the whole list.
+        for item in json_lines_found(ctx, &args)? {
             if let (Some(id), Some(mode)) = (item["id"].as_str(), item["mode"].as_str()) {
+                found.insert(id.to_owned());
                 if item["labels"]["dev.asagiri.import-helper"] == "1" {
                     helpers.insert(id.to_owned());
+                } else if let Some(image) = item["image"].as_str() {
+                    used.push(image.to_owned());
                 }
                 if let Some(target) = mode.strip_prefix("container:") {
                     modes.insert(id.to_owned(), target.to_owned());
@@ -152,7 +184,17 @@ pub fn inventory(source: &str) -> io::Result<Value> {
             }
         }
     }
-    rows.retain(|row| !row["ID"].as_str().is_some_and(|id| helpers.contains(id)));
+    rows.retain(|row| row["ID"].as_str().is_some_and(|id| found.contains(id) && !helpers.contains(id)));
+    let mut images: Vec<Value> = Vec::new();
+    for v in json_lines(ctx, &image_list)? {
+        let Some(name) = listed_image_name(&v) else { continue };
+        // Only by digest: an image a container names so (Kiri-377), not every
+        // one that lost its tag to a newer pull.
+        if images.iter().any(|i| i["name"] == name.as_str()) || (name.contains('@') && !used.contains(&name)) {
+            continue;
+        }
+        images.push(json!({"name": name, "size": v["Size"], "have": asagiri_images.contains(&name)}));
+    }
     let containers: Vec<Value> = order_network_peers(rows, &modes)?
         .into_iter()
         .map(|v| {
@@ -207,6 +249,11 @@ fn single_loaded_image_id(output: &str) -> Option<&str> {
     loaded_id.filter(|id| lines.next().is_none() && id.strip_prefix("sha256:").is_some_and(anonymous))
 }
 
+/// Whether `ctx` has the image, container or volume `name`.
+fn has(ctx: &str, kind: &str, name: &str) -> bool {
+    cli().is_ok_and(|mut c| c.args(["--context", ctx, kind, "inspect", name]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+}
+
 /// An image with `tar` that both engines have, for the volume helpers.
 fn helper_image(ctx: &str, make_cli: &impl Fn() -> io::Result<Command>) -> io::Result<&'static str> {
     let has = |c: &str, img: &str| make_cli().ok()?.args(["--context", c, "image", "inspect", img]).stdout(Stdio::null()).stderr(Stdio::null()).status().ok().map(|s| s.success());
@@ -227,7 +274,9 @@ fn helper_image(ctx: &str, make_cli: &impl Fn() -> io::Result<Command>) -> io::R
 /// A volume's files, owners kept: tar in a read-only helper on the source,
 /// untar in a helper on Asagiri. Both helpers remove themselves. The source's
 /// users must stay stopped throughout: these checks are not an atomic snapshot.
-pub fn volume(source: &str, name: &str) -> io::Result<()> {
+/// `force` copies it even while a running container on the source uses it
+/// (Kiri-345): the copy can then be cut off mid-write.
+pub fn volume_with(source: &str, name: &str, force: bool) -> io::Result<()> {
     let ctx = known(source)?;
     let journal = ImportJournal::open()?;
     let marker = journal.marker(name)?;
@@ -268,12 +317,12 @@ pub fn volume(source: &str, name: &str) -> io::Result<()> {
         }
         Err(e) => return Err(e),
     };
-    volume_with_cli(ctx, name, &owner, &cli, || std::fs::File::create(&marker)?.sync_all())?;
+    volume_with_cli(ctx, name, &owner, force, &cli, || std::fs::File::create(&marker)?.sync_all())?;
     std::fs::remove_file(marker)?;
     std::fs::remove_file(record)
 }
 
-fn inspect_idle_volume(ctx: &str, name: &str, make_cli: &impl Fn() -> io::Result<Command>) -> io::Result<Value> {
+fn inspect_idle_volume(ctx: &str, name: &str, force: bool, make_cli: &impl Fn() -> io::Result<Command>) -> io::Result<Value> {
     let inspect = |args: &[&str]| -> io::Result<Vec<u8>> {
         let output = make_cli()?.args(["--context", ctx]).args(args).output()?;
         if !output.status.success() {
@@ -286,6 +335,10 @@ fn inspect_idle_volume(ctx: &str, name: &str, make_cli: &impl Fn() -> io::Result
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{ctx}: invalid volume inspection: {e}")))?;
     if volume["Name"].as_str() != Some(name) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{ctx}: volume inspection did not identify {name}")));
+    }
+    // --force: active users on the source do not stop the copy.
+    if force {
+        return Ok(volume);
     }
     let filter = format!("volume={name}");
     let bytes = inspect(&["ps", "--all", "--filter", &filter, "--filter", "status=running",
@@ -304,13 +357,13 @@ fn inspect_idle_volume(ctx: &str, name: &str, make_cli: &impl Fn() -> io::Result
     if !users.is_empty() {
         users.sort_unstable();
         users.dedup();
-        return Err(io::Error::other(format!("{ctx}: volume {name} is used by active containers {}; stop them before importing and keep them stopped until the import finishes", users.join(", "))));
+        return Err(io::Error::other(format!("{ctx}: volume {name} is used by active containers {}; stop them before importing and keep them stopped until the import finishes (in a terminal, asagiri import --force copies it anyway)", users.join(", "))));
     }
     Ok(volume)
 }
 
-fn volume_with_cli(ctx: &str, name: &str, owner: &str, make_cli: &impl Fn() -> io::Result<Command>, mark_pending: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-    inspect_idle_volume(ctx, name, make_cli)?;
+fn volume_with_cli(ctx: &str, name: &str, owner: &str, force: bool, make_cli: &impl Fn() -> io::Result<Command>, mark_pending: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    inspect_idle_volume(ctx, name, force, make_cli)?;
     let img = helper_image(ctx, make_cli)?;
     let users = make_cli()?.args(["--context", crate::flavor::CONTEXT.get(), "ps", "--all", "--filter", &format!("volume={name}"), "--format", "{{.Names}}"]).output()?;
     if !users.status.success() {
@@ -321,7 +374,7 @@ fn volume_with_cli(ctx: &str, name: &str, owner: &str, make_cli: &impl Fn() -> i
         return Err(io::Error::other(format!("destination volume {name} is attached to {}", users.lines().collect::<Vec<_>>().join(", "))));
     }
     // Pulling a missing helper can take long enough for a source writer to start.
-    let source = inspect_idle_volume(ctx, name, make_cli)?;
+    let source = inspect_idle_volume(ctx, name, force, make_cli)?;
     let labels: Option<std::collections::BTreeMap<String, String>> = serde_json::from_value(source["Labels"].clone())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{ctx}: invalid volume labels: {e}")))?;
     let mut create = make_cli()?;
@@ -353,8 +406,10 @@ fn volume_with_cli(ctx: &str, name: &str, owner: &str, make_cli: &impl Fn() -> i
         Ok((source.join().map_err(|_| io::Error::other("source helper wait failed"))??, write?))
     })?;
     let mut failures = Vec::new();
-    for (engine, operation, output) in [(ctx, "read", r), (crate::flavor::CONTEXT.get(), "extract", write)] {
-        if !output.status.success() {
+    let extracted = write.status.success();
+    let read = source_read_ok(r.status, force, extracted);
+    for (engine, operation, output, ok) in [(ctx, "read", r, read), (crate::flavor::CONTEXT.get(), "extract", write, extracted)] {
+        if !ok {
             let mut message = format!("{engine} {operation} helper failed ({})", output.status);
             let stderr = String::from_utf8_lossy(&output.stderr);
             if !stderr.trim().is_empty() { message.push_str(": "); message.push_str(stderr.trim()); }
@@ -364,13 +419,26 @@ fn volume_with_cli(ctx: &str, name: &str, owner: &str, make_cli: &impl Fn() -> i
     if !failures.is_empty() {
         return Err(io::Error::other(format!("volume {name} may be partially copied: {}", failures.join("; "))));
     }
-    inspect_idle_volume(ctx, name, make_cli).map(drop).map_err(|e| io::Error::other(format!(
+    inspect_idle_volume(ctx, name, force, make_cli).map(drop).map_err(|e| io::Error::other(format!(
         "volume {name} was copied, but the source is no longer confirmed idle: {e}; stop the source users and inspect the destination before retrying")))
+}
+
+/// Whether the source half of a volume copy succeeded. With `force`, GNU
+/// tar's exit status 1 ("file changed as we read it", given only after the
+/// whole archive was written) is accepted once the extract succeeded (Kiri-485).
+/// `success()` is `code() == Some(0)` for every status a wait reports.
+fn source_read_ok(status: std::process::ExitStatus, force: bool, extracted: bool) -> bool {
+    read_ok(status.code(), force, extracted)
 }
 
 /// Docker Desktop inspect may express macOS paths relative to its VM's /host_mnt.
 #[cfg(target_os = "macos")]
 fn desktop_bind_source(source: &str) -> io::Result<&str> {
+    // `..` under /host_mnt names a place in Docker Desktop's VM, not on this
+    // Mac: never strip the prefix from such a path (as translate_bind_source_for).
+    if source.split('/').any(|s| s == "..") {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("cannot import bind source {source}: it contains `..`")));
+    }
     let path = source.strip_prefix("/host_mnt").filter(|p| p.starts_with('/')).unwrap_or(source);
     if path.starts_with('/') {
         std::fs::metadata(path).map_err(|e| io::Error::new(e.kind(), format!("cannot import bind source {path}: {e}")))?;
@@ -475,63 +543,160 @@ fn writable_image(ctx: &str, info: &Value) -> io::Result<Option<String>> {
     Ok(Some(loaded))
 }
 
+/// The network `net` of the source `ctx`, made in Asagiri as it is there:
+/// internal, its driver options (ICC, masquerading), labels, IPv6 and
+/// attachable all kept (GHSA-56m4-wq85-255j: made by name alone, an
+/// `--internal` network reached the internet once imported). Asagiri picks
+/// the subnets, as for any network it makes. A network Asagiri has already
+/// is used only when it is at least as closed as the source's; one that
+/// can't be made as asked fails the import.
+fn network_with(ctx: &str, net: &str) -> io::Result<()> {
+    let src = json_lines(ctx, &["network", "inspect", "--format", "{{json .}}", net])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| io::Error::other(format!("{ctx} has no network {net}")))?;
+    let r = client::request("GET", &format!("/networks/{net}"), None)?;
+    if r.ok() {
+        let ours: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        return match looser(&src, &ours) {
+            Some(why) => Err(io::Error::other(format!(
+                "Asagiri already has a network {net}, but {why}: importing would take the container out of its isolation. Remove it in Asagiri (docker network rm {net}) and import again"
+            ))),
+            None => Ok(()),
+        };
+    }
+    let r = client::request("POST", "/networks/create", Some(&network_body(net, &src)))?;
+    if r.ok() {
+        return Ok(());
+    }
+    // Made meanwhile, by another import: used only if it is as closed.
+    let again = client::request("GET", &format!("/networks/{net}"), None)?;
+    if again.ok() {
+        let ours: Value = serde_json::from_slice(&again.body).unwrap_or_default();
+        if looser(&src, &ours).is_none() {
+            return Ok(());
+        }
+    }
+    Err(io::Error::other(format!("Asagiri couldn't make it as it is on {}: {}", label(ctx), r.error())))
+}
+
+/// What `POST /networks/create` is asked, from the source's inspect.
+fn network_body(net: &str, src: &Value) -> Value {
+    let mut b = json!({
+        "Name": net,
+        "Driver": src["Driver"].as_str().filter(|d| !d.is_empty()).unwrap_or("bridge"),
+        "Internal": src["Internal"].as_bool() == Some(true),
+        "Attachable": src["Attachable"].as_bool() == Some(true),
+        "EnableIPv6": src["EnableIPv6"].as_bool() == Some(true),
+    });
+    if src["EnableIPv4"].as_bool() == Some(false) {
+        b["EnableIPv4"] = json!(false);
+    }
+    for k in ["Options", "Labels"] {
+        let mut o = src[k].as_object().cloned().unwrap_or_default();
+        if k == "Options" {
+            // Asagiri names its bridges itself and refuses this one; it has no part in isolation.
+            o.remove("com.docker.network.bridge.name");
+        }
+        if !o.is_empty() {
+            b[k] = json!(o);
+        }
+    }
+    b
+}
+
+/// Why Asagiri's network `ours` lets out what the source's `src` keeps in,
+/// if it does: internal there but not here, or ICC or masquerading off
+/// there and on here.
+fn looser(src: &Value, ours: &Value) -> Option<String> {
+    if src["Internal"].as_bool() == Some(true) && ours["Internal"].as_bool() != Some(true) {
+        return Some("it is internal on the source and not in Asagiri".into());
+    }
+    // Read as Docker reads it (Go's ParseBool), so "False" or "f" is off too.
+    let off = |v: &Value, k: &str| v["Options"][k].as_str().is_some_and(|s| matches!(s, "0" | "f" | "F" | "false" | "FALSE" | "False"));
+    ["com.docker.network.bridge.enable_icc", "com.docker.network.bridge.enable_ip_masquerade"]
+        .into_iter()
+        .find(|k| off(src, k) && !off(ours, k))
+        .map(|k| format!("{k} is off on the source and not in Asagiri"))
+}
+
 /// The container, made again in Asagiri from the source's `inspect`, stopped:
 /// command, environment, labels, ports, mounts, restart policy and its
 /// networks (made in Asagiri first if missing). Its image must be in Asagiri.
-pub fn container(source: &str, name: &str) -> io::Result<()> {
-    container_after_volumes(source, name, &[])
-}
-
-fn container_after_volumes(source: &str, name: &str, failed_volumes: &[String]) -> io::Result<()> {
+/// The container whose network it joins and its anonymous volumes with
+/// their files are brought first (`force` as for [`volume_with`]).
+/// `joining`: the containers waiting on this one for its network, so a
+/// loop stops.
+fn container_after_volumes(source: &str, name: &str, failed_volumes: &[String], force: bool, joining: &[&str]) -> io::Result<()> {
     let ctx = known(source)?;
+    let asagiri = crate::flavor::CONTEXT.get();
+    if joining.contains(&name) {
+        return Err(io::Error::other(format!("{name}: the containers {} join each other's network in a loop", joining.join(", "))));
+    }
     let info = json_lines(ctx, &["inspect", "--type", "container", "--format", "{{json .}}", name])?.into_iter().next().ok_or_else(|| io::Error::other(format!("{name}: not found in {ctx}")))?;
-    let journal = ImportJournal::open()?;
     let source_mode = info["HostConfig"]["NetworkMode"].as_str().unwrap_or("default");
     let shared_target = source_mode.strip_prefix("container:");
     let mode = if let Some(target) = shared_target {
         let names = json_lines(ctx, &["container", "inspect", "--format", "{{json .Name}}", target])?;
         let target_name = names.first().and_then(Value::as_str).map(|n| n.trim_start_matches('/')).filter(|n| !n.is_empty())
             .ok_or_else(|| io::Error::other(format!("missing source network target {target}")))?;
+        // The peer comes first when Asagiri lacks it, before this import
+        // takes the journal lock that the peer's own import takes too.
+        if !has(asagiri, "container", target_name) {
+            let chain: Vec<&str> = joining.iter().copied().chain([name]).collect();
+            container_after_volumes(source, target_name, failed_volumes, force, &chain)?;
+        }
         // Destination creation resolves the imported peer's name to its local ID.
         format!("container:{target_name}")
     } else {
         source_mode.to_owned()
     };
-    let hc = &info["HostConfig"];
-    let mut host = json!({
-        "Binds": hc["Binds"], "PortBindings": hc["PortBindings"], "RestartPolicy": hc["RestartPolicy"], "Mounts": hc["Mounts"],
-        "CgroupnsMode": hc["CgroupnsMode"],
-        "NetworkMode": mode, "Privileged": hc["Privileged"], "CapAdd": hc["CapAdd"], "CapDrop": hc["CapDrop"], "ExtraHosts": hc["ExtraHosts"],
-        "Tmpfs": hc["Tmpfs"], "ReadonlyRootfs": hc["ReadonlyRootfs"], "SecurityOpt": hc["SecurityOpt"], "Memory": hc["Memory"],
-        "Devices": hc["Devices"], "GroupAdd": hc["GroupAdd"], "Dns": hc["Dns"], "PidMode": hc["PidMode"],
-        "NanoCpus": hc["NanoCpus"], "ShmSize": hc["ShmSize"], "PublishAllPorts": hc["PublishAllPorts"],
-    });
+    let mut body = create_body(&info, &mode, json!({}));
     #[cfg(target_os = "macos")]
     if ctx == "desktop-linux" {
-        desktop_binds(&mut host, &info["Mounts"])?;
-    }
-    if let Some(o) = host.as_object_mut() {
-        o.retain(|_, v| !v.is_null());
+        desktop_binds(&mut body["HostConfig"], &info["Mounts"])?;
     }
     // Docker creates missing named volumes as empty volumes during container
     // creation. Refuse that implicit creation when moving a source container.
-    for mount in info["Mounts"].as_array().into_iter().flatten().filter(|m| m["Type"] == "volume") {
-        let Some(volume) = mount["Name"].as_str().filter(|v| !v.is_empty() && !anonymous(v)) else { continue };
+    let check = |journal: &ImportJournal, volume: &str| -> io::Result<()> {
         if failed_volumes.iter().any(|failed| failed == volume) || journal.marker(volume)?.try_exists()? {
             return Err(io::Error::other(format!("{name}: volume {volume} failed to import; retry the volume first")));
         }
-        let found = json_lines(crate::flavor::CONTEXT.get(), &["volume", "inspect", "--format", "{{json .Name}}", "--", volume])
+        let found = json_lines(asagiri, &["volume", "inspect", "--format", "{{json .Name}}", "--", volume])
             .map_err(|e| io::Error::other(format!("{name}: import volume {volume} first: {e}")))?;
         if !found.iter().any(|v| v.as_str() == Some(volume)) {
             return Err(io::Error::other(format!("{name}: import volume {volume} first")));
         }
+        Ok(())
+    };
+    // Anonymous volumes (`-v /path`, an image's VOLUME) are copied under
+    // their source names, which the create body keeps (Kiri-376); else
+    // Asagiri would make new empty ones. Each copy takes the journal itself,
+    // after the named volumes are confirmed.
+    let mut copy = Vec::new();
+    {
+        let journal = ImportJournal::open()?;
+        for volume in volumes_of(&info) {
+            if !anonymous(&volume) {
+                check(&journal, &volume)?;
+            } else if !failed_volumes.contains(&volume) && (journal.marker(&volume)?.try_exists()? || !has(asagiri, "volume", &volume)) {
+                copy.push(volume);
+            }
+        }
+    }
+    for volume in copy {
+        volume_with(source, &volume, force).map_err(|e| io::Error::other(format!("{name}: volume {volume}: {e}")))?;
+    }
+    let journal = ImportJournal::open()?;
+    for volume in volumes_of(&info) {
+        check(&journal, &volume)?;
     }
     let cfg = &info["Config"];
     let mut image = cfg["Image"].as_str().unwrap_or("").to_owned();
     if let Some(snapshot) = writable_image(ctx, &info)? {
         image = snapshot;
-    } else if json_lines(crate::flavor::CONTEXT.get(), &["image", "inspect", "--format", "{{json .Id}}", &image]).map_or(true, |v| v.is_empty()) {
-        let loaded_id = image_with_cli(ctx, &image, &cli)?;
+    } else if json_lines(asagiri, &["image", "inspect", "--format", "{{json .Id}}", &image]).map_or(true, |v| v.is_empty()) {
+        let loaded_id = image_with_cli(ctx, &image, &cli).map_err(|e| io::Error::other(format!("image {image}: {e}")))?;
         // An untagged archive can lose the registry digest during load. Use the
         // content ID returned for this transfer, including on containerd sources
         // whose inspect ID identifies a manifest list instead of its config.
@@ -541,45 +706,201 @@ fn container_after_volumes(source: &str, name: &str, failed_volumes: &[String]) 
             }
         }
     }
+    body["Image"] = image.into();
     let mut networks = serde_json::Map::new();
-    for (net, ep) in info["NetworkSettings"]["Networks"].as_object().into_iter().flatten() {
+    // Beside `container:` mode a container has no endpoints of its own.
+    for (net, ep) in info["NetworkSettings"]["Networks"].as_object().into_iter().flatten().filter(|_| shared_target.is_none()) {
         if !["bridge", "host", "none", "default"].contains(&net.as_str()) {
-            let _ = cli()?.args(["--context", crate::flavor::CONTEXT.get(), "network", "create", net]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            network_with(ctx, net).map_err(|e| io::Error::other(format!("network {net}: {e}")))?;
         }
         // The source's own short ID is no name in Asagiri.
         let short = info["Id"].as_str().unwrap_or("").get(..12).unwrap_or("").to_owned();
         let aliases: Vec<&Value> = ep["Aliases"].as_array().into_iter().flatten().filter(|a| a.as_str() != Some(short.as_str())).collect();
         networks.insert(net.clone(), json!({"Aliases": aliases}));
     }
-    let mut body = json!({
-        "Healthcheck": cfg["Healthcheck"], "Image": image, "Cmd": cfg["Cmd"], "Entrypoint": cfg["Entrypoint"], "Env": cfg["Env"], "Labels": cfg["Labels"],
-        "WorkingDir": cfg["WorkingDir"], "User": cfg["User"], "ExposedPorts": cfg["ExposedPorts"], "Tty": cfg["Tty"],
-        "OpenStdin": cfg["OpenStdin"], "StopSignal": cfg["StopSignal"], "Hostname": cfg["Hostname"],
-        "HostConfig": host, "NetworkingConfig": {"EndpointsConfig": networks},
-    });
-    if shared_target.is_some() {
-        // Inspect includes inherited values that Docker rejects on create.
-        if let Some(config) = body.as_object_mut() {
-            config.remove("Hostname");
-            config.remove("ExposedPorts");
+    body["NetworkingConfig"] = json!({"EndpointsConfig": networks});
+    let r = client::request("POST", &format!("/containers/create?name={name}"), Some(&body))?;
+    drop(journal);
+    if !r.ok() {
+        return Err(io::Error::other(create_error(r.status, &r.error())));
+    }
+    Ok(())
+}
+
+/// Non-empty reason for a failed `/containers/create` call, falling back to
+/// the HTTP status if the daemon returned an empty body (#411).
+fn create_error(status: u16, msg: &str) -> String {
+    let trimmed = msg.trim();
+    if trimmed.is_empty() { format!("HTTP {status}") } else { trimmed.to_owned() }
+}
+
+/// Translates Docker Desktop's and OrbStack's VM-internal host-mount paths to
+/// host paths Asagiri can bind directly (#411, #835):
+/// - macOS Docker Desktop: `/host_mnt/<path>` -> `/<path>`
+/// - macOS OrbStack: `/mnt/mac/<path>` -> `/<path>`
+/// - Windows Docker Desktop: `/run/desktop/mnt/host/<drive>/<path>` and
+///   `/host_mnt/<drive>/<path>` -> `<DRIVE>:/<path>`
+///
+/// Bare prefixes (`/host_mnt`, `/host_mnt/`, `/mnt/mac`, `/mnt/mac/`,
+/// `/run/desktop/mnt/host/`), look-alike prefixes (`/host_mnt_other/...`,
+/// `/mnt/mac_other/...`), and paths containing `..` segments stay unchanged
+/// so normalization never collapses to `/` or traverses outside the intended path.
+fn translate_bind_source_for(src: &str, windows: bool) -> String {
+    let has_dotdot = |p: &str| p.split('/').any(|s| s == "..");
+    let drive_path = |rest: &str| -> Option<String> {
+        let trimmed = rest.trim_start_matches('/');
+        if trimmed.is_empty() || has_dotdot(trimmed) {
+            return None;
         }
-        if let Some(host) = body["HostConfig"].as_object_mut() {
-            for key in ["Dns", "ExtraHosts", "PortBindings", "PublishAllPorts"] {
-                host.remove(key);
+        let (drive, tail) = trimmed.split_once('/').unwrap_or((trimmed, ""));
+        if drive.len() != 1 || !drive.as_bytes()[0].is_ascii_alphabetic() {
+            return None;
+        }
+        let tail = tail.trim_start_matches('/');
+        if tail.is_empty() { Some(format!("{}:/", drive.to_ascii_uppercase())) } else { Some(format!("{}:/{tail}", drive.to_ascii_uppercase())) }
+    };
+    if windows {
+        if let Some(rest) = src.strip_prefix("/run/desktop/mnt/host/") {
+            return drive_path(rest).unwrap_or_else(|| src.to_owned());
+        }
+        if let Some(rest) = src.strip_prefix("/host_mnt/") {
+            return drive_path(rest).unwrap_or_else(|| src.to_owned());
+        }
+        return src.to_owned();
+    }
+    if let Some(rest) = src.strip_prefix("/host_mnt/").or_else(|| src.strip_prefix("/mnt/mac/")) {
+        let trimmed = rest.trim_start_matches('/');
+        if !has_dotdot(trimmed) && trimmed.split('/').any(|s| !s.is_empty() && s != ".") {
+            return format!("/{trimmed}");
+        }
+    }
+    src.to_owned()
+}
+
+/// Translates the source side of a `HostConfig.Binds` entry (`SRC:DST[:OPTS]`),
+/// preserving the destination and any mount options (`:ro`, `:delegated`, etc.).
+fn translate_bind_spec_for(spec: &str, windows: bool) -> String {
+    let Some((src, rest)) = spec.split_once(':') else {
+        return spec.to_owned();
+    };
+    if !rest.starts_with('/') {
+        return spec.to_owned();
+    }
+    let translated = translate_bind_source_for(src, windows);
+    if translated == src { spec.to_owned() } else { format!("{translated}:{rest}") }
+}
+
+/// The volumes a container has on the source, named and anonymous.
+fn volumes_of(info: &Value) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for m in info["Mounts"].as_array().into_iter().flatten().filter(|m| m["Type"] == "volume") {
+        if let Some(n) = m["Name"].as_str().filter(|n| !n.is_empty() && !names.iter().any(|x| x == n)) {
+            names.push(n.to_owned());
+        }
+    }
+    names
+}
+
+/// What Asagiri's create takes of the source's `inspect`: command, environment,
+/// labels, ports, mounts, restart policy, cgroup namespace, devices, DNS,
+/// healthcheck, limits and the rest Asagiri keeps, with `mode` its network
+/// mode in Asagiri and `networks` its endpoints. Anonymous volumes (`-v /path`,
+/// an image's VOLUME) are named, as the copies already in Asagiri are; else
+/// Asagiri would make new empty ones. Beside `container:` mode, what Docker and
+/// Asagiri refuse there is left out: inspect includes inherited values (Kiri-375).
+fn create_body(info: &Value, mode: &str, networks: Value) -> Value {
+    create_body_for(info, mode, networks, cfg!(windows))
+}
+
+fn create_body_for(info: &Value, mode: &str, networks: Value, windows: bool) -> Value {
+    let (cfg, hc) = (&info["Config"], &info["HostConfig"]);
+    let anon: Vec<(&str, &str, bool)> = info["Mounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["Type"] == "volume")
+        .filter_map(|m| Some((m["Name"].as_str().filter(|n| anonymous(n))?, m["Destination"].as_str()?, m["RW"] != false)))
+        .collect();
+    let mut mounts = hc["Mounts"].clone();
+    for m in mounts.as_array_mut().into_iter().flatten() {
+        if m["Type"] == "volume" && m["Source"].as_str().unwrap_or("").is_empty() {
+            if let Some((n, _, _)) = anon.iter().find(|(_, d, _)| m["Target"].as_str() == Some(d)) {
+                m["Source"] = (*n).into();
+            }
+        } else if m["Type"].as_str().unwrap_or("bind") == "bind"
+            && let Some(src) = m["Source"].as_str()
+        {
+            let translated = translate_bind_source_for(src, windows);
+            if translated != src {
+                m["Source"] = translated.into();
             }
         }
     }
-    let r = client::request("POST", &format!("/containers/create?name={name}"), Some(&body))?;
-    if !r.ok() {
-        return Err(io::Error::other(r.error()));
+    let mut binds = hc["Binds"].clone();
+    for b in binds.as_array_mut().into_iter().flatten() {
+        if let Some(spec) = b.as_str() {
+            let translated = translate_bind_spec_for(spec, windows);
+            if translated != spec {
+                *b = translated.into();
+            }
+        }
     }
-    Ok(())
+    for (n, d, rw) in &anon {
+        if !mounts.as_array().into_iter().flatten().any(|m| m["Target"].as_str() == Some(d)) {
+            let bind = format!("{n}:{d}{}", if *rw { "" } else { ":ro" });
+            match binds.as_array_mut() {
+                Some(b) => b.push(bind.into()),
+                None => binds = json!([bind]),
+            }
+        }
+    }
+    let mut host = json!({
+        "Binds": binds, "PortBindings": hc["PortBindings"], "RestartPolicy": hc["RestartPolicy"], "Mounts": mounts,
+        "CgroupnsMode": hc["CgroupnsMode"],
+        "NetworkMode": mode, "Privileged": hc["Privileged"], "CapAdd": hc["CapAdd"], "CapDrop": hc["CapDrop"], "ExtraHosts": hc["ExtraHosts"],
+        "Tmpfs": hc["Tmpfs"], "ReadonlyRootfs": hc["ReadonlyRootfs"], "SecurityOpt": hc["SecurityOpt"], "Memory": hc["Memory"],
+        "NanoCpus": hc["NanoCpus"], "ShmSize": hc["ShmSize"], "PublishAllPorts": hc["PublishAllPorts"],
+        "Devices": hc["Devices"], "DeviceCgroupRules": hc["DeviceCgroupRules"], "GroupAdd": hc["GroupAdd"], "Ulimits": hc["Ulimits"],
+        "Sysctls": hc["Sysctls"], "Dns": hc["Dns"], "DnsSearch": hc["DnsSearch"], "DnsOptions": hc["DnsOptions"], "PidMode": hc["PidMode"],
+        "IpcMode": hc["IpcMode"], "UTSMode": hc["UTSMode"],
+        "Init": hc["Init"], "LogConfig": hc["LogConfig"], "AutoRemove": hc["AutoRemove"], "CpuShares": hc["CpuShares"],
+        "CpuQuota": hc["CpuQuota"], "CpuPeriod": hc["CpuPeriod"], "PidsLimit": hc["PidsLimit"],
+        "MemorySwap": hc["MemorySwap"], "OomScoreAdj": hc["OomScoreAdj"],
+    });
+    let mut body = json!({
+        "Image": cfg["Image"], "Cmd": cfg["Cmd"], "Entrypoint": cfg["Entrypoint"], "Env": cfg["Env"], "Labels": cfg["Labels"],
+        "WorkingDir": cfg["WorkingDir"], "User": cfg["User"], "ExposedPorts": cfg["ExposedPorts"], "Tty": cfg["Tty"],
+        "OpenStdin": cfg["OpenStdin"], "StopSignal": cfg["StopSignal"], "StopTimeout": cfg["StopTimeout"], "Hostname": cfg["Hostname"],
+        "Domainname": cfg["Domainname"], "MacAddress": cfg["MacAddress"], "Healthcheck": cfg["Healthcheck"], "Shell": cfg["Shell"],
+        "NetworkingConfig": {"EndpointsConfig": networks},
+    });
+    if mode.starts_with("container:") {
+        for k in ["Hostname", "MacAddress", "ExposedPorts"] {
+            body[k] = Value::Null;
+        }
+        for k in ["PortBindings", "PublishAllPorts", "Dns", "ExtraHosts"] {
+            host[k] = Value::Null;
+        }
+    }
+    if hc["UTSMode"].as_str() == Some("host") {
+        body["Hostname"] = Value::Null;
+        body["Domainname"] = Value::Null;
+    }
+    for v in [&mut host, &mut body] {
+        if let Some(o) = v.as_object_mut() {
+            o.retain(|_, v| !v.is_null());
+        }
+    }
+    body["HostConfig"] = host;
+    body
 }
 
 /// Retain dependency failures across the selected items in a CLI or desktop import.
 #[derive(Default)]
 pub struct ImportBatch {
     failed_volumes: Vec<String>,
+    /// `asagiri import --force`: volumes are copied though running source containers use them.
+    force: bool,
 }
 
 impl ImportBatch {
@@ -587,7 +908,7 @@ impl ImportBatch {
         match kind {
             "images" => image(source, name),
             "volumes" => {
-                let result = volume(source, name);
+                let result = volume_with(source, name, self.force);
                 if result.is_err() {
                     self.failed_volumes.push(name.to_owned());
                 } else {
@@ -595,7 +916,7 @@ impl ImportBatch {
                 }
                 result
             }
-            "containers" => container_after_volumes(source, name, &self.failed_volumes),
+            "containers" => container_after_volumes(source, name, &self.failed_volumes, self.force, &[]),
             _ => Err(io::Error::other(format!("unknown import kind {kind}"))),
         }
     }
@@ -611,7 +932,6 @@ fn answers(ctx: &str) -> bool {
 /// each), and one that isn't there gets a plain message instead of docker's
 /// "context not found" (#266).
 fn pick(given: Option<&str>, answers: impl Fn(&str) -> bool) -> io::Result<&'static str> {
-    let label = |id: &'static str| SOURCES.iter().find(|(c, _)| *c == id).map_or(id, |(_, l)| *l);
     match given {
         Some(id) => {
             let id = known(id)?;
@@ -629,69 +949,133 @@ fn pick(given: Option<&str>, answers: impl Fn(&str) -> bool) -> io::Result<&'sta
 }
 
 const KINDS: [&str; 3] = ["image", "volume", "container"];
-const USAGE: &str = "usage: asagiri import [orbstack|desktop-linux] [--list | image|volume|container NAME]";
+#[cfg(windows)]
+const USAGE: &str = "usage: asagiri import [desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
+#[cfg(not(windows))]
+const USAGE: &str = "usage: asagiri import [orbstack|desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
+
+/// Which resource kinds a bulk `asagiri import` or `asagiri import --list` includes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KindFilter {
+    images: bool,
+    volumes: bool,
+    containers: bool,
+}
+
+impl KindFilter {
+    const ALL: Self = Self { images: true, volumes: true, containers: true };
+}
 
 /// What `asagiri import` was asked to do.
 #[derive(Debug, PartialEq)]
 enum Ask<'a> {
-    Everything,
-    List,
+    Everything(KindFilter),
+    List(KindFilter),
     One(&'a str, &'a str),
 }
 
-/// The source named (if any) and what to do. A kind without exactly one
-/// name, `--list` with an item, or a flag Asagiri doesn't know is a usage
-/// error, never "import everything".
-fn parse<'a>(args: &[&'a str]) -> io::Result<(Option<&'a str>, Ask<'a>)> {
+/// The source named (if any), what to do, and whether `--force` copies
+/// volumes that running containers on the source use. A kind without
+/// exactly one name, `--list` with an item or with `--force`, or a flag Asagiri
+/// doesn't know is a usage error, never "import everything".
+fn parse<'a>(args: &[&'a str]) -> io::Result<(Option<&'a str>, Ask<'a>, bool)> {
     let usage = || io::Error::other(USAGE);
-    let mut list = false;
+    let (mut list, mut force) = (false, false);
+    let (mut f_images, mut f_volumes, mut f_containers) = (false, false, false);
     let mut words = Vec::new();
     for a in args {
         match *a {
             "--list" => list = true,
+            "--force" => force = true,
+            "--images" => f_images = true,
+            "--volumes" => f_volumes = true,
+            "--containers" => f_containers = true,
             f if f.starts_with('-') => return Err(usage()),
             w => words.push(w),
         }
     }
+    let explicit_filter = f_images || f_volumes || f_containers;
+    let filter = if explicit_filter {
+        KindFilter { images: f_images, volumes: f_volumes, containers: f_containers }
+    } else {
+        KindFilter::ALL
+    };
     let (given, rest) = match words.split_first() {
         Some((first, rest)) if !KINDS.contains(first) => (Some(*first), rest),
         _ => (None, &words[..]),
     };
     let ask = match (rest, list) {
-        ([], false) => Ask::Everything,
-        ([], true) => Ask::List,
-        ([kind, name], false) if KINDS.contains(kind) => Ask::One(kind, name),
+        ([], false) => Ask::Everything(filter),
+        ([], true) if !force => Ask::List(filter),
+        ([kind, name], false) if !explicit_filter && KINDS.contains(kind) => Ask::One(kind, name),
         _ => return Err(usage()),
     };
-    Ok((given, ask))
+    Ok((given, ask, force))
 }
 
-/// `asagiri import [orbstack|desktop-linux] [--list | image|volume|container NAME]`:
+#[cfg(windows)]
+fn ensure_windows_asagiri_context() {
+    let Some(dir) = crate::dockerctx::docker_dir() else { return };
+    let exe = std::env::current_exe().ok();
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let plugins = crate::dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+    let sys_plugins = crate::dockerctx::windows_system_plugin_dirs();
+    let sys_refs: Vec<&std::path::Path> = sys_plugins.iter().map(PathBuf::as_path).collect();
+    let desktop = crate::dockerctx::docker_desktop_installed();
+    let host = crate::dockerctx::npipe_host(&client::pipe());
+    let _ = crate::dockerctx::repair_windows_config(
+        &dir,
+        crate::dockerctx::WindowsRepairOpts {
+            ours: crate::flavor::CONTEXT.get(),
+            description: "Asagiri (WSL2)",
+            host: &host,
+            plugins_dir: plugins.as_deref(),
+            local_app_data: local.as_deref(),
+            system_plugin_dirs: &sys_refs,
+            force_context_write: false,
+            set_current_if_empty: false,
+            force_use: false,
+            desktop_installed: desktop,
+        },
+    );
+}
+
+/// `asagiri import [orbstack|desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]`:
 /// one item, or every image, named volume and container Asagiri lacks.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn run(args: &[String]) -> io::Result<()> {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
         println!("{USAGE}");
         return Ok(());
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (given, ask) = parse(&args)?;
+    let (given, ask, force) = parse(&args)?;
+    #[cfg(windows)]
+    ensure_windows_asagiri_context();
     let source = pick(given, answers)?;
+    if !matches!(ask, Ask::List(_)) {
+        client::check_alive()?;
+    }
     if given.is_none() {
-        let label = SOURCES.iter().find(|(c, _)| *c == source).map_or(source, |(_, l)| *l);
-        println!("from {label} ({source})");
+        println!("from {} ({source})", label(source));
     }
     if let Ask::One(kind, name) = ask {
         let r = match kind {
             "image" => image(source, name),
-            "volume" => volume(source, name),
-            _ => container(source, name),
+            "volume" => volume_with(source, name, force),
+            _ => container_after_volumes(source, name, &[], force, &[]),
         };
         return r.map(|()| println!("{kind} {name}: done"));
     }
     let inv = inventory(source)?;
     let list = |k: &str| inv[k].as_array().cloned().unwrap_or_default();
-    if ask == Ask::List {
-        for k in ["images", "volumes", "containers"] {
+    if let Ask::List(filter) = ask {
+        for (k, on) in [("images", filter.images), ("volumes", filter.volumes), ("containers", filter.containers)] {
+            if !on {
+                continue;
+            }
             println!("{k}:");
             for v in list(k) {
                 println!("  {}{}", v["name"].as_str().unwrap_or(""), if v["have"] == true { "  (already in Asagiri)" } else { "" });
@@ -699,28 +1083,67 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
-    let mut batch = ImportBatch::default();
-    let mut failed = 0;
-    let mut step = |what: &str, name: &str, r: io::Result<()>| match r {
+    let Ask::Everything(filter) = ask else { unreachable!() };
+    let mut batch = ImportBatch { force, ..ImportBatch::default() };
+    let mut failures: Vec<(&str, String, String)> = Vec::new();
+    let mut step = |what: &'static str, name: &str, r: io::Result<()>| match r {
         Ok(()) => println!("{what} {name}: done"),
         Err(e) => {
-            failed += 1;
-            println!("{what} {name}: {e}");
+            let reason = e.to_string();
+            let why = if reason.trim().is_empty() { "unknown error" } else { reason.trim() };
+            println!("{what} {name}: skipped ({why})");
+            failures.push((what, name.to_owned(), why.to_owned()));
         }
     };
-    for v in list("images").iter().filter(|v| v["have"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        step("image", n, batch.item(source, "images", n));
+    if filter.images {
+        for v in list("images").iter().filter(|v| v["have"] != true) {
+            let n = v["name"].as_str().unwrap_or("");
+            step("image", n, batch.item(source, "images", n));
+        }
     }
-    for v in list("volumes").iter().filter(|v| v["have"] != true && v["anonymous"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        step("volume", n, batch.item(source, "volumes", n));
+    if filter.volumes {
+        for v in list("volumes").iter().filter(|v| v["have"] != true && v["anonymous"] != true) {
+            let n = v["name"].as_str().unwrap_or("");
+            step("volume", n, batch.item(source, "volumes", n));
+        }
     }
-    for v in list("containers").iter().filter(|v| v["have"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        step("container", n, batch.item(source, "containers", n));
+    if filter.containers {
+        for v in list("containers") {
+            let n = v["name"].as_str().unwrap_or("");
+            let already_had = v["have"] == true;
+            let already_imported = !already_had && has(crate::flavor::CONTEXT.get(), "container", n);
+            if let Some(why) = container_skip_reason(already_had, already_imported) {
+                println!("container {n}: skipped ({why})");
+                continue;
+            }
+            step("container", n, batch.item(source, "containers", n));
+        }
     }
-    if failed > 0 { Err(io::Error::other(format!("{failed} items could not be imported"))) } else { Ok(()) }
+    if !failures.is_empty() { Err(io::Error::other(format_failures(&failures))) } else { Ok(()) }
+}
+
+/// Why a container in `asagiri import` is skipped without calling `container_after_volumes` (#411).
+fn container_skip_reason(already_had: bool, already_imported: bool) -> Option<&'static str> {
+    if already_had {
+        Some("already in Asagiri")
+    } else if already_imported {
+        Some("already imported as a network target")
+    } else {
+        None
+    }
+}
+
+/// Summary returned when one or more items could not be imported, naming each
+/// item and its reason so nothing is skipped silently (#411).
+fn format_failures(failures: &[(&str, String, String)]) -> String {
+    let n = failures.len();
+    let items = if n == 1 { "item" } else { "items" };
+    let mut out = format!("{n} {items} could not be imported:");
+    for (kind, name, reason) in failures {
+        let why = if reason.trim().is_empty() { "unknown error" } else { reason.trim() };
+        out.push_str(&format!("\n  {kind} {name}: {why}"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -801,7 +1224,7 @@ mod tests {
         }
 
         fn run(&self) -> std::io::Result<()> {
-            super::volume_with_cli("orbstack", "fixture-volume", "fixture-owner", &|| {
+            super::volume_with_cli("orbstack", "fixture-volume", "fixture-owner", false, &|| {
                 let mut command = std::process::Command::new("/bin/sh");
                 command.arg(self.0.join("docker.sh")).env("ASAGIRI_IMPORT_FIXTURE", &self.0)
                     .env("ASAGIRI_IMPORT_DESTINATION", crate::flavor::CONTEXT.get());
@@ -917,10 +1340,65 @@ mod tests {
         }
     }
 
+    // Kiri-485: source tar failures fail the import; only `--force` accepts
+    // GNU tar's exit status 1 ("file changed as we read it"), and only once
+    // the extract succeeded. A fatal tar error (2) never passes.
+    #[cfg(unix)]
     #[test]
-    fn anonymous_volumes() {
-        assert!(super::anonymous(&"a1".repeat(32)));
-        assert!(!super::anonymous("pgdata"));
+    fn forced_volume_copy_accepts_only_a_changed_file() {
+        use std::os::unix::process::ExitStatusExt;
+        let exit = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        assert!(super::source_read_ok(exit(0), false, true));
+        assert!(!super::source_read_ok(exit(1), false, true));
+        assert!(super::source_read_ok(exit(1), true, true));
+        assert!(!super::source_read_ok(exit(1), true, false));
+        assert!(!super::source_read_ok(exit(2), true, true));
+        assert!(!super::source_read_ok(exit(125), true, true));
+    }
+
+    /// GHSA-56m4-wq85-255j: an imported network keeps what makes it
+    /// closed (internal, ICC and masquerading off), its labels and IPv6.
+    #[test]
+    fn an_imported_network_keeps_its_isolation() {
+        use serde_json::json;
+        let src = json!({"Name": "iso", "Driver": "bridge", "Internal": true, "EnableIPv6": true, "Attachable": false,
+            "Options": {"com.docker.network.bridge.enable_icc": "false"}, "Labels": {"com.docker.compose.network": "iso"},
+            "IPAM": {"Config": [{"Subnet": "172.30.0.0/16"}]}});
+        let b = super::network_body("iso", &src);
+        assert_eq!(b, json!({"Name": "iso", "Driver": "bridge", "Internal": true, "Attachable": false, "EnableIPv6": true,
+            "Options": {"com.docker.network.bridge.enable_icc": "false"}, "Labels": {"com.docker.compose.network": "iso"}}));
+        // A plain one asks for nothing more than before.
+        let plain = super::network_body("web", &json!({"Name": "web", "Driver": "bridge", "Internal": false, "Options": {}, "Labels": {}}));
+        assert_eq!(plain, json!({"Name": "web", "Driver": "bridge", "Internal": false, "Attachable": false, "EnableIPv6": false}));
+        // Asagiri names its bridges itself and refuses com.docker.network.bridge.name; other options and labels stay.
+        let named = json!({"Options": {"com.docker.network.bridge.name": "br0", "com.docker.network.bridge.enable_icc": "false"}, "Labels": {"com.docker.network.bridge.name": "keep"}});
+        let named_body = super::network_body("n", &named);
+        assert_eq!(named_body["Options"], json!({"com.docker.network.bridge.enable_icc": "false"}));
+        assert_eq!(named_body["Labels"], json!({"com.docker.network.bridge.name": "keep"}));
+        assert!(super::network_body("n", &json!({"Options": {"com.docker.network.bridge.name": "br0"}})).get("Options").is_none());
+        // A driver Asagiri doesn't have is asked for, so the import fails, never a bridge in its place.
+        assert_eq!(super::network_body("m", &json!({"Driver": "macvlan"}))["Driver"], "macvlan");
+        assert_eq!(super::network_body("v4", &json!({"EnableIPv4": false}))["EnableIPv4"], false);
+    }
+
+    /// GHSA-56m4-wq85-255j: a network Asagiri has already is used only when
+    /// it is at least as closed as the source's.
+    #[test]
+    fn an_existing_open_network_is_not_used_for_a_closed_one() {
+        use serde_json::json;
+        let internal = json!({"Internal": true});
+        let open = json!({"Internal": false, "Options": {}});
+        assert!(super::looser(&internal, &open).unwrap().contains("internal"));
+        assert!(super::looser(&internal, &json!({"Internal": true})).is_none());
+        assert!(super::looser(&open, &internal).is_none());
+        assert!(super::looser(&open, &open).is_none());
+        let no_icc = json!({"Options": {"com.docker.network.bridge.enable_icc": "false"}});
+        assert!(super::looser(&no_icc, &open).unwrap().contains("enable_icc"));
+        assert!(super::looser(&no_icc, &no_icc).is_none());
+        let no_icc_go = json!({"Options": {"com.docker.network.bridge.enable_icc": "False"}});
+        assert!(super::looser(&no_icc_go, &open).unwrap().contains("enable_icc"));
+        let no_masq = json!({"Options": {"com.docker.network.bridge.enable_ip_masquerade": "0"}});
+        assert!(super::looser(&no_masq, &json!({"Options": {"com.docker.network.bridge.enable_ip_masquerade": "true"}})).unwrap().contains("masquerade"));
     }
 
     // #266: a fresh machine with neither engine gets a plain answer, not
@@ -955,13 +1433,31 @@ mod tests {
     // everything"; the source may be left out before a kind.
     #[test]
     fn parses_what_to_import() {
-        use super::{Ask, parse};
-        assert_eq!(parse(&[]).unwrap(), (None, Ask::Everything));
-        assert_eq!(parse(&["orbstack"]).unwrap(), (Some("orbstack"), Ask::Everything));
-        assert_eq!(parse(&["--list"]).unwrap(), (None, Ask::List));
-        assert_eq!(parse(&["orbstack", "--list"]).unwrap(), (Some("orbstack"), Ask::List));
-        assert_eq!(parse(&["image", "nginx"]).unwrap(), (None, Ask::One("image", "nginx")));
-        assert_eq!(parse(&["desktop-linux", "volume", "pg"]).unwrap(), (Some("desktop-linux"), Ask::One("volume", "pg")));
+        use super::{Ask, KindFilter, parse};
+        let all = KindFilter::ALL;
+        assert_eq!(parse(&[]).unwrap(), (None, Ask::Everything(all), false));
+        assert_eq!(parse(&["orbstack"]).unwrap(), (Some("orbstack"), Ask::Everything(all), false));
+        assert_eq!(parse(&["--list"]).unwrap(), (None, Ask::List(all), false));
+        assert_eq!(parse(&["orbstack", "--list"]).unwrap(), (Some("orbstack"), Ask::List(all), false));
+        assert_eq!(parse(&["image", "nginx"]).unwrap(), (None, Ask::One("image", "nginx"), false));
+        assert_eq!(parse(&["desktop-linux", "volume", "pg"]).unwrap(), (Some("desktop-linux"), Ask::One("volume", "pg"), false));
+        // Kiri-345: --force copies volumes running containers use, one or all.
+        assert_eq!(parse(&["orbstack", "volume", "pg", "--force"]).unwrap(), (Some("orbstack"), Ask::One("volume", "pg"), true));
+        assert_eq!(parse(&["--force", "container", "db"]).unwrap(), (None, Ask::One("container", "db"), true));
+        assert_eq!(parse(&["orbstack", "--force"]).unwrap(), (Some("orbstack"), Ask::Everything(all), true));
+        // #984: --images, --volumes, --containers filter bulk import and --list.
+        assert_eq!(
+            parse(&["desktop-linux", "--images"]).unwrap(),
+            (Some("desktop-linux"), Ask::Everything(KindFilter { images: true, volumes: false, containers: false }), false)
+        );
+        assert_eq!(
+            parse(&["--volumes", "--containers"]).unwrap(),
+            (None, Ask::Everything(KindFilter { images: false, volumes: true, containers: true }), false)
+        );
+        assert_eq!(
+            parse(&["--list", "--containers"]).unwrap(),
+            (None, Ask::List(KindFilter { images: false, volumes: false, containers: true }), false)
+        );
         for bad in [
             &["orbstack", "image"][..],
             &["image"],
@@ -970,12 +1466,317 @@ mod tests {
             // --list with an item would import it.
             &["--list", "image", "nginx"],
             &["image", "nginx", "--list"],
+            &["--list", "--force"],
+            &["--images", "image", "nginx"],
             // An unknown flag must not start a full import.
             &["--dry-run"],
             &["orbstack", "-l"],
         ] {
             assert!(parse(bad).unwrap_err().to_string().starts_with("usage:"), "{bad:?}");
         }
-        assert_eq!(parse(&["podman"]).unwrap(), (Some("podman"), Ask::Everything));
+        assert_eq!(parse(&["podman"]).unwrap(), (Some("podman"), Ask::Everything(all), false));
+    }
+
+    // Kiri-377: an image only pinned by digest is listed by that reference.
+    #[test]
+    fn lists_images_pinned_by_digest() {
+        use serde_json::json;
+        let d = "sha256:49dbca2bb9fc8e48bfc2cc5e039c0e867ca32012f6c739d07b8b0ad603b0d9c8";
+        let name = |r: &str, t: &str, dg: &str| super::listed_image_name(&json!({"Repository": r, "Tag": t, "Digest": dg}));
+        assert_eq!(name("nginx", "alpine", d), Some("nginx:alpine".into()));
+        assert_eq!(name("ghcr.io/yetone/magpie", "<none>", d), Some(format!("ghcr.io/yetone/magpie@{d}")));
+        assert_eq!(name("<none>", "<none>", "<none>"), None);
+        assert_eq!(name("built", "<none>", "<none>"), None);
+    }
+
+    #[test]
+    fn keeps_the_swap_limit_and_oom_score() {
+        use serde_json::json;
+        let info = json!({"Config": {"Image": "alpine"}, "HostConfig": {"Memory": 314_572_800, "MemorySwap": 419_430_400, "OomScoreAdj": 300}, "Mounts": []});
+        let host = &super::create_body(&info, "bridge", json!({}))["HostConfig"];
+        assert_eq!(host["MemorySwap"], 419_430_400);
+        assert_eq!(host["OomScoreAdj"], 300);
+    }
+
+    // Kiri-375: beside `container:` mode, what Asagiri refuses is left out (the
+    // source fills in a hostname and the image's ports itself); devices,
+    // DNS, healthcheck and the rest Asagiri keeps come along.
+    #[test]
+    fn builds_the_create_body() {
+        use serde_json::{Value, json};
+        let info = |mode: &str| {
+            json!({
+                "Config": {"Image": "alpine", "Hostname": "4c1e1a2b3c4d", "ExposedPorts": {"80/tcp": {}}, "Cmd": ["sh"], "Labels": null,
+                           "Healthcheck": {"Test": ["CMD", "true"], "Interval": 1_000_000_000_u64}, "Domainname": "lan", "StopTimeout": 5},
+                "HostConfig": {"NetworkMode": mode, "PortBindings": {"80/tcp": [{"HostPort": "8080"}]}, "Dns": ["1.1.1.1"], "ExtraHosts": ["h:1.2.3.4"],
+                               "Devices": [{"PathOnHost": "/dev/net/tun", "PathInContainer": "/dev/net/tun", "CgroupPermissions": "rwm"}],
+                               "GroupAdd": ["audio"], "PidMode": "", "CapAdd": ["NET_ADMIN"], "Binds": null, "Mounts": null, "Ulimits": [{"Name": "nofile", "Soft": 1024, "Hard": 2048}],
+                               "CgroupnsMode": "host"},
+                "Mounts": []
+            })
+        };
+        let joined = super::create_body(&info("container:4c1e1a2b3c4d5e6f"), "container:vpn", json!({}));
+        for gone in ["Hostname", "ExposedPorts", "MacAddress"] {
+            assert!(joined[gone].is_null(), "{gone}");
+        }
+        for gone in ["PortBindings", "PublishAllPorts", "Dns", "ExtraHosts"] {
+            assert!(joined["HostConfig"][gone].is_null(), "{gone}");
+        }
+        assert_eq!(joined["HostConfig"]["NetworkMode"], "container:vpn");
+        assert_eq!(joined["HostConfig"]["Devices"][0]["PathOnHost"], "/dev/net/tun");
+        assert_eq!(joined["HostConfig"]["GroupAdd"], json!(["audio"]));
+        assert_eq!(joined["HostConfig"]["CgroupnsMode"], "host");
+        assert_eq!(joined["HostConfig"]["CapAdd"], json!(["NET_ADMIN"]));
+        assert_eq!(joined["Healthcheck"]["Test"], json!(["CMD", "true"]));
+        assert_eq!(joined["Domainname"], "lan");
+        // Its own network: as before, plus what was dropped.
+        let own = super::create_body(&info("bridge"), "bridge", json!({"bridge": {"Aliases": []}}));
+        assert_eq!(own["Hostname"], "4c1e1a2b3c4d");
+        assert_eq!(own["HostConfig"]["PortBindings"]["80/tcp"][0]["HostPort"], "8080");
+        assert_eq!(own["HostConfig"]["Dns"], json!(["1.1.1.1"]));
+        assert_eq!(own["HostConfig"]["Ulimits"][0]["Name"], "nofile");
+        assert_eq!(own["StopTimeout"], 5);
+        assert!(own["HostConfig"].as_object().unwrap().values().all(|v| !v.is_null()));
+        assert!(own.as_object().unwrap().values().all(|v: &Value| !v.is_null()));
+        let mut uts_src = info("bridge");
+        uts_src["HostConfig"]["UTSMode"] = json!("host");
+        let uts_host = super::create_body(&uts_src, "bridge", json!({"bridge": {"Aliases": []}}));
+        assert_eq!(uts_host["HostConfig"]["UTSMode"], "host");
+        assert!(uts_host["Hostname"].is_null(), "synthetic Hostname must be omitted for UTSMode=host");
+        assert!(uts_host["Domainname"].is_null(), "Domainname must be omitted for UTSMode=host");
+    }
+
+    // Kiri-376: a container's anonymous volumes keep their names (their files
+    // were copied under them), as a bind or in its --mount.
+    #[test]
+    fn names_anonymous_volumes() {
+        use serde_json::json;
+        let anon = "a1".repeat(32);
+        let anon2 = "b2".repeat(32);
+        let info = json!({
+            "Config": {"Image": "postgres"},
+            "HostConfig": {"Binds": ["pgconf:/etc/pg:ro"], "Mounts": [{"Type": "volume", "Source": "", "Target": "/cache"}]},
+            "Mounts": [
+                {"Type": "volume", "Name": "pgconf", "Destination": "/etc/pg", "RW": false},
+                {"Type": "volume", "Name": anon, "Destination": "/var/lib/postgresql/data", "RW": true},
+                {"Type": "volume", "Name": anon2, "Destination": "/cache", "RW": true},
+                {"Type": "bind", "Source": "/Users/me/src", "Destination": "/src", "RW": true}
+            ]
+        });
+        assert_eq!(super::volumes_of(&info), ["pgconf".to_owned(), anon.clone(), anon2.clone()]);
+        let body = super::create_body(&info, "bridge", json!({}));
+        assert_eq!(body["HostConfig"]["Binds"], json!(["pgconf:/etc/pg:ro", format!("{anon}:/var/lib/postgresql/data")]));
+        assert_eq!(body["HostConfig"]["Mounts"][0]["Source"], anon2.as_str());
+        // None at all: no Binds made up.
+        let plain = super::create_body(&json!({"Config": {"Image": "alpine"}, "HostConfig": {}, "Mounts": []}), "bridge", json!({}));
+        assert!(plain["HostConfig"]["Binds"].is_null());
+    }
+
+    // #411, #835: Docker Desktop's `/host_mnt/<path>` and OrbStack's
+    // `/mnt/mac/<path>` bind-mount sources map to `/<path>` on macOS in both
+    // HostConfig.Binds (keeping mount options) and HostConfig.Mounts, while
+    // non-prefixed binds and edge cases stay intact.
+    #[test]
+    fn translates_docker_desktop_host_mnt_binds() {
+        use serde_json::json;
+        let info = json!({
+            "Config": {"Image": "postgres:16"},
+            "HostConfig": {
+                "Binds": [
+                    "/host_mnt/Users/alice/project/docker/volumes/db/data:/var/lib/postgresql/data",
+                    "/mnt/mac/Users/alice/orb/app:/orb-app:ro,delegated",
+                    "/mnt/mac/Volumes/Ext/db:/orb-vol:rw",
+                    "/mnt/mac//Users/alice/orb-double:/orb-double",
+                    "/Users/alice/project/docker/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/99-pooler.sql:ro",
+                    "/host_mnt/Users/alice/app:/app:delegated",
+                    "/host_mnt/private/tmp/x:/tmp/x:rw,cached",
+                    "/host_mnt/Users/alice/cfg:/cfg:ro",
+                    "/host_mnt/Users/alice/rw:/rw:rw",
+                    "/host_mnt/Users/alice/selinux:/selinux:z",
+                    "/host_mnt/Users/alice/selinux2:/selinux2:Z",
+                    "/host_mnt/Users/alice/dir..name/file:/file",
+                    "/host_mnt//Users/alice/double:/double",
+                    "/host_mnt:/bare",
+                    "/host_mnt/:/bare-slash",
+                    "/host_mnt///:/bare-slashes",
+                    "/host_mnt/.:/bare-dot",
+                    "/host_mnt/..:/dotdot",
+                    "/host_mnt/../etc:/escape",
+                    "/host_mnt/Users/../etc:/mid-dotdot",
+                    "/host_mnt_other/Users/alice:/other",
+                    "/mnt/mac:/orb-bare",
+                    "/mnt/mac/:/orb-slash",
+                    "/mnt/mac///:/orb-slashes",
+                    "/mnt/mac/.:/orb-dot",
+                    "/mnt/mac/..:/orb-dotdot",
+                    "/mnt/mac/../etc:/orb-escape",
+                    "/mnt/mac/Users/../etc:/orb-mid-dotdot",
+                    "/mnt/mac_other/Users/alice:/orb-other",
+                    "pgdata:/pgdata"
+                ],
+                "Mounts": [
+                    {"Type": "bind", "Source": "/host_mnt/Users/alice/data", "Target": "/data", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/mnt/mac/Users/alice/orb-data", "Target": "/orb-data", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/Users/alice/plain", "Target": "/plain"},
+                    {"Type": "bind", "Source": "/host_mnt", "Target": "/m-bare"},
+                    {"Type": "bind", "Source": "/host_mnt/", "Target": "/m-slash"},
+                    {"Type": "bind", "Source": "/host_mnt/.", "Target": "/m-dot"},
+                    {"Type": "bind", "Source": "/host_mnt/..", "Target": "/m-dotdot"},
+                    {"Type": "bind", "Source": "/host_mnt_other/x", "Target": "/m-other"},
+                    {"Type": "bind", "Source": "/mnt/mac", "Target": "/m-orb-bare"},
+                    {"Type": "bind", "Source": "/mnt/mac/", "Target": "/m-orb-slash"},
+                    {"Type": "bind", "Source": "/mnt/mac/.", "Target": "/m-orb-dot"},
+                    {"Type": "bind", "Source": "/mnt/mac/..", "Target": "/m-orb-dotdot"},
+                    {"Type": "bind", "Source": "/mnt/mac_other/x", "Target": "/m-orb-other"},
+                    {"Type": "volume", "Source": "pgvol", "Target": "/vol"}
+                ]
+            },
+            "Mounts": []
+        });
+        let body = super::create_body_for(&info, "bridge", json!({}), false);
+        assert_eq!(
+            body["HostConfig"]["Binds"],
+            json!([
+                "/Users/alice/project/docker/volumes/db/data:/var/lib/postgresql/data",
+                "/Users/alice/orb/app:/orb-app:ro,delegated",
+                "/Volumes/Ext/db:/orb-vol:rw",
+                "/Users/alice/orb-double:/orb-double",
+                "/Users/alice/project/docker/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/99-pooler.sql:ro",
+                "/Users/alice/app:/app:delegated",
+                "/private/tmp/x:/tmp/x:rw,cached",
+                "/Users/alice/cfg:/cfg:ro",
+                "/Users/alice/rw:/rw:rw",
+                "/Users/alice/selinux:/selinux:z",
+                "/Users/alice/selinux2:/selinux2:Z",
+                "/Users/alice/dir..name/file:/file",
+                "/Users/alice/double:/double",
+                "/host_mnt:/bare",
+                "/host_mnt/:/bare-slash",
+                "/host_mnt///:/bare-slashes",
+                "/host_mnt/.:/bare-dot",
+                "/host_mnt/..:/dotdot",
+                "/host_mnt/../etc:/escape",
+                "/host_mnt/Users/../etc:/mid-dotdot",
+                "/host_mnt_other/Users/alice:/other",
+                "/mnt/mac:/orb-bare",
+                "/mnt/mac/:/orb-slash",
+                "/mnt/mac///:/orb-slashes",
+                "/mnt/mac/.:/orb-dot",
+                "/mnt/mac/..:/orb-dotdot",
+                "/mnt/mac/../etc:/orb-escape",
+                "/mnt/mac/Users/../etc:/orb-mid-dotdot",
+                "/mnt/mac_other/Users/alice:/orb-other",
+                "pgdata:/pgdata"
+            ])
+        );
+        assert_eq!(
+            body["HostConfig"]["Mounts"],
+            json!([
+                {"Type": "bind", "Source": "/Users/alice/data", "Target": "/data", "ReadOnly": true},
+                {"Type": "bind", "Source": "/Users/alice/orb-data", "Target": "/orb-data", "ReadOnly": true},
+                {"Type": "bind", "Source": "/Users/alice/plain", "Target": "/plain"},
+                {"Type": "bind", "Source": "/host_mnt", "Target": "/m-bare"},
+                {"Type": "bind", "Source": "/host_mnt/", "Target": "/m-slash"},
+                {"Type": "bind", "Source": "/host_mnt/.", "Target": "/m-dot"},
+                {"Type": "bind", "Source": "/host_mnt/..", "Target": "/m-dotdot"},
+                {"Type": "bind", "Source": "/host_mnt_other/x", "Target": "/m-other"},
+                {"Type": "bind", "Source": "/mnt/mac", "Target": "/m-orb-bare"},
+                {"Type": "bind", "Source": "/mnt/mac/", "Target": "/m-orb-slash"},
+                {"Type": "bind", "Source": "/mnt/mac/.", "Target": "/m-orb-dot"},
+                {"Type": "bind", "Source": "/mnt/mac/..", "Target": "/m-orb-dotdot"},
+                {"Type": "bind", "Source": "/mnt/mac_other/x", "Target": "/m-orb-other"},
+                {"Type": "volume", "Source": "pgvol", "Target": "/vol"}
+            ])
+        );
+        // Windows leaves `/mnt/mac/...` untouched.
+        assert_eq!(super::translate_bind_source_for("/mnt/mac/Users/alice/app", true), "/mnt/mac/Users/alice/app");
+    }
+
+    // #411: Windows Docker Desktop bind sources under `/run/desktop/mnt/host/<drive>/...`
+    // and `/host_mnt/<drive>/...` translate to `<DRIVE>:/...` so Asagiri's WSL bind
+    // parser maps them to the active automount root; `/mnt/wsl/...`, look-alikes,
+    // non-drive prefixes and `..` traversals stay unchanged.
+    #[test]
+    fn translates_windows_docker_desktop_binds() {
+        use serde_json::json;
+        let info = json!({
+            "Config": {"Image": "alpine"},
+            "HostConfig": {
+                "Binds": [
+                    "/run/desktop/mnt/host/c/Users/alice/app:/app:ro",
+                    "/run/desktop/mnt/host/d/work/db:/data:delegated",
+                    "/run/desktop/mnt/host/c:/drive-root",
+                    "/host_mnt/c/Users/alice/legacy:/legacy:rw",
+                    "C:\\Users\\alice\\native:/native",
+                    "/mnt/wsl/shared:/shared",
+                    "/run/desktop/mnt/host:/bare",
+                    "/run/desktop/mnt/host/:/bare-slash",
+                    "/run/desktop/mnt/host/..:/dotdot",
+                    "/run/desktop/mnt/host/c/../d/secret:/escape",
+                    "/run/desktop/mnt/host/wsl/foo:/not-drive",
+                    "/run/desktop/mnt/host_other/c/foo:/lookalike",
+                    "/host_mnt/Users/alice:/non-drive-host-mnt",
+                    "/host_mnt_other/c/foo:/host-mnt-lookalike"
+                ],
+                "Mounts": [
+                    {"Type": "bind", "Source": "/run/desktop/mnt/host/c/Users/alice/cfg", "Target": "/cfg", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/host_mnt/e/files", "Target": "/files"},
+                    {"Type": "bind", "Source": "/run/desktop/mnt/host/c/../x", "Target": "/bad"},
+                    {"Type": "bind", "Source": "/mnt/wsl/shared", "Target": "/shared2"}
+                ]
+            },
+            "Mounts": []
+        });
+        let body = super::create_body_for(&info, "bridge", json!({}), true);
+        assert_eq!(
+            body["HostConfig"]["Binds"],
+            json!([
+                "C:/Users/alice/app:/app:ro",
+                "D:/work/db:/data:delegated",
+                "C:/:/drive-root",
+                "C:/Users/alice/legacy:/legacy:rw",
+                "C:\\Users\\alice\\native:/native",
+                "/mnt/wsl/shared:/shared",
+                "/run/desktop/mnt/host:/bare",
+                "/run/desktop/mnt/host/:/bare-slash",
+                "/run/desktop/mnt/host/..:/dotdot",
+                "/run/desktop/mnt/host/c/../d/secret:/escape",
+                "/run/desktop/mnt/host/wsl/foo:/not-drive",
+                "/run/desktop/mnt/host_other/c/foo:/lookalike",
+                "/host_mnt/Users/alice:/non-drive-host-mnt",
+                "/host_mnt_other/c/foo:/host-mnt-lookalike"
+            ])
+        );
+        assert_eq!(
+            body["HostConfig"]["Mounts"],
+            json!([
+                {"Type": "bind", "Source": "C:/Users/alice/cfg", "Target": "/cfg", "ReadOnly": true},
+                {"Type": "bind", "Source": "E:/files", "Target": "/files"},
+                {"Type": "bind", "Source": "/run/desktop/mnt/host/c/../x", "Target": "/bad"},
+                {"Type": "bind", "Source": "/mnt/wsl/shared", "Target": "/shared2"}
+            ])
+        );
+    }
+
+    // #411: every container not imported has an explicit reason (never dropped
+    // silently or left with a blank error).
+    #[test]
+    fn reports_skip_and_failure_reasons() {
+        assert_eq!(super::container_skip_reason(true, false), Some("already in Asagiri"));
+        assert_eq!(super::container_skip_reason(false, true), Some("already imported as a network target"));
+        assert_eq!(super::container_skip_reason(false, false), None);
+        assert_eq!(super::create_error(400, "bind source path does not exist"), "bind source path does not exist");
+        assert_eq!(super::create_error(500, "   "), "HTTP 500");
+        assert_eq!(
+            super::format_failures(&[("container", "db".into(), "bind source path does not exist".into())]),
+            "1 item could not be imported:\n  container db: bind source path does not exist"
+        );
+        assert_eq!(
+            super::format_failures(&[
+                ("container", "db".into(), "missing bind".into()),
+                ("container", "web".into(), "".into()),
+            ]),
+            "2 items could not be imported:\n  container db: missing bind\n  container web: unknown error"
+        );
     }
 }

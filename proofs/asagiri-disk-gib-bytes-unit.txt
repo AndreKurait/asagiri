@@ -1,0 +1,4 @@
+    proof {
+        assert(1u64 << 30u64 == 1_073_741_824u64) by (bit_vector);
+    }
+    if gb == 0 {

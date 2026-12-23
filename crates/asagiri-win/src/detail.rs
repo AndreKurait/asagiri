@@ -6,7 +6,6 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -14,14 +13,26 @@ use crate::client::{self, Closer};
 use crate::engine::{emit, notice, trf};
 
 #[path = "../../asagiri/src/ui/lastlogs.rs"]
-mod lastlogs;
+pub(crate) mod lastlogs;
+
+mod escape_bytes;
+
+use escape_bytes::escape_bytes;
 
 /// The one log stream and the one stats stream: what ends each, and a
 /// generation so a stream that was replaced says nothing more.
 static LOGS: Mutex<Option<Closer>> = Mutex::new(None);
 static LOGS_GEN: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_LOGS: Mutex<Option<String>> = Mutex::new(None);
+static PAUSED_LOGS: Mutex<Option<(String, u64)>> = Mutex::new(None);
 static STATS: Mutex<Option<Closer>> = Mutex::new(None);
 static STATS_GEN: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_STATS: Mutex<Option<String>> = Mutex::new(None);
+static PAUSED_STATS: Mutex<Option<String>> = Mutex::new(None);
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
 
 /// A file previewed as text up to this size.
 const PREVIEW_MAX: usize = 256 * 1024;
@@ -39,65 +50,78 @@ pub fn inspect(id: String) {
 
 /// Follows a container's logs, batched so a busy one does not flood the page.
 pub fn logs(id: String) {
-    stop_logs();
+    logs_since(id, None);
+}
+
+fn logs_since(id: String, since: Option<u64>) {
+    stop_logs_inner(true);
+    *ACTIVE_LOGS.lock().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
     let generation = LOGS_GEN.load(Ordering::SeqCst);
     spawn("asagiri-logs", move || {
+        if LOGS_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
         let tty = client::get(&format!("/containers/{id}/json")).map(|i| i["Config"]["Tty"] == true).unwrap_or(false);
-        let mut stream = match client::Stream::open(&format!("/containers/{id}/logs?follow=1&stdout=1&stderr=1&tail={}", lastlogs::LIVE_TAIL)) {
+        if LOGS_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let path = match since {
+            Some(ts) => format!("/containers/{id}/logs?follow=1&stdout=1&stderr=1&since={ts}"),
+            None => format!("/containers/{id}/logs?follow=1&stdout=1&stderr=1&tail={}", lastlogs::LIVE_TAIL),
+        };
+        let mut stream = match client::Stream::open(&path) {
             Ok(s) => s,
             Err(e) => {
-                emit(notice("error", &trf("Logs: {error}", &[("error", &e)])));
+                if LOGS_GEN.load(Ordering::SeqCst) == generation {
+                    emit(notice("error", &trf("Logs: {error}", &[("error", &e)])));
+                }
                 return;
             }
         };
-        *LOGS.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.closer());
-        let (tx, rx) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
+        let closer = stream.closer();
+        {
+            let mut slot = LOGS.lock().unwrap_or_else(PoisonError::into_inner);
+            if LOGS_GEN.load(Ordering::SeqCst) != generation {
+                closer.close();
+                return;
+            }
+            if let Some(prev) = slot.replace(closer) {
+                prev.close();
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(bool, Vec<u8>)>(lastlogs::LIVE_CHAN_CAP);
         let emit_id = id.clone();
         spawn("asagiri-logs-emit", move || {
-            let mut parts = Vec::new();
-            let flush = |parts: &mut Vec<Value>| {
-                if !parts.is_empty() && LOGS_GEN.load(Ordering::SeqCst) == generation {
-                    emit(json!({"type": "logs", "id": emit_id, "parts": std::mem::take(parts)}).to_string());
-                }
-                parts.clear();
-            };
-            loop {
-                match rx.recv_timeout(Duration::from_millis(60)) {
-                    Ok((e, t)) => {
-                        parts.push(json!({"e": e, "t": String::from_utf8_lossy(&t)}));
-                        if parts.len() >= 400 {
-                            flush(&mut parts);
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => flush(&mut parts),
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        flush(&mut parts);
-                        if LOGS_GEN.load(Ordering::SeqCst) == generation {
-                            emit(json!({"type": "logs-end", "id": emit_id}).to_string());
-                        }
-                        return;
-                    }
-                }
-            }
+            lastlogs::run_paced_loop(
+                rx,
+                || LOGS_GEN.load(Ordering::SeqCst) == generation,
+                |parts| emit(json!({"type": "logs", "id": emit_id, "parts": parts}).to_string()),
+                || emit(json!({"type": "logs-end", "id": emit_id}).to_string()),
+            );
         });
-        // Docker's multiplexed frames: [stream, 0, 0, 0, len u32 BE] data.
-        let mut pending = Vec::new();
-        while let Some(c) = stream.next() {
+        let mut decoder = crate::ui_queue::MuxDecoder::new();
+        loop {
+            if LOGS_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let Some(c) = stream.next() else { break };
             if LOGS_GEN.load(Ordering::SeqCst) != generation {
                 return;
             }
             if tty {
-                let _ = tx.send((false, c));
+                if tx.send((false, c)).is_err() {
+                    return;
+                }
                 continue;
             }
-            pending.extend_from_slice(&c);
-            while pending.len() >= 8 {
-                let len = u32::from_be_bytes([pending[4], pending[5], pending[6], pending[7]]) as usize;
-                if pending.len() < 8 + len {
-                    break;
+            let mut disconnected = false;
+            decoder.push(&c, |is_err, payload| {
+                if !disconnected && (LOGS_GEN.load(Ordering::SeqCst) != generation || tx.send((is_err, payload)).is_err()) {
+                    disconnected = true;
                 }
-                let frame: Vec<u8> = pending.drain(..8 + len).collect();
-                let _ = tx.send((frame[0] == 2, frame[8..].to_vec()));
+            });
+            if disconnected {
+                return;
             }
         }
     });
@@ -116,21 +140,51 @@ pub fn last_logs(id: String) {
 }
 
 pub fn stop_logs() {
-    LOGS_GEN.fetch_add(1, Ordering::SeqCst);
-    if let Some(c) = LOGS.lock().unwrap_or_else(PoisonError::into_inner).take() {
+    stop_logs_inner(true);
+}
+
+fn stop_logs_inner(clear_paused: bool) {
+    *ACTIVE_LOGS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if clear_paused {
+        *PAUSED_LOGS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+    let prev = {
+        let mut slot = LOGS.lock().unwrap_or_else(PoisonError::into_inner);
+        LOGS_GEN.fetch_add(1, Ordering::SeqCst);
+        slot.take()
+    };
+    if let Some(c) = prev {
         c.close();
     }
 }
 
 /// Live figures for the Overview tab, once a second, as `docker stats` gives them.
 pub fn stats(id: String) {
-    stop_stats();
+    stop_stats_inner(true);
+    *ACTIVE_STATS.lock().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
     let generation = STATS_GEN.load(Ordering::SeqCst);
     spawn("asagiri-stats", move || {
+        if STATS_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
         let Ok(mut stream) = client::Stream::open(&format!("/containers/{id}/stats?stream=1")) else { return };
-        *STATS.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.closer());
+        let closer = stream.closer();
+        {
+            let mut slot = STATS.lock().unwrap_or_else(PoisonError::into_inner);
+            if STATS_GEN.load(Ordering::SeqCst) != generation {
+                closer.close();
+                return;
+            }
+            if let Some(prev) = slot.replace(closer) {
+                prev.close();
+            }
+        }
         let mut pending = Vec::new();
-        while let Some(c) = stream.next() {
+        loop {
+            if STATS_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let Some(c) = stream.next() else { break };
             if STATS_GEN.load(Ordering::SeqCst) != generation {
                 return;
             }
@@ -141,6 +195,9 @@ pub fn stats(id: String) {
                     emit(sample(&id, &s).to_string());
                 }
             }
+            if pending.is_empty() && pending.capacity() > 64 * 1024 {
+                pending.shrink_to(16 * 1024);
+            }
         }
         if STATS_GEN.load(Ordering::SeqCst) == generation {
             emit(json!({"type": "stats-end", "id": id}).to_string());
@@ -149,9 +206,49 @@ pub fn stats(id: String) {
 }
 
 pub fn stop_stats() {
-    STATS_GEN.fetch_add(1, Ordering::SeqCst);
-    if let Some(c) = STATS.lock().unwrap_or_else(PoisonError::into_inner).take() {
+    stop_stats_inner(true);
+}
+
+fn stop_stats_inner(clear_paused: bool) {
+    *ACTIVE_STATS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if clear_paused {
+        *PAUSED_STATS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+    let prev = {
+        let mut slot = STATS.lock().unwrap_or_else(PoisonError::into_inner);
+        STATS_GEN.fetch_add(1, Ordering::SeqCst);
+        slot.take()
+    };
+    if let Some(c) = prev {
         c.close();
+    }
+}
+
+/// Stops live container log and stats streams while the window is hidden in
+/// the tray (`SW_HIDE`), remembering which container tab had them open so
+/// `resume_streams()` seamlessly reconnects when the window is shown again.
+pub fn pause_streams() {
+    let active_logs = ACTIVE_LOGS.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(id) = active_logs {
+        *PAUSED_LOGS.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, unix_secs()));
+        stop_logs_inner(false);
+    }
+    let active_stats = ACTIVE_STATS.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(id) = active_stats {
+        *PAUSED_STATS.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+        stop_stats_inner(false);
+    }
+}
+
+/// Resumes any container log or stats stream paused when the window was hidden.
+pub fn resume_streams() {
+    let logs_resume = PAUSED_LOGS.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some((id, since)) = logs_resume {
+        logs_since(id, Some(since));
+    }
+    let stats_resume = PAUSED_STATS.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(id) = stats_resume {
+        stats(id);
     }
 }
 
@@ -174,10 +271,53 @@ fn sample(id: &str, s: &Value) -> Value {
     })
 }
 
-/// The page's command line: one command, its output and exit code.
+/// Drains valid UTF-8 from `buf`, leaving any incomplete trailing multi-byte
+/// sequence (1–3 bytes) in `buf` for the next streamed chunk. Invalid bytes
+/// before it become U+FFFD. A trailing CR is held back too, so a CRLF split
+/// across chunks still becomes one newline.
+fn drain_utf8_chunk(buf: &mut Vec<u8>) -> String {
+    let mut valid = 0;
+    loop {
+        match std::str::from_utf8(&buf[valid..]) {
+            Ok(_) => {
+                valid = buf.len();
+                break;
+            }
+            Err(e) => match e.error_len() {
+                Some(n) => valid += e.valid_up_to() + n,
+                None => {
+                    valid += e.valid_up_to();
+                    break;
+                }
+            },
+        }
+    }
+    if valid > 0 && buf[valid - 1] == b'\r' {
+        valid -= 1;
+    }
+    let text = String::from_utf8_lossy(&buf[..valid]).replace("\r\n", "\n");
+    buf.drain(..valid);
+    text
+}
+
+/// The page's command line: one command, streaming partial output for longer
+/// runs and finishing with its full output and exit code.
+#[cfg(windows)]
 pub fn exec(id: String, line: String) {
     spawn("asagiri-exec", move || {
-        let (code, output) = client::exec(&id, &["sh", "-c", &line]).unwrap_or_else(|e| (-1, e.to_string()));
+        let mut pending = Vec::new();
+        let mut last = std::time::Instant::now();
+        let (code, output) = client::exec_stream(&id, &["sh", "-c", &line], |chunk| {
+            pending.extend_from_slice(chunk);
+            if pending.len() >= 32 * 1024 || last.elapsed() >= std::time::Duration::from_millis(12) {
+                let text = drain_utf8_chunk(&mut pending);
+                if !text.is_empty() {
+                    emit(json!({"type": "exec-out", "id": id, "cmd": line, "chunk": text}).to_string());
+                }
+                last = std::time::Instant::now();
+            }
+        })
+        .unwrap_or_else(|e| (-1, e.to_string()));
         emit(json!({"type": "exec", "id": id, "cmd": line, "code": code, "output": output}).to_string());
     });
 }
@@ -262,7 +402,10 @@ pub(crate) fn safe_filename(leaf: &str) -> String {
     // No leading/trailing dots or spaces (Windows strips them, which could
     // re-expose an extension or an empty name).
     s = s.trim_matches(|c| c == '.' || c == ' ').to_owned();
-    s.truncate(200);
+    // At most 200 bytes, cut on a character (truncate panics inside one),
+    // and the cut must not leave a dot or space at the end either.
+    s.truncate(s.floor_char_boundary(200));
+    s.truncate(s.trim_end_matches(['.', ' ']).len());
     if s.is_empty() {
         s = "file".into();
     }
@@ -319,8 +462,10 @@ pub fn download(name: String, path: String) {
     });
 }
 
+/// The escaped bytes are ASCII (proofs/win-detail-escape-bytes.rs), so each
+/// one is its own char.
 fn escape(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    escape_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// One regular file's contents, from the archive API's tar.
@@ -383,7 +528,37 @@ pub fn terminal(name: &str, pipe: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_filename;
+    use std::sync::{PoisonError, mpsc};
+    use std::time::Duration;
+
+    use super::{ACTIVE_LOGS, ACTIVE_STATS, PAUSED_LOGS, PAUSED_STATS, drain_utf8_chunk, pause_streams, safe_filename};
+
+    #[test]
+    fn pause_streams_with_active_logs_and_stats_does_not_deadlock() {
+        *PAUSED_LOGS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *PAUSED_STATS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *ACTIVE_LOGS.lock().unwrap_or_else(PoisonError::into_inner) = Some("cid-logs".into());
+        *ACTIVE_STATS.lock().unwrap_or_else(PoisonError::into_inner) = Some("cid-stats".into());
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            pause_streams();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("pause_streams deadlocked on ACTIVE_LOGS or ACTIVE_STATS mutex");
+
+        assert!(ACTIVE_LOGS.lock().unwrap_or_else(PoisonError::into_inner).is_none());
+        assert!(ACTIVE_STATS.lock().unwrap_or_else(PoisonError::into_inner).is_none());
+        assert_eq!(
+            PAUSED_LOGS.lock().unwrap_or_else(PoisonError::into_inner).take().map(|(id, _)| id).as_deref(),
+            Some("cid-logs")
+        );
+        assert_eq!(
+            PAUSED_STATS.lock().unwrap_or_else(PoisonError::into_inner).take().as_deref(),
+            Some("cid-stats")
+        );
+    }
 
     #[test]
     fn filenames_cannot_escape() {
@@ -401,5 +576,31 @@ mod tests {
         assert_eq!(safe_filename("com1.txt"), "_com1.txt");
         // Ordinary names pass through.
         assert_eq!(safe_filename("report.pdf"), "report.pdf");
+    }
+
+    #[test]
+    fn long_names_are_cut_on_a_character_and_trimmed_after() {
+        // 67 three-byte characters: byte 200 falls inside the last one, where
+        // String::truncate panicked.
+        assert_eq!(safe_filename(&"\u{540d}".repeat(67)), "\u{540d}".repeat(66));
+        // A cut that leaves a dot at the end drops it too.
+        assert_eq!(safe_filename(&format!("{}.b", "a".repeat(199))), "a".repeat(199));
+    }
+
+    #[test]
+    fn drain_utf8_chunk_keeps_a_cut_character_after_an_invalid_byte() {
+        let mut buf = b"a\xffb\xe2\x94".to_vec();
+        assert_eq!(drain_utf8_chunk(&mut buf), "a\u{FFFD}b");
+        assert_eq!(buf, b"\xe2\x94");
+    }
+
+    #[test]
+    fn drain_utf8_chunk_joins_a_crlf_split_across_chunks() {
+        let mut buf = b"x\r".to_vec();
+        assert_eq!(drain_utf8_chunk(&mut buf), "x");
+        assert_eq!(buf, b"\r");
+        buf.extend_from_slice(b"\ny");
+        assert_eq!(drain_utf8_chunk(&mut buf), "\ny");
+        assert!(buf.is_empty());
     }
 }

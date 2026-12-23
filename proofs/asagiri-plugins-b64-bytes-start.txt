@@ -1,0 +1,4 @@
+    let mut out: Vec<u8> = Vec::new();
+    proof {
+        lemma_alphabet();
+    }

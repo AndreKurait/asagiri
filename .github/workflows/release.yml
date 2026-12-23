@@ -67,7 +67,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.ready == 'true' && needs.plan.outputs.artifact_run == ''
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # With no compiler cache this job needs a little over an hour, and the
+    # cache is saved only by a job that succeeded: at 60 minutes a lockfile
+    # change left every later run cold and cancelled.
+    timeout-minutes: 90
     strategy:
       matrix:
         include:
@@ -259,71 +262,13 @@ jobs:
     needs: plan
     if: needs.plan.outputs.ready == 'true' && needs.plan.outputs.artifact_run == ''
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       matrix:
         include:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     steps: *linux_package_steps
-
-  checkpoint-runtime:
-    name: Mac guest checkpoint runtime (${{ matrix.arch }})
-    needs: plan
-    if: needs.plan.outputs.ready == 'true' && needs.plan.outputs.artifact_run == ''
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    strategy:
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Build the checkpoint runtime on its native architecture
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: python3 packaging/checkpoint/build.py --arch "$ARCH" --output "$RUNNER_TEMP/checkpoint-$ARCH.tar"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: checkpoint-runtime-${{ matrix.arch }}
-          path: ${{ runner.temp }}/checkpoint-${{ matrix.arch }}.tar
-          if-no-files-found: error
-          retention-days: 7
-
-  checkpoint-source:
-    name: Checkpoint runtime corresponding source
-    needs: [plan, checkpoint-runtime]
-    if: needs.plan.outputs.ready == 'true' && needs.plan.outputs.artifact_run == ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: checkpoint-runtime-*
-          path: ${{ runner.temp }}/runtimes
-          merge-multiple: true
-      - name: Collect the source versions used by both guests
-        run: |
-          python3 packaging/checkpoint/source.py \
-            --arm64 "$RUNNER_TEMP/runtimes/checkpoint-arm64.tar" \
-            --x86-64 "$RUNNER_TEMP/runtimes/checkpoint-x86_64.tar" \
-            --output "$RUNNER_TEMP/asagiri-checkpoint-source.tar"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: packages-checkpoint-source
-          path: ${{ runner.temp }}/asagiri-checkpoint-source.tar
-          if-no-files-found: error
-          retention-days: 7
 
   jammy-desktop:
     name: Build and launch the amd64 desktop deb on Ubuntu 22.04
@@ -379,7 +324,7 @@ jobs:
         # zizmor: ignore[cache-poisoning] release-only keyspace; PRs cannot run this workflow or write main-scoped entries
         with:
           path: target/release-guest
-          key: release-guest-v1-${{ hashFiles('guest/kernel/**', 'xtask/src/main.rs', 'scripts/ci/kernel-source.sh', 'scripts/ci/images.json') }}
+          key: release-guest-v1-${{ hashFiles('guest/kernel/**', 'xtask/src/main.rs', 'scripts/ci/kernel-source.sh', 'scripts/ci/images.json', 'crates/asagiri/src/cli_pins.rs') }}
       - uses: ./.github/actions/container-cache # zizmor: ignore[self-repository] action and inputs come from the verified release checkout
         if: steps.guest.outputs.cache-hit != 'true'
         with:
@@ -465,7 +410,7 @@ jobs:
 
   macos:
     name: macOS packages (${{ matrix.arch }})
-    needs: [plan, guest, qemu, checkpoint-runtime]
+    needs: [plan, guest, qemu]
     runs-on: ${{ matrix.runner }}
     # Leave time for both app and final-DMG notarization after compilation.
     timeout-minutes: 90
@@ -476,9 +421,13 @@ jobs:
           - arch: arm64
             runner: macos-26
             app: target/Asagiri.app
+          # Built on Apple silicon too: xtask cross-compiles the Intel app,
+          # and its tests run under Rosetta 2. Homebrew no longer builds for
+          # Intel Macs, and Rosetta keeps the tests off Intel hardware.
           - arch: x86_64
-            runner: macos-26-intel
+            runner: macos-26
             app: target/intel/Asagiri.app
+            rust_target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -507,7 +456,14 @@ jobs:
           assert path.is_file(), "The Mac tests require a time zone file"
           PY
       - name: Install the pinned toolchain
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update --target aarch64-unknown-linux-musl --target x86_64-unknown-linux-musl
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update --target aarch64-unknown-linux-musl --target x86_64-unknown-linux-musl --target x86_64-apple-darwin
+      - name: Install Rosetta 2 for the Intel tests
+        if: matrix.arch == 'x86_64'
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # zizmor: ignore[cache-poisoning] release-only shared key; only main-ancestry-verified release jobs can save this cache
         with:
@@ -518,15 +474,11 @@ jobs:
         # zizmor: ignore[cache-poisoning] release-only key; xtask verifies all cached CLI files against committed SHA-256 pins
         with:
           path: target/cli-cache
-          key: release-macos-downloads-v1-${{ runner.arch }}-${{ hashFiles('crates/asagiri/src/cli_pins.rs') }}
+          key: release-macos-downloads-v1-${{ matrix.arch }}-${{ hashFiles('crates/asagiri/src/cli_pins.rs') }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: guest-assets
           path: ${{ runner.temp }}/guest
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: checkpoint-runtime-${{ matrix.arch }}
-          path: ${{ runner.temp }}/runtimes
       - name: Download the Intel emulator and matching source record
         if: matrix.arch == 'x86_64'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -538,12 +490,16 @@ jobs:
         run: |
           python3 packaging/qemu/bundle.py install --products "$RUNNER_TEMP/asagiri-qemu" \
             --destination guest/out/qemu
-      - name: Install Docker CLI and Compose for configuration tests
+      - name: Install the pinned Docker CLI and Compose for configuration tests
+        # The versions the app ships, each checked against its SHA-256 in
+        # crates/asagiri/src/cli_pins.rs. Not Homebrew's: for Intel Macs it
+        # builds Go and both tools from source.
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          brew install docker docker-compose
-          mkdir -p "$RUNNER_TEMP/docker-config/cli-plugins"
-          ln -s "$(brew --prefix docker-compose)/bin/docker-compose" "$RUNNER_TEMP/docker-config/cli-plugins/docker-compose"
-          DOCKER_CONFIG="$RUNNER_TEMP/docker-config" docker compose version
+          cargo xtask mac-docker --arch "$ARCH" "$RUNNER_TEMP/docker-config"
+          echo "$RUNNER_TEMP/docker-config/bin" >> "$GITHUB_PATH"
+          DOCKER_CONFIG="$RUNNER_TEMP/docker-config" "$RUNNER_TEMP/docker-config/bin/docker" compose version
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
       - name: Prepare optional Developer ID signing
         env:
@@ -559,19 +515,18 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           ARCH: ${{ matrix.arch }}
           APP: ${{ matrix.app }}
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
           python3 scripts/ci/release.py stamp "$VERSION"
           mkdir -p guest/out "$RUNNER_TEMP/packages"
           tar -xzf "$RUNNER_TEMP/guest/guest-assets.tar.gz" -C guest/out
-          cargo test --locked
-          ASAGIRI_CRIU_RUNTIME="$RUNNER_TEMP/runtimes/checkpoint-$ARCH.tar" cargo xtask guest --arch "$ARCH"
-          initramfs=guest/out/initramfs.cpio
-          if [ "$ARCH" = x86_64 ]; then initramfs=guest/out/x86_64/initramfs.cpio; fi
+          cargo test --locked ${RUST_TARGET:+--target "$RUST_TARGET"}
+          cargo xtask guest --arch "$ARCH"
           cargo xtask release --arch "$ARCH"
           cargo xtask dmg --arch "$ARCH"
           python3 scripts/ci/macos-signing.py finalize --app "$APP" --arch "$ARCH" --version "$VERSION"
           codesign --verify --deep --strict "$APP"
-          python3 scripts/ci/macos-package.py --app "$APP" --archive "target/Asagiri-$VERSION-$ARCH.tar.gz" --arch "$ARCH" --version "$VERSION" --initramfs "$initramfs" --output "$RUNNER_TEMP/macos-package-identity.json"
+          python3 scripts/ci/macos-package.py --app "$APP" --archive "target/Asagiri-$VERSION-$ARCH.tar.gz" --arch "$ARCH" --version "$VERSION" --output "$RUNNER_TEMP/macos-package-identity.json"
           hdiutil verify "target/Asagiri-$VERSION-$ARCH.dmg"
           if [ "$ARCH" = x86_64 ]; then
             python3 packaging/qemu/bundle.py verify --directory "$APP/Contents/Resources/qemu"
@@ -709,6 +664,20 @@ jobs:
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/packages" | Out-Null
           Copy-Item "target/Asagiri-$env:VERSION-$env:ARCH.msi","target/latest-windows-$env:ARCH.json" "$env:RUNNER_TEMP/packages/"
           Compress-Archive -Path "target/asagiri-windows-$env:LINUX_ARCH/*" -DestinationPath "$env:RUNNER_TEMP/packages/Asagiri-$env:VERSION-windows-$env:ARCH.zip"
+      - name: Scan the MSI, zip and bundled files with Microsoft Defender
+        env:
+          ARCH: ${{ matrix.arch }}
+          LINUX_ARCH: ${{ matrix.linux }}
+        run: |
+          & scripts/ci/windows-defender-scan.ps1 -Packages "$env:RUNNER_TEMP/packages" -Bundle "target/asagiri-windows-$env:LINUX_ARCH" -Output "target/defender/defender-$env:ARCH.json"
+      - name: Keep the Defender scan record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: defender-scan-${{ matrix.arch }}
+          path: target/defender/*.json
+          if-no-files-found: ignore
+          retention-days: 90
       - name: Install and remove the x86_64 MSI without starting WSL
         if: matrix.arch == 'x86_64'
         env:
@@ -783,11 +752,11 @@ jobs:
 
   publish:
     name: Verify uploads and publish
-    needs: [plan, linux, linux-arm, checkpoint-source, jammy-desktop, guest, qemu, macos, windows-tests, windows, windows-arm, windows-arm-install]
+    needs: [plan, linux, linux-arm, jammy-desktop, guest, qemu, macos, windows-tests, windows, windows-arm, windows-arm-install]
     if: >-
       always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.ready == 'true' &&
       (needs.plan.outputs.artifact_run != '' ||
-       (needs.linux.result == 'success' && needs.linux-arm.result == 'success' && needs.jammy-desktop.result == 'success' && needs.checkpoint-source.result == 'success' && needs.guest.result == 'success' && needs.qemu.result == 'success' &&
+       (needs.linux.result == 'success' && needs.linux-arm.result == 'success' && needs.jammy-desktop.result == 'success' && needs.guest.result == 'success' && needs.qemu.result == 'success' &&
         needs.macos.result == 'success' && needs.windows-tests.result == 'success' && needs.windows.result == 'success' && needs.windows-arm.result == 'success' &&
         needs.windows-arm-install.result == 'success'))
     runs-on: ubuntu-24.04

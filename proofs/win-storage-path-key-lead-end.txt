@@ -1,0 +1,4 @@
+    let lead = index;
+    proof {
+        lemma_lead(s@, 0, index as int);
+    }

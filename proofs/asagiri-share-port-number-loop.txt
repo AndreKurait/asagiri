@@ -1,0 +1,9 @@
+    while index < bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(p@),
+            digits_start(bytes@) <= index <= bytes@.len(),
+            digits(bytes@, digits_start(bytes@), index as int),
+            value as int == number(bytes@, digits_start(bytes@), index as int),
+            value <= 65535,
+        decreases bytes@.len() - index,
+    {

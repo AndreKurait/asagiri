@@ -9,6 +9,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
+// The rows as the page gets them, typed: shared with asagiri-win.
+#[path = "hubrows.rs"]
+mod hubrows;
+// Whether a name starts with a registry's host: proved for every name
+// (proofs/asagiri-hub-on-registry.rs).
+mod on_registry;
+
+use on_registry::on_registry;
+
 /// How long an answer is used without asking Docker Hub again.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 /// Entries kept per kind; the oldest go first.
@@ -48,7 +57,12 @@ fn load() -> Value {
 fn cached(kind: Kind, key: &str) -> Option<(u64, Value)> {
     let _guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let entry = load()[kind.key()][key].clone();
-    Some((entry["at"].as_u64()?, entry["items"].clone()))
+    // The file is anyone's to edit: read back as Docker Hub's answer is.
+    let items = match kind {
+        Kind::Search => hubrows::search_rows(&entry["items"], super::brand),
+        Kind::Tags => hubrows::tags(&entry["items"]),
+    };
+    Some((entry["at"].as_u64()?, items))
 }
 
 fn store(kind: Kind, key: &str, items: &Value) {
@@ -85,19 +99,7 @@ fn fetch(kind: Kind, key: &str) -> Result<Value, String> {
             // Hub's own order puts empty namesakes first: official images
             // lead, then the most starred.
             rows.sort_by_key(|r| (!r["is_official"].as_bool().unwrap_or(false), std::cmp::Reverse(r["star_count"].as_u64().unwrap_or(0))));
-            Ok(rows
-                .iter()
-                .map(|r| {
-                    let name = r["name"].as_str().unwrap_or_default();
-                    json!({
-                        "name": name,
-                        "description": r["description"],
-                        "stars": r["star_count"],
-                        "official": r["is_official"],
-                        "icon": super::brand(name),
-                    })
-                })
-                .collect())
+            Ok(hubrows::search_rows(&Value::Array(rows), super::brand))
         }
         // A name with a registry in front (`ghcr.io/o/r`, `public.ecr.aws/o/r`)
         // is asked of that registry; a plain one of Docker Hub.
@@ -109,12 +111,6 @@ fn fetch(kind: Kind, key: &str) -> Result<Value, String> {
         }
         Kind::Tags => client.hub_tags(key, 100).map(|t| json!(order_tags(t))).map_err(|e| e.to_string()),
     }
-}
-
-/// Whether `name` starts with a registry's host, as `ghcr.io/o/r` does,
-/// rather than naming a Docker Hub repository.
-fn on_registry(name: &str) -> bool {
-    name.split_once('/').is_some_and(|(first, _)| first.contains('.') || first.contains(':') || first == "localhost")
 }
 
 /// `latest` first, then the newest tags, with pre-releases (`19rc1`,
@@ -131,15 +127,6 @@ fn order_tags(mut tags: Vec<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_name_with_a_host_is_asked_of_that_registry() {
-        assert!(super::on_registry("ghcr.io/home-assistant/home-assistant"));
-        assert!(super::on_registry("public.ecr.aws/nginx/nginx"));
-        assert!(super::on_registry("localhost:5000/app"));
-        assert!(!super::on_registry("bitnami/nginx"));
-        assert!(!super::on_registry("nginx"));
-    }
-
     #[test]
     fn latest_first_prereleases_last() {
         let tags = ["19rc1", "17-alpine", "unstable", "latest", "16"].map(String::from).to_vec();

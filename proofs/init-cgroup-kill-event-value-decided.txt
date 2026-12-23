@@ -1,0 +1,13 @@
+        // The line is decided.
+        proof {
+            lemma_line_end(text@, line as int, end as int);
+            lemma_words_len(text@, line as int, end as int);
+            let w = split_words(text@, line as int, end as int);
+            if w.len() >= 1 && first_len == key@.len() && keyed {
+                assert(w[0] =~= key@);
+            }
+            if w.len() >= 1 && w[0] == key@ {
+                assert(key@.subrange(0, key@.len() as int) =~= key@);
+                assert(keyed);
+            }
+        }

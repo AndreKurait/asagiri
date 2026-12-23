@@ -1,0 +1,91 @@
+{
+  "summary": "A layer blob is gzip exactly when it starts 1f 8b, otherwise zstd exactly when its first four bytes are the zstd data-frame magic or one of the sixteen skippable-frame magics, and tar for everything else, including empty and shorter prefixes; only the first four bytes decide.",
+  "sources": [
+    {
+      "source": "crates/asagiri-proto/src/layer_unpack_cap.rs",
+      "signature": "pub fn layer_unpack_cap(format: LayerFormat, compressed: u64) -> u64 {",
+      "marker": "cap"
+    },
+    {
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "signature": "pub(super) fn sniff_layer_format(head: &[u8]) -> crate::LayerFormat {",
+      "marker": "sniff"
+    }
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "gzip-second-byte-ignored",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b",
+      "after": "head.len() >= 2 && head[0] == 0x1f"
+    },
+    {
+      "name": "gzip-needs-three-bytes",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "head.len() >= 2 &&",
+      "after": "head.len() >= 3 &&"
+    },
+    {
+      "name": "skippable-range-too-wide",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "0x50..=0x5f",
+      "after": "0x50..=0x60"
+    },
+    {
+      "name": "skippable-range-too-narrow",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "0x50..=0x5f",
+      "after": "0x51..=0x5f"
+    },
+    {
+      "name": "zstd-last-byte-ignored",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": " && head[3] == 0xfd)",
+      "after": ")"
+    },
+    {
+      "name": "zstd-wrong-last-byte",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "head[3] == 0xfd",
+      "after": "head[3] == 0xfe"
+    },
+    {
+      "name": "skippable-magic-byte-ignored",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": " && head[2] == 0x4d",
+      "after": ""
+    },
+    {
+      "name": "unknown-is-gzip",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "    crate::LayerFormat::Tar\n",
+      "after": "    crate::LayerFormat::Gzip\n"
+    },
+    {
+      "name": "zstd-is-gzip",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "return crate::LayerFormat::Zstd;",
+      "after": "return crate::LayerFormat::Gzip;"
+    },
+    {
+      "name": "review-zstd-needs-five-bytes",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "head.len() >= 4",
+      "after": "head.len() >= 5"
+    },
+    {
+      "name": "review-zstd-alternatives-anded",
+      "source": "crates/asagiri-proto/src/layer_format_sniff.rs",
+      "before": "\n            || (matches!",
+      "after": "\n            && (matches!"
+    }
+  ],
+  "retired_tests": []
+}

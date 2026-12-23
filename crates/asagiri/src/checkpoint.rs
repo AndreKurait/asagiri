@@ -1,10 +1,12 @@
-//! Checkpoint compatibility inventory and source handoff controls.
+//! `asagiri checkpoint`: compatibility inventory, capture and handoff controls.
+//! Experimental: the engine refuses every one of these unless its daemon
+//! started with `ASAGIRI_LIVE_CHECKPOINT=1` (docs/checkpoint-handoff.md).
 mod networks;
 mod receiver;
-pub(crate) use receiver::create_receiver;
-pub(crate) use networks::prepare_networks;
+mod transfer;
 
 use crate::client;
+use transfer::valid_component;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -39,20 +41,62 @@ impl GuestPlatform {
     }
 }
 
-pub(crate) fn create(args: &[String]) -> io::Result<()> {
+const USAGE: &str = "\
+usage: asagiri checkpoint ls CONTAINER
+       asagiri checkpoint create [--external-network] CONTAINER NAME
+       asagiri checkpoint export CONTAINER NAME OUTPUT.tar
+       asagiri checkpoint import CONTAINER NAME INPUT.tar
+       asagiri checkpoint capture-group [--destination PLATFORM.json] [--external-network] NAME CONTAINER [CONTAINER...]
+       asagiri checkpoint fence|release|retire NAME CONTAINER [CONTAINER...]
+       asagiri checkpoint platform
+       asagiri checkpoint preflight --destination PLATFORM.json CONTAINER [CONTAINER...]
+       asagiri checkpoint prepare-networks INPUT.tar [INPUT.tar...]
+       asagiri checkpoint create-receiver [--wait-for-restore] INPUT.tar CREATE.json
+       asagiri checkpoint restore-volume CONTAINER NAME SOURCE_VOLUME NEW_VOLUME
+       asagiri checkpoint restore-rootfs CONTAINER NAME
+       asagiri checkpoint restore-network-files CONTAINER NAME
+       asagiri checkpoint restore-stdin CONTAINER NAME
+       asagiri checkpoint verify-receiver-mounts CONTAINER NAME
+       asagiri checkpoint fence-receiver|unfence-receiver CONTAINER
+       asagiri checkpoint install-process CONTAINER NAME   (leaves the restored process stopped)
+       asagiri checkpoint activate-group CONTAINER [CONTAINER...]
+Experimental, and off unless the engine starts with ASAGIRI_LIVE_CHECKPOINT=1.";
+
+pub(crate) fn run(args: &[String]) -> io::Result<()> {
+    let Some((action, rest)) = args.split_first() else { return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)); };
+    match action.as_str() {
+        "-h" | "--help" | "help" => { println!("{USAGE}"); Ok(()) }
+        "ls" => transfer::list(rest),
+        "create" => create(rest),
+        "export" => transfer::export(rest),
+        "import" => transfer::import(rest),
+        "capture-group" | "fence" | "release" | "retire" => source_group(args),
+        "platform" if rest.is_empty() => print_platform(),
+        "preflight" => preflight(rest),
+        "prepare-networks" => networks::prepare_networks(rest),
+        "create-receiver" => receiver::create_receiver(rest),
+        "restore-volume" => restore_volume(rest),
+        "restore-rootfs" | "restore-network-files" | "restore-stdin" | "verify-receiver-mounts" | "install-process" => restore(args),
+        "fence-receiver" | "unfence-receiver" => fence_receiver(args),
+        "activate-group" => activate_group(rest),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+    }
+}
+
+fn create(args: &[String]) -> io::Result<()> {
     let (external_network, rest) = match args.split_first() {
         Some((flag, rest)) if flag == "--external-network" => (true, rest),
         _ => (false, args),
     };
     let [container, name] = rest else { return Err(io::Error::other("usage: asagiri checkpoint create [--external-network] CONTAINER NAME")); };
-    if !client::valid_checkpoint_component(container) || !client::valid_checkpoint_component(name) {
+    if !valid_component(container) || !valid_component(name) {
         return Err(io::Error::other("invalid container or checkpoint name"));
     }
     let response = client::request("POST", &format!("/asagiri/checkpoints/{container}/{name}"), Some(&json!({"externalNetwork": external_network})))?;
     if response.ok() { Ok(()) } else { Err(io::Error::other(response.error())) }
 }
 
-pub(crate) fn source_group(args: &[String]) -> io::Result<()> {
+fn source_group(args: &[String]) -> io::Result<()> {
     let Some((action, rest)) = args.split_first() else { return Err(io::Error::other("missing checkpoint action")); };
     let mut rest = rest;
     let mut external_network = false;
@@ -83,14 +127,14 @@ pub(crate) fn source_group(args: &[String]) -> io::Result<()> {
     if response.ok() { Ok(()) } else { Err(io::Error::other(response.error())) }
 }
 
-pub(crate) fn restore_volume(args: &[String]) -> io::Result<()> {
+fn restore_volume(args: &[String]) -> io::Result<()> {
     let [id, name, source, destination] = args else { return Err(io::Error::other("usage: asagiri checkpoint restore-volume CONTAINER NAME SOURCE_VOLUME NEW_VOLUME")); };
-    if !client::valid_checkpoint_component(id) || !client::valid_checkpoint_component(name) { return Err(io::Error::other("invalid container or checkpoint name")); }
+    if !valid_component(id) || !valid_component(name) { return Err(io::Error::other("invalid container or checkpoint name")); }
     let response = client::request("POST", &format!("/asagiri/checkpoints/{id}/{name}/volume"), Some(&json!({"source":source,"destination":destination})))?;
     if response.ok() { Ok(()) } else { Err(io::Error::other(response.error())) }
 }
 
-pub(crate) fn restore(args: &[String]) -> io::Result<()> {
+fn restore(args: &[String]) -> io::Result<()> {
     let [action, id, name] = args else { return Err(io::Error::other("usage: asagiri checkpoint restore-rootfs|restore-network-files|restore-stdin|verify-receiver-mounts|install-process CONTAINER NAME")); };
     let resource = match action.as_str() {
         "restore-rootfs" => "rootfs",
@@ -100,16 +144,16 @@ pub(crate) fn restore(args: &[String]) -> io::Result<()> {
         "install-process" => "install-process",
         _ => return Err(io::Error::other("unknown checkpoint restore operation")),
     };
-    if !client::valid_checkpoint_component(id) || !client::valid_checkpoint_component(name) {
+    if !valid_component(id) || !valid_component(name) {
         return Err(io::Error::other("invalid container or checkpoint name"));
     }
     let response = client::request("POST", &format!("/asagiri/checkpoints/{id}/{name}/{resource}"), None)?;
     if response.ok() { Ok(()) } else { Err(io::Error::other(response.error())) }
 }
 
-pub(crate) fn fence_receiver(args: &[String]) -> io::Result<()> {
+fn fence_receiver(args: &[String]) -> io::Result<()> {
     let [action, id] = args else { return Err(io::Error::other("usage: asagiri checkpoint fence-receiver|unfence-receiver CONTAINER")); };
-    if !client::valid_checkpoint_component(id) {
+    if !valid_component(id) {
         return Err(io::Error::other("invalid receiver name"));
     }
     let operation = if action == "fence-receiver" { "fence" } else { "unfence" };
@@ -117,8 +161,8 @@ pub(crate) fn fence_receiver(args: &[String]) -> io::Result<()> {
     if response.ok() { Ok(()) } else { Err(io::Error::other(response.error())) }
 }
 
-pub(crate) fn activate_group(ids: &[String]) -> io::Result<()> {
-    if ids.is_empty() || ids.iter().any(|id| !client::valid_checkpoint_component(id)) {
+fn activate_group(ids: &[String]) -> io::Result<()> {
+    if ids.is_empty() || ids.iter().any(|id| !valid_component(id)) {
         return Err(io::Error::other("usage: asagiri checkpoint activate-group CONTAINER [CONTAINER...]"));
     }
     let response = client::request("POST", "/asagiri/checkpoint-activate-group", Some(&json!({"containers": ids})))?;
@@ -129,12 +173,12 @@ fn local_platform() -> io::Result<Platform> {
     serde_json::from_value(client::get("/asagiri/checkpoint-platform")?).map_err(io::Error::other)
 }
 
-pub(crate) fn print_platform() -> io::Result<()> {
+fn print_platform() -> io::Result<()> {
     println!("{}", serde_json::to_string_pretty(&local_platform()?)?);
     Ok(())
 }
 
-pub(crate) fn preflight(args: &[String]) -> io::Result<()> {
+fn preflight(args: &[String]) -> io::Result<()> {
     let [option, file, containers @ ..] = args else { return Err(usage()); };
     if option != "--destination" || containers.is_empty() { return Err(usage()); }
     verify_destination(file, containers, false).map(|_| ())
@@ -152,7 +196,7 @@ fn verify_destination(file: &str, containers: &[String], require_runtime: bool) 
     let mut inventory = Vec::with_capacity(containers.len());
     let mut missing_mounts = BTreeSet::new();
     for container in containers {
-        if !client::valid_checkpoint_component(container) {
+        if !valid_component(container) {
             return Err(io::Error::other(format!("invalid container name: {container}")));
         }
         let entry = client::get(&format!("/containers/{container}/json"))?;

@@ -1,0 +1,7 @@
+    while index < cg.len()
+        invariant
+            cg@.len() > 0,
+            index <= cg@.len(),
+            forall|i: int| 0 <= i < index ==> 0x20u8 <= #[trigger] cg@[i] && cg@[i] != 0x7fu8,
+        decreases cg@.len() - index,
+    {

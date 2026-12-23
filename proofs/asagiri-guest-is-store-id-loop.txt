@@ -1,0 +1,7 @@
+    while index < store_id.len()
+        invariant
+            0 <= index <= store_id@.len(),
+            store_id@.len() == 32,
+            forall|i: int| 0 <= i < index ==> hex_digit(#[trigger] store_id@[i]),
+        decreases store_id@.len() - index,
+    {

@@ -1,0 +1,9 @@
+    while index < n
+        invariant
+            n == kept(backing@.len() as int),
+            0 <= index <= n,
+            name@.len() == 64,
+            forall|k: int| 0 <= k < index ==> name@[k] == backing@[k],
+            forall|k: int| index <= k < 64 ==> name@[k] == 0u8,
+        decreases n - index,
+    {

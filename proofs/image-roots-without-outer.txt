@@ -1,0 +1,10 @@
+    while index < roots.len()
+        invariant
+            0 <= index <= roots@.len(),
+            forall|a: &T, b: &T| #[trigger] same.requires((a, b)),
+            forall|a: &T, b: &T, r1: bool, r2: bool| #[trigger] same.ensures((a, b), r1) && #[trigger] same.ensures((a, b), r2) ==> r1 == r2,
+            kept@.len() == old(kept)@.len() + kept_of(same, roots@, distrusted@, index as int).len(),
+            forall|i: int| 0 <= i < old(kept)@.len() ==> #[trigger] kept@[i] == old(kept)@[i],
+            forall|i: int| 0 <= i < kept_of(same, roots@, distrusted@, index as int).len() ==> *kept@[old(kept)@.len() + i] == kept_of(same, roots@, distrusted@, index as int)[i],
+        decreases roots@.len() - index,
+    {

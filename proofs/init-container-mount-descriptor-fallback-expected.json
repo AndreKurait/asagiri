@@ -1,0 +1,16 @@
+{
+  "summary": "An open_tree or move_mount errno falls back to mount(2) silently exactly for ENOSYS, EPERM, EACCES, EOPNOTSUPP, ENOTDIR and EISDIR; every other i32, including 0 and negatives, is logged.",
+  "source": "crates/asagiri-init/src/linux/container/mount_descriptor_fallback_expected.rs",
+  "signature": "pub(super) fn mount_descriptor_fallback_expected(errno: i32) -> bool {",
+  "minimum_verified": 8,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "eacces-swapped-for-einval", "before": "pub(super) const EACCES: i32 = 13;", "after": "pub(super) const EACCES: i32 = 22;"},
+    {"name": "eisdir-logged", "before": "|| errno == EISDIR", "after": "|| errno == EISDIR + 1"},
+    {"name": "enosys-dropped", "before": "errno == ENOSYS ||", "after": "errno == -ENOSYS ||"},
+    {"name": "any-errno-silenced", "before": "errno == EPERM ||", "after": "errno != EPERM ||"},
+    {"name": "negatives-and-low-errnos-silenced", "before": "errno == EACCES ||", "after": "errno <= EACCES ||"},
+    {"name": "enotdir-swapped-for-enoent", "before": "pub(super) const ENOTDIR: i32 = 20;", "after": "pub(super) const ENOTDIR: i32 = 2;"}
+  ],
+  "retired_tests": []
+}

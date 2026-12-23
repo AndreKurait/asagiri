@@ -1,0 +1,78 @@
+{
+  "summary": "A trimmed filesystem name is refused exactly when it is fat, fat32, exfat, msdos or vfat in any ASCII case; every other name, the empty one, NTFS, ReFS and fat64 among them, is allowed.",
+  "source": "crates/asagiri-win/src/storage/refused_fs_name.rs",
+  "signature": "pub(super) fn refused_fs_name(name: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < n {",
+      "file": "proofs/win-storage-refused-fs-name-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "lowercase-off-by-one",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'Y'"
+    },
+    {
+      "name": "case-sensitive",
+      "before": "{ b + 32 } else",
+      "after": "{ b } else"
+    },
+    {
+      "name": "fat-dropped",
+      "before": "3 => fat,",
+      "after": "3 => false,"
+    },
+    {
+      "name": "fat32-is-any-fat",
+      "before": "(fat && low[3] == b'3' && low[4] == b'2')",
+      "after": "(fat && low[3] == b'3')"
+    },
+    {
+      "name": "vfat-dropped",
+      "before": "4 => low[0] == b'v'",
+      "after": "4 => low[0] == b'v' && false"
+    },
+    {
+      "name": "msdos-dropped",
+      "before": "|| (low[0] == b'm'",
+      "after": "|| (false && low[0] == b'm'"
+    },
+    {
+      "name": "exfat-dropped",
+      "before": "|| (low[0] == b'e'",
+      "after": "|| (false && low[0] == b'e'"
+    },
+    {
+      "name": "longer-names",
+      "before": "matches!(n, 3..=5)",
+      "after": "matches!(n, 3..=6)"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "review-fat-middle-unread",
+      "before": "let fat = low[0] == b'f' && low[1] == b'a' && low[2] == b't';",
+      "after": "let fat = low[0] == b'f' && low[2] == b't';"
+    },
+    {
+      "name": "review-fat16-refused",
+      "before": "(fat && low[3] == b'3' && low[4] == b'2')",
+      "after": "(fat && low[3] == b'3' && low[4] == b'2') || (fat && low[3] == b'1' && low[4] == b'6')"
+    }
+  ],
+  "retired_tests": []
+}

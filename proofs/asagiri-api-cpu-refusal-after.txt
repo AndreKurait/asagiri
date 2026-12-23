@@ -1,0 +1,5 @@
+    proof {
+        assert(nano != 0 ==> cpus.ensures((), seen) && nano_fits(nano, seen));
+        assert(nano != 0 ==> refusal(nano, quota, period, shares, pids, seen) == after_count(quota, period, shares));
+    }
+    if shares < 0 {

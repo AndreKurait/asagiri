@@ -1,0 +1,71 @@
+{
+  "summary": "A CNI cache pod id is accepted exactly when it has 1 to 128 bytes, starts with an ASCII letter or digit, holds only ASCII letters, digits and _-. and never two dots in a row, so an accepted id holds no slash, backslash, NUL or non-ASCII byte and is never .. or a hidden name.",
+  "source": "crates/asagiri/src/daemon/cni/cache/pod_id_ok.rs",
+  "signature": "pub(super) fn pod_id_ok(pod_id: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-cache-pod-id-ok-loop.txt"
+    },
+    {
+      "anchor": "        if bytes[index] == b'.' && index + 1",
+      "file": "proofs/asagiri-cache-pod-id-ok-pair.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-129-bytes",
+      "before": "bytes.len() > 128",
+      "after": "bytes.len() > 129"
+    },
+    {
+      "name": "accept-leading-dot",
+      "before": "!matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')",
+      "after": "!matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'.')"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'_' | b'-' | b'.') {",
+      "after": "b'_' | b'-' | b'.' | b'/') {"
+    },
+    {
+      "name": "allow-double-dot",
+      "before": "bytes[index + 1] == b'.'",
+      "after": "bytes[index + 1] == b'/'"
+    },
+    {
+      "name": "miss-trailing-double-dot",
+      "before": "< bytes.len() && bytes[index + 1]",
+      "after": "< bytes.len() - 1 && bytes[index + 1]"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "accept-empty",
+      "before": "bytes.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "reject-uppercase-first",
+      "before": "!matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')",
+      "after": "!matches!(bytes[0], b'0'..=b'9' | b'a'..=b'z')"
+    },
+    {
+      "name": "stop-scan-at-64",
+      "before": "        index += 1;\n    }\n    true",
+      "after": "        index += 1;\n        if index == 64 {\n            return true;\n        }\n    }\n    true"
+    }
+  ],
+  "retired_tests": []
+}

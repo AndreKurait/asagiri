@@ -1,0 +1,17 @@
+{
+  "summary": "A container gets SELinux labels and :z/:Z relabelling exactly when the host confines, label=disable is absent, and its mode (--privileged, --ipc=host, --pid=host) does not unconfine it unless it set an explicit process label.",
+  "source": "crates/asagiri/src/daemon/selinux/confined.rs",
+  "signature": "pub(super) fn confined(host_confines: bool, disabled: bool, unconfined_by_mode: bool, has_process_override: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "ignore-host", "before": "host_confines && !disabled", "after": "!disabled"},
+    {"name": "ignore-disable", "before": "host_confines && !disabled &&", "after": "host_confines &&"},
+    {"name": "mode-always-unconfines", "before": "(!unconfined_by_mode || has_process_override)", "after": "!unconfined_by_mode"},
+    {"name": "override-ignores-mode", "before": "(!unconfined_by_mode || has_process_override)", "after": "true"},
+    {"name": "and-for-or", "before": "!unconfined_by_mode || has_process_override", "after": "!unconfined_by_mode && has_process_override"},
+    {"name": "host-xor-disable", "before": "host_confines && !disabled", "after": "(host_confines != disabled)"},
+    {"name": "mode-inverted", "before": "(!unconfined_by_mode ||", "after": "(unconfined_by_mode ||"}
+  ],
+  "retired_tests": []
+}

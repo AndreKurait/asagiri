@@ -1,0 +1,4 @@
+        proof {
+            assert(kind@ == utf8("cifs") || kind@ == utf8("smb3"));
+        }
+        if device.len() <= 2 || device[0]

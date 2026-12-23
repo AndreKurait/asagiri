@@ -1,0 +1,8 @@
+    proof {
+        assert((word as i64 as u64) == word) by (bit_vector);
+        assert(((((ptr as u32 as u64) << 32u64) | (len as u32 as u64)) >> 32u64) == ptr as u32 as u64) by (bit_vector);
+        assert(((((ptr as u32 as u64) << 32u64) | (len as u32 as u64)) & 0xFFFF_FFFFu64) == len as u32 as u64) by (bit_vector);
+        assert(0 <= ptr && 0 <= len ==> (((ptr as u32 as u64) << 32u64) | (len as u32 as u64)) as i64
+            == (ptr as i64) * 0x1_0000_0000i64 + (len as i64)) by (bit_vector);
+    }
+    word as i64

@@ -1,0 +1,12 @@
+    // The closing quote.
+    proof {
+        assert(s@.take(s@.len() as int) == s@);
+        lemma_read_escaped(s@, seq!['\'']);
+        assert(seq!['\''].drop_first() =~= Seq::<char>::empty());
+        assert(read_unquoted(Seq::<char>::empty()) == Some(Seq::<char>::empty()));
+        assert(read_quoted(seq!['\'']) == Some(Seq::<char>::empty()));
+        assert(s@ + Seq::<char>::empty() =~= s@);
+        let word = seq!['\''] + escaped(s@) + seq!['\''];
+        assert(word[0] == '\'');
+        assert(word.drop_first() =~= escaped(s@) + seq!['\'']);
+    }

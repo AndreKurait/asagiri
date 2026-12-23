@@ -1,0 +1,7 @@
+                proof {
+                    assert(!ldh(s@.subrange(start as int, end as int)[index as int]));
+                    assert(!valid_label(s@.subrange(start as int, next_dot(s@, start as int))));
+                }
+                return false;
+            }
+            if !matches!(b, b'a'..=b'z') {

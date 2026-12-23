@@ -1,0 +1,73 @@
+{
+  "summary": "An IPv4 network hands out host parts from max(1, range start) to the smallest of the range's end, size - 2 and u32::MAX - base, for every subnet, prefix byte and saved range, so it never offers the network or broadcast address, never passes u32::MAX and has none for /31, /32 or past.",
+  "source": "crates/asagiri/src/daemon/network/host_bounds.rs",
+  "signature": "pub(super) fn host_bounds(subnet: [u8; 4], prefix: u8, ip_range: Option<([u8; 4], u8)>) -> Option<(u32, u32, u32)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // both (`parse_ipam`, /8..=/30).",
+      "file": "proofs/asagiri-network-host-bounds-size.txt"
+    },
+    {
+      "anchor": "        Some((r, p)) => {",
+      "file": "proofs/asagiri-network-host-bounds-range.txt"
+    },
+    {
+      "anchor": "            let start = (range.wrapping_sub(base as u32)) as u64;",
+      "file": "proofs/asagiri-network-host-bounds-start.txt"
+    },
+    {
+      "anchor": "    };",
+      "file": "proofs/asagiri-network-host-bounds-bounds.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "broadcast-offered",
+      "before": "size.saturating_sub(2)",
+      "after": "size.saturating_sub(1)"
+    },
+    {
+      "name": "network-address-offered",
+      "before": "(start.max(1), ",
+      "after": "(start, "
+    },
+    {
+      "name": "past-u32-max",
+      "before": ".min((u32::MAX as u64).saturating_sub(base))",
+      "after": ".min(u32::MAX as u64)"
+    },
+    {
+      "name": "range-one-too-long",
+      "before": "as u32)) - 1).min(max_host))",
+      "after": "as u32))).min(max_host))"
+    },
+    {
+      "name": "empty-range-kept",
+      "before": "if first > last {",
+      "after": "if first > last + 1 {"
+    },
+    {
+      "name": "no-range-from-zero",
+      "before": "None => (1, max_host),",
+      "after": "None => (0, max_host),"
+    },
+    {
+      "name": "reviewer-range-uses-subnet-prefix",
+      "before": "(1u64 << (32 - p.min(32) as u32))",
+      "after": "(1u64 << (32 - prefix.min(32) as u32))"
+    },
+    {
+      "name": "reviewer-range-end-max",
+      "before": "- 1).min(max_host))",
+      "after": "- 1).max(max_host))"
+    }
+  ],
+  "retired_tests": []
+}

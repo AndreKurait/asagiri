@@ -1,0 +1,9 @@
+    while index < bytes.len()
+        invariant
+            bytes@ == encode_utf8(name@),
+            bytes@.len() > 0,
+            name@ != "."@ && name@ != ".."@,
+            0 <= index <= bytes@.len(),
+            forall|i: int| 0 <= i < index ==> name_byte(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

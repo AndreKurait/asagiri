@@ -11,6 +11,7 @@ bindir=$1 window=$2 outdir=$3 cache=${4:-${XDG_CACHE_HOME:-$HOME/.cache}/asagiri
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1 | tr -d '\r')
+[ -n "$version" ] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
 for b in "$bindir/asagiri" "$bindir/asagiri-init" "$window"; do
   [ -x "$b" ] || { echo "no $b" >&2; exit 1; }
 done
@@ -64,9 +65,17 @@ install -D -m 755 "$bindir/asagiri" "$app/usr/bin/asagiri"
 install -m 755 "$bindir/asagiri-init" "$app/usr/bin/asagiri-init"
 install -m 755 "$window" "$app/usr/bin/asagiri-window"
 install -m 755 "$here/AppRun" "$app/AppRun"
-# The launcher runs the AppImage itself; the icon is the AppDir's asagiri.svg.
+# The launcher runs the AppImage itself. AppRun adds usr/share to
+# XDG_DATA_DIRS, so the bundled entry and hicolor icons resolve too.
 sed -e 's|^Exec=.*|Exec=asagiri|' -e 's|^Icon=.*|Icon=asagiri|' "$root/contrib/linux/asagiri.desktop" > "$app/asagiri.desktop"
-install -m 644 "$root/brand/icon/asagiri-app-icon.svg" "$app/asagiri.svg"
+install -D -m 644 "$app/asagiri.desktop" "$app/usr/share/applications/asagiri.desktop"
+# The AppImage format expects a 256x256 PNG at .DirIcon; hicolor carries every size.
+install -m 644 "$root/brand/icon/png/asagiri-app-icon-256.png" "$app/asagiri.png"
+ln -sf asagiri.png "$app/.DirIcon"
+for size in 16 32 64 128 256 512; do
+  install -D -m 644 "$root/brand/icon/png/asagiri-app-icon-$size.png" "$app/usr/share/icons/hicolor/${size}x$size/apps/asagiri.png"
+done
+install -D -m 644 "$root/brand/icon/asagiri-app-icon.svg" "$app/usr/share/icons/hicolor/scalable/apps/asagiri.svg"
 mkdir -p "$app/usr/share/metainfo"
 sed -e "s/@VERSION@/$version/" -e "s/@DATE@/$(date -u +%Y-%m-%d)/" "$root/contrib/linux/dev.asagiri.Asagiri.metainfo.xml" > "$app/usr/share/metainfo/dev.asagiri.Asagiri.metainfo.xml"
 install -D -m 644 "$root/LICENSE" "$app/usr/share/doc/asagiri/LICENSE"

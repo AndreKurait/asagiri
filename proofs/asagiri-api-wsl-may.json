@@ -1,0 +1,32 @@
+{
+  "summary": "An integrated WSL distro may make every request except a change to /asagiri/plugins or anything under it and the 22 listed host-administration, store and settings requests (POST /asagiri/storage, PUT /asagiri/roots/host, PUT /asagiri/update-auto, ...); GETs and HEADs are never refused.",
+  "source": "crates/asagiri/src/daemon/api/wsl_may.rs",
+  "signature": "pub(super) fn wsl_may(method: &str, path: &str) -> bool {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while same < PLUGINS_DIR.len() && same < p.len() && p[same] == PLUGINS_DIR[same] {", "file": "proofs/asagiri-api-wsl-may-loop.txt"},
+    {"anchor": "        same += 1;\n    }", "file": "proofs/asagiri-api-wsl-may-split.txt"}
+  ],
+  "mutants": [
+    {"name": "plugins-subtree-writable", "before": "|| same == PLUGINS_DIR.len()) && !reads", "after": "|| false) && !reads"},
+    {"name": "plugins-read-refused", "before": "&& !reads {", "after": "&& true {"},
+    {"name": "head-not-a-read", "before": "method == \"GET\" || method == \"HEAD\"", "after": "method == \"GET\" || method == \"OPTIONS\""},
+    {"name": "storage-reclaim-dropped", "before": "path == \"/asagiri/storage/reclaim\"", "after": "path == \"/asagiri/storage/reclaimed\""},
+    {"name": "domains-delete-dropped", "before": "path == \"/asagiri/storage/old\" || path == \"/asagiri/domains\"", "after": "path == \"/asagiri/storage/old\""},
+    {"name": "roots-host-wrong-method", "before": "let put = method == \"PUT\";", "after": "let put = method == \"PATCH\";"},
+    {"name": "keeper-stop-dropped", "before": "            || path == \"/asagiri/keeper/stop\"))", "after": "))"},
+    {"name": "everything-allowed", "before": "    !host_only\n}", "after": "    true\n}"},
+    {"name": "review-get-counted-as-delete", "before": "let delete = method == \"DELETE\";", "after": "let delete = method == \"DELETE\" || method == \"GET\";"},
+    {"name": "review-whole-asagiri-tree-as-plugins", "before": "|| same == PLUGINS_DIR.len()) && !reads", "after": "|| same >= 9) && !reads"},
+    {"name": "update-auto-dropped", "before": "                || path == \"/asagiri/update-auto\"))", "after": "))"}
+  ],
+  "retired_tests": []
+}

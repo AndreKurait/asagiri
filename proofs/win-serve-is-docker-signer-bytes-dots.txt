@@ -1,0 +1,7 @@
+
+        invariant
+            0 <= end <= name@.len(),
+            forall|j: int| #![auto] end <= j < name@.len() ==> name@[j] == 0x2e,
+        decreases end,
+    {
+        end -= 1;

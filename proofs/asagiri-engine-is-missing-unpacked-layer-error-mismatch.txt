@@ -1,0 +1,4 @@
+            proof {
+                assert(bytes@.subrange(tail as int, bytes@.len() as int)[index as int] == bytes@[tail + index]);
+            }
+            return false;

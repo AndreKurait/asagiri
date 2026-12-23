@@ -1,0 +1,68 @@
+{
+  "summary": "The engine's AppArmor option for a CRI container is, for every input: a Localhost name that is empty, over 255 bytes or not printable ASCII refused on every host, then refused on a host that confines nothing, else used when loaded whether privileged or not; no option for anything else on such a host; and on a confining host unconfined for Unconfined or a privileged RuntimeDefault, Asagiri's default for RuntimeDefault, refused where that profile failed to load.",
+  "source": "crates/asagiri/src/daemon/cri/apparmor/engine_choice.rs",
+  "signature": "pub(super) fn engine_choice(asked: Asked, name: &[u8], privileged: bool, host: HostKind) -> Choice {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "        while index < name.len() {",
+      "file": "proofs/asagiri-cri-apparmor-engine-choice-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "name-256-accepted",
+      "before": "name.len() > 255",
+      "after": "name.len() > 256"
+    },
+    {
+      "name": "space-accepted",
+      "before": "b'!'..=b'~'",
+      "after": "b' '..=b'~'"
+    },
+    {
+      "name": "localhost-ignored-unconfined-host",
+      "before": "            return Choice::CannotApply;",
+      "after": "            return Choice::Empty;"
+    },
+    {
+      "name": "privileged-gets-default",
+      "before": "Asked::RuntimeDefault if privileged => Choice::Unconfined",
+      "after": "Asked::RuntimeDefault if privileged => Choice::Default"
+    },
+    {
+      "name": "failed-default-not-refused",
+      "before": "Asked::RuntimeDefault if matches!(host, HostKind::Failed) => Choice::DefaultFailed",
+      "after": "Asked::RuntimeDefault if matches!(host, HostKind::NoPermission) => Choice::DefaultFailed"
+    },
+    {
+      "name": "failed-host-not-confining",
+      "before": "HostKind::Loaded | HostKind::Failed)",
+      "after": "HostKind::Loaded)"
+    },
+    {
+      "name": "bytes-skipped",
+      "before": "            index += 1;",
+      "after": "            index += 2;"
+    },
+    {
+      "name": "privileged-localhost-unconfined",
+      "before": "        Asked::Localhost => Choice::NameIfLoaded,",
+      "after": "        Asked::Localhost if privileged => Choice::Unconfined,\n        Asked::Localhost => Choice::NameIfLoaded,"
+    },
+    {
+      "name": "no-permission-host-confines",
+      "before": "HostKind::Loaded | HostKind::Failed)",
+      "after": "HostKind::Loaded | HostKind::Failed | HostKind::NoPermission)"
+    }
+  ],
+  "retired_tests": []
+}

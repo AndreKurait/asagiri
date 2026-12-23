@@ -1,0 +1,10 @@
+                proof {
+                    assert(dpart@ == dir@.subrange(ds as int, de as int));
+                    assert(rpart@ == root@.subrange(rs as int, r as int));
+                    assert(dpart@ == rpart@);
+                    assert(comps_acc(dir@, d as int, d as int)
+                        == seq![dir@.subrange(ds as int, de as int)] + comps_acc(dir@, de + 1, de + 1));
+                    assert(is_prefix(comps(root@), comps(dir@))
+                        == is_prefix(comps_acc(root@, r + 1, r + 1), comps_acc(dir@, de + 1, de + 1)));
+                }
+                d = de + 1;

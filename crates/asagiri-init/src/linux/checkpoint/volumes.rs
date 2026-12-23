@@ -44,7 +44,7 @@ impl Mount {
     fn verify_target(&self, root: BorrowedFd<'_>) -> io::Result<()> {
         self.validate()?;
         let target = inroot::lookup(root, Path::new(&self.target))?;
-        let actual = File::from(target.fd).metadata()?;
+        let actual = File::from(target).metadata()?;
         let source = fs::metadata(self.source())?;
         if !source.is_dir() || (actual.dev(), actual.ino()) != (source.dev(), source.ino()) {
             return Err(io::Error::other(format!("{} does not expose volume {}", self.target, self.name)));
@@ -62,8 +62,8 @@ pub(super) fn inventory(json: &str, pid: libc::pid_t) -> io::Result<Vec<Mount>> 
 }
 
 pub(super) fn prepare(command: &mut Command, images: &Path, mounts: &[Mount]) -> io::Result<()> {
-    if !mounts.is_empty() { fs::create_dir(images.join("volumes"))?; }
-    serde_json::to_writer(File::create_new(images.join(MANIFEST))?, mounts)?;
+    if !mounts.is_empty() { super::create_private_dir(&images.join("volumes"))?; }
+    serde_json::to_writer(super::create_private(&images.join(MANIFEST))?, mounts)?;
     // The guest PID 1 can still execute its pinned inode after switching root.
     let hook = images.join(FILESYSTEM_HOOK);
     symlink(format!("/proc/{}/exe", std::process::id()), &hook)?;
@@ -77,6 +77,9 @@ pub(super) fn prepare(command: &mut Command, images: &Path, mounts: &[Mount]) ->
 /// CRIU invokes this hook in a separate process before resuming the dumped tree.
 pub(in super::super) fn run_filesystem_hook() -> io::Result<()> {
     if std::env::var_os("CRTOOLS_SCRIPT_ACTION").as_deref() != Some("post-dump".as_ref()) { return Ok(()); }
+    // CRIU clears the umask. Every file made from here on, tar's too, is private.
+    // SAFETY: this process runs nothing but this hook.
+    unsafe { libc::umask(0o077) };
     let images = PathBuf::from(std::env::var_os("CRTOOLS_IMAGE_DIR").ok_or_else(|| io::Error::other("missing CRIU image directory"))?);
     // A post-dump script error changes CRIU's handling of the stopped tree.
     // Let leave-running finish normally and reject publication in the agent.
@@ -108,12 +111,12 @@ fn capture_filesystems(images: &Path) -> io::Result<()> {
             return Err(io::Error::other(format!("volume {} contains an external mount", mount.name)));
         }
         let directory = mount.archive_dir(images);
-        fs::create_dir(&directory)?;
+        super::create_private_dir(&directory)?;
         let part = directory.join("data.partial");
         let status = Command::new("/usr/bin/tar").env_clear().env("PATH", super::TOOL_PATH)
             .current_dir(source)
             .args(["--create", "--file=-", "--numeric-owner", "--acls", "--xattrs", "--selinux", "--sparse", "--one-file-system", "--", "."])
-            .stdin(Stdio::null()).stdout(File::create_new(&part)?).status()?;
+            .stdin(Stdio::null()).stdout(super::create_private(&part)?).status()?;
         if !status.success() { return Err(io::Error::other(format!("tar of volume {} exited with {status}", mount.name))); }
         fs::rename(part, directory.join("data.tar"))?;
     }

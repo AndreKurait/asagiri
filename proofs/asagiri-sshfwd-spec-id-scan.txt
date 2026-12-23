@@ -1,0 +1,8 @@
+    while index < end
+        invariant
+            0 < end <= 256,
+            id_end(spec@, end as int),
+            0 <= index <= end,
+            forall|i: int| 0 <= i < index ==> !forbidden(#[trigger] spec@[i]),
+        decreases end - index,
+    {

@@ -1,0 +1,6 @@
+    while index < maps.len()
+        invariant
+            0 <= index <= maps@.len(),
+            forall|j: int| 0 <= j < index ==> !maps_root(#[trigger] maps@[j]),
+        decreases maps@.len() - index,
+    {

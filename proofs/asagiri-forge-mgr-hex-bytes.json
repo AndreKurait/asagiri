@@ -1,0 +1,28 @@
+{
+  "summary": "Hex decoding returns a value exactly for an even number of ASCII hex digits (either case, no sign) and then gives half as many bytes, each 16 times its first digit plus its second.",
+  "source": "crates/asagiri/src/forge_mgr/hex_bytes.rs",
+  "signature": "pub(super) fn hex_bytes(s: &[u8]) -> Option<Vec<u8>> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < s.len() {", "file": "proofs/asagiri-forge-mgr-hex-bytes-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-odd-length", "before": "    if pending {\n        return None;", "after": "    if false {\n        return None;"},
+    {"name": "lowercase-g", "before": "b'a'..=b'f'", "after": "b'a'..=b'g'"},
+    {"name": "uppercase-off-by-one", "before": "c - b'A' + 10", "after": "c - b'A' + 9"},
+    {"name": "low-digit-first", "before": "high * 16 + digit", "after": "digit * 16 + high"},
+    {"name": "accept-plus", "before": "b'0'..=b'9' =>", "after": "b'+' | b'0'..=b'9' =>"},
+    {"name": "drop-pair", "before": "out.push(high * 16 + digit);", "after": "high = digit;"},
+    {"name": "other-bytes-are-zero", "before": "_ => return None,", "after": "_ => 0,"},
+    {"name": "pending-stuck", "before": "pending = !pending;", "after": "pending = true;"}
+  ],
+  "retired_tests": []
+}

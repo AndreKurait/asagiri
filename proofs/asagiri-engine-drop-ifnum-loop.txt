@@ -1,0 +1,15 @@
+    while index < taken.len()
+        invariant
+            index <= taken@.len(),
+            taken@.len() <= old(taken)@.len(),
+            taken@.subrange(0, index as int) == kept(old(taken)@.subrange(0, old(taken)@.len() - (taken@.len() - index)), network@, n),
+            taken@.subrange(index as int, taken@.len() as int) == old(taken)@.subrange(old(taken)@.len() - (taken@.len() - index), old(taken)@.len() as int),
+        decreases taken@.len() - index,
+    {
+        proof {
+            let k = old(taken)@.len() - (taken@.len() - index);
+            assert(taken@[index as int] == taken@.subrange(index as int, taken@.len() as int)[0]);
+            assert(old(taken)@[k] == old(taken)@.subrange(k, old(taken)@.len() as int)[0]);
+            assert(old(taken)@.subrange(0, k + 1).drop_last() =~= old(taken)@.subrange(0, k));
+            assert(old(taken)@.subrange(0, k + 1).last() == old(taken)@[k]);
+        }

@@ -1,0 +1,25 @@
+{
+  "summary": "For every path, uppercased method and body length, container.http refuses the path unless it is nonempty, starts with / and holds no control byte, space or DEL, then a method other than GET, HEAD, POST, PUT, PATCH or DELETE, then a body over 10 MiB, and accepts everything else.",
+  "source": "crates/asagiri/src/plugins/runtime/request_refusal.rs",
+  "signature": "pub(super) fn request_refusal(path: &[u8], method: &[u8], body_len: Option<usize>) -> Option<Refusal> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow", "invariant not satisfied before loop", "invariant not satisfied at end of loop body", "precondition not met: index in bounds for this access"],
+  "annotations": [
+    {"anchor": "    while index < path.len() {", "file": "proofs/asagiri-runtime-request-refusal-loop.txt"}
+  ],
+  "mutants": [
+    {"name": "relative-path", "before": "path.is_empty() || path[0] != b'/'", "after": "path.is_empty()"},
+    {"name": "space-allowed", "before": "path[index] <= b' '", "after": "path[index] < b' '"},
+    {"name": "del-allowed", "before": " || path[index] == 0x7f", "after": ""},
+    {"name": "only-cr-lf-space-refused", "before": "path[index] <= b' ' || path[index] == 0x7f", "after": "matches!(path[index], b'\\r' | b'\\n' | b' ')"},
+    {"name": "tab-allowed", "before": "path[index] <= b' ' || path[index] == 0x7f", "after": "(path[index] <= b' ' && path[index] != b'\\t') || path[index] == 0x7f"},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "trace-accepted", "before": "| [b'D', b'E', b'L', b'E', b'T', b'E']", "after": "| [b'D', b'E', b'L', b'E', b'T', b'E']\n            | [b'T', b'R', b'A', b'C', b'E']"},
+    {"name": "body-limit-exclusive", "before": "len > HTTP_MAX_BYTES", "after": "len >= HTTP_MAX_BYTES"},
+    {"name": "limit-raised", "before": "HTTP_MAX_BYTES: usize = 10 << 20", "after": "HTTP_MAX_BYTES: usize = 11 << 20"},
+    {"name": "method-before-path", "before": "        return Some(Refusal::Method);", "after": "        return Some(Refusal::Path);"},
+    {"name": "review-missing-body-refused", "before": "        _ => None,", "after": "        None => Some(Refusal::BodySize),\n        _ => None,"},
+    {"name": "review-delete-dropped", "before": "\n            | [b'D', b'E', b'L', b'E', b'T', b'E']", "after": ""}
+  ],
+  "retired_tests": []
+}

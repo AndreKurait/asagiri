@@ -1,0 +1,4 @@
+    proof {
+        lemma_whole_table();
+    }
+    u32::from(

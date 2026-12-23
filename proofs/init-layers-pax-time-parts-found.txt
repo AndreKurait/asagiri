@@ -1,0 +1,5 @@
+    // `str::parse::<i64>` of the whole part: an optional sign, then at least
+    proof {
+        assert(dot_at(value@, dot as int) == dot as int);
+        assert(dot_at(value@, 0) == dot as int);
+    }

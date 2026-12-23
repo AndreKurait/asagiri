@@ -1,0 +1,8 @@
+bytes[i + 2] == 0xbf
+        invariant
+            len == bytes@.len(),
+            end as int == window(bytes@),
+            0 <= i <= end,
+            bom_skip(bytes@, i as int) == bom_skip(bytes@, 0),
+        decreases end - i,
+    {

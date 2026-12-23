@@ -1,0 +1,8 @@
+    if source_end >= spec.len() {
+        proof {
+            assert forall|i: int| !#[trigger] first_colon(spec@, skip as int, i) by {
+                if skip <= i < spec@.len() {
+                    assert(spec@[i] != b':');
+                }
+            }
+        }

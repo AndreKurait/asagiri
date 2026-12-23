@@ -1,0 +1,85 @@
+{
+  "summary": "A registry name or mirror is written into buildkitd.toml as one TOML basic string whose value a TOML reader gives back exactly: a quote or backslash gets a backslash, LF, CR and TAB their one-letter escapes, every other C0 control and DEL a u00XX escape in upper-case hex, and every other character stays as it is.",
+  "source": "crates/asagiri/src/daemon/mirror/quoted.rs",
+  "signature": "pub(super) fn quoted(s: &str) -> String {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    for c in s.chars() {",
+      "file": "proofs/asagiri-mirror-quoted-loop.txt"
+    },
+    {
+      "anchor": "        // Each character is written as its escape or as itself.",
+      "file": "proofs/asagiri-mirror-quoted-step.txt"
+    },
+    {
+      "anchor": "                let code = c as u32;",
+      "file": "proofs/asagiri-mirror-quoted-hex.txt"
+    },
+    {
+      "anchor": "    // The closing quote.",
+      "file": "proofs/asagiri-mirror-quoted-close.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "quote-unescaped",
+      "before": "'\"' => out.push_str(\"\\\\\\\"\"),",
+      "after": "'\"' => out.push('\"'),"
+    },
+    {
+      "name": "backslash-unescaped",
+      "before": "'\\\\' => out.push_str(\"\\\\\\\\\"),",
+      "after": "'\\\\' => out.push('\\\\'),"
+    },
+    {
+      "name": "del-raw",
+      "before": " || c as u32 == 0x7f",
+      "after": " || c as u32 == 0x7e"
+    },
+    {
+      "name": "unit-separator-raw",
+      "before": "(c as u32) < 0x20",
+      "after": "(c as u32) < 0x1f"
+    },
+    {
+      "name": "low-digit-twice",
+      "before": "UPPER_HEX[(code >> 4) as usize]",
+      "after": "UPPER_HEX[(code & 0x0f) as usize]"
+    },
+    {
+      "name": "lower-case-hex",
+      "before": "'A', 'B', 'C', 'D', 'E', 'F'",
+      "after": "'a', 'b', 'c', 'd', 'e', 'f'"
+    },
+    {
+      "name": "no-closing-quote",
+      "before": "    out.push('\"');\n    out\n",
+      "after": "    out\n"
+    },
+    {
+      "name": "newline-raw",
+      "before": "'\\n' => out.push_str(\"\\\\n\"),",
+      "after": "'\\n' => out.push('\\n'),"
+    },
+    {
+      "name": "reviewer-no-opening-quote",
+      "before": "    out.push('\"');\n    for c in s.chars() {",
+      "after": "    for c in s.chars() {"
+    },
+    {
+      "name": "reviewer-plain-char-doubled",
+      "before": "            c => out.push(c),",
+      "after": "            c => {\n                out.push(c);\n                out.push(c);\n            }"
+    }
+  ],
+  "retired_tests": []
+}

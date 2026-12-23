@@ -1,0 +1,63 @@
+{
+  "summary": "An AppArmor profile name is accepted exactly when its UTF-8 bytes are 1 to 255, every one printable ASCII other than space (0x21 to 0x7e), so no accepted name is empty, too long, or holds a space, tab, newline, control or non-ASCII byte that could add a word to the `exec <name>` request.",
+  "source": "crates/asagiri-init/src/linux/hostopts/valid_profile.rs",
+  "signature": "pub(super) fn valid_profile(name: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 0;\n    while index < bytes.len() {",
+      "file": "proofs/init-hostopts-valid-profile-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-accepted",
+      "before": "bytes.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "length-off-by-one",
+      "before": "bytes.len() > 255",
+      "after": "bytes.len() > 256"
+    },
+    {
+      "name": "space-accepted",
+      "before": "0x21..=0x7e",
+      "after": "0x20..=0x7e"
+    },
+    {
+      "name": "delete-accepted",
+      "before": "0x21..=0x7e",
+      "after": "0x21..=0x7f"
+    },
+    {
+      "name": "tilde-refused",
+      "before": "0x21..=0x7e",
+      "after": "0x21..=0x7d"
+    },
+    {
+      "name": "every-other-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "review-one-byte-refused",
+      "before": "    true\n}",
+      "after": "    bytes.len() != 1\n}"
+    },
+    {
+      "name": "review-non-ascii-accepted",
+      "before": "0x21..=0x7e",
+      "after": "0x21..=0x7e | 0x80..=0xff"
+    }
+  ],
+  "retired_tests": []
+}

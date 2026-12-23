@@ -1,0 +1,212 @@
+//! A release's announcement: the feed's `announce` object, a short list of
+//! parts (image, title, text, figures, command, list, note, button) that the
+//! window draws itself. No page is loaded. An image part either carries its
+//! picture (`data`, for a small one) or names a file on the configured update
+//! feed's own origin with its SHA-256 (`src`, `sha256`): that file is fetched
+//! here, checked, and handed to the window as a `data:` address, the only kind
+//! its content policy shows. With no feed configured (the default) nothing is
+//! fetched. An image that cannot be had is left out, and the words still show.
+//! The same rules as the Mac and Linux window (`asagiri/src/ui/announce.rs`).
+
+use std::io;
+use std::sync::Mutex;
+
+use sha2::{Digest, Sha256};
+
+use crate::update::Release;
+
+mod b64;
+mod mime;
+mod origin_len;
+mod under_origin;
+
+use b64::b64_bytes;
+use mime::mime;
+use origin_len::origin_len;
+use under_origin::under_origin;
+
+/// The biggest picture accepted.
+const MAX_IMAGE: u64 = 1 << 20;
+/// The last picture fetched and checked, by its SHA-256: the 6-hourly check
+/// finds the same release again and need not fetch it again.
+static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Whether a picture may be fetched from `src`: a plain path on the
+/// configured feed's (`ASAGIRI_UPDATE_URL`) own origin, `https://<host>[:port]`,
+/// or under a local test feed on this machine, `http://127.0.0.1:<port>` or
+/// `http://localhost:<port>`. None without a feed, so nothing is fetched.
+/// The origin and the path are proved over bytes in origin_len.rs and
+/// under_origin.rs.
+fn src_ok(src: &str, feed: Option<&str>) -> bool {
+    feed.is_some_and(|feed| {
+        let feed = feed.trim().as_bytes();
+        under_origin(src.as_bytes(), feed, origin_len(feed))
+    })
+}
+
+/// The picture as a `data:` address, when it is the one the feed promised.
+fn data_url(bytes: &[u8], sha256: &str) -> Option<String> {
+    let sum: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if sha256.trim().is_empty() || !sum.eq_ignore_ascii_case(sha256.trim()) {
+        return None;
+    }
+    Some(format!("data:{};base64,{}", mime(bytes)?, b64(bytes)))
+}
+
+/// `bytes` in standard base64 with padding (proved in b64.rs).
+fn b64(bytes: &[u8]) -> String {
+    // Every digit is ASCII (proved), so the fallback is never taken.
+    String::from_utf8(b64_bytes(bytes)).unwrap_or_default()
+}
+
+/// The picture at `src` as a `data:` address: from an allowed place, and the
+/// one the feed promised.
+fn picture(src: &str, sha256: &str, feed: Option<&str>, fetch: &dyn Fn(&str, u64) -> io::Result<Vec<u8>>) -> Option<String> {
+    if !src_ok(src, feed) {
+        return None;
+    }
+    let want = sha256.trim().to_ascii_lowercase();
+    if let Some((sum, data)) = LAST.lock().ok()?.as_ref()
+        && *sum == want
+    {
+        return Some(data.clone());
+    }
+    let data = data_url(&fetch(src, MAX_IMAGE).ok()?, &want)?;
+    *LAST.lock().ok()? = Some((want, data.clone()));
+    Some(data)
+}
+
+/// Fetches and checks the pictures of `release`'s announcement, from the
+/// configured feed's origin only. Windows fetches over HTTPS only (curl's
+/// `--proto`), and a Windows feed is HTTPS (update_feed.rs), so a local test
+/// feed's pictures are not taken here.
+#[cfg(windows)]
+pub fn prepare(release: &mut Release) {
+    let feed = std::env::var("ASAGIRI_UPDATE_URL").ok();
+    prepare_with(release, feed.as_deref(), &crate::update::fetch_small);
+}
+
+fn prepare_with(release: &mut Release, feed: Option<&str>, fetch: &dyn Fn(&str, u64) -> io::Result<Vec<u8>>) {
+    let Some(blocks) = release.announce.as_mut().and_then(|a| a.get_mut("blocks")).and_then(|b| b.as_array_mut()) else {
+        return;
+    };
+    // One picture: the window draws the first, so no other is fetched or sent.
+    let mut pictures = 0;
+    blocks.retain_mut(|b| {
+        if b["type"] != "image" {
+            return true;
+        }
+        pictures += 1;
+        if pictures > 1 {
+            return false;
+        }
+        let Some(src) = b["src"].as_str().map(str::to_owned) else {
+            // The picture is in the feed itself; the window checks its form.
+            return b["data"].is_string();
+        };
+        let sha = b["sha256"].as_str().unwrap_or_default().to_owned();
+        match picture(&src, &sha, feed, fetch) {
+            Some(data) => {
+                b["data"] = data.into();
+                true
+            }
+            None => {
+                false
+            }
+        }
+    });
+}
+
+/// Once per version, after an update: the announcement the feed carries for
+/// the Asagiri now running.
+#[cfg(windows)]
+pub fn after_update(mut r: Release) {
+    let current = env!("CARGO_PKG_VERSION");
+    if crate::engine::prefs()["announceSeen"].as_str() == Some(current) || r.version != current || r.announce.is_none() {
+        return;
+    }
+    prepare(&mut r);
+    crate::engine::emit(serde_json::json!({"type": "announce", "release": r}).to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+    /// An example feed; no real host is named in these tests.
+    const FEED: &str = "https://updates.example.org/asagiri.json";
+
+    fn sha(bytes: &[u8]) -> String {
+        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn release(announce: serde_json::Value) -> Release {
+        Release { version: "0.3.0".into(), announce: Some(announce), ..Release::default() }
+    }
+
+    #[test]
+    fn pictures_come_only_from_the_feeds_origin_or_a_local_test_feed() {
+        assert!(src_ok("https://updates.example.org/announce/0.3.0/forge.png", Some(FEED)));
+        assert!(src_ok("http://127.0.0.1:4731/forge.png", Some("http://127.0.0.1:4731/latest-mac-arm64.json")));
+        for bad in [
+            "https://updates.example.org/",
+            "https://updates.example.org/a/../b.png",
+            "https://updates.example.org/a.png?x=1",
+            "https://updates.example.org.evil.example/a.png",
+            "http://updates.example.org/a.png",
+            "https://example.com/a.png",
+            "https://downloads.example.net/a.png",
+            "http://127.0.0.1:4731/forge.png",
+            "file:///etc/passwd",
+        ] {
+            assert!(!src_ok(bad, Some(FEED)), "{bad}");
+        }
+        // No feed configured (the default): nothing is fetched from anywhere.
+        assert!(!src_ok("https://updates.example.org/a.png", None));
+        assert!(!src_ok("https://updates.example.org/a.png", Some("  ")));
+        assert!(!src_ok("https://updates.example.org/a.png", Some("http://updates.example.org/asagiri.json")));
+        assert!(!src_ok("https://evil.example/a.png", Some("https://user@evil.example/asagiri.json")));
+        assert!(!src_ok("http://127.0.0.1:9/forge.png", Some("http://127.0.0.1:4731/latest.json")));
+        assert!(!src_ok("http://127.0.0.1:4731/forge.png", Some(FEED)));
+    }
+
+    #[test]
+    fn a_checked_picture_becomes_a_data_address_and_others_are_left_out() {
+        let serve = |url: &str, _: u64| Ok(if url.ends_with("not-a-picture.png") { b"<html>".to_vec() } else { PNG.to_vec() });
+        let one = |image: serde_json::Value| {
+            let mut r = release(serde_json::json!({"style": "wide", "blocks": [image, {"type": "title", "text": "Asagiri Forge"}]}));
+            prepare_with(&mut r, Some(FEED), &serve);
+            r.announce.unwrap()["blocks"].as_array().unwrap().clone()
+        };
+        // Refused ones first: a picture already checked is kept by its sum, never by its address.
+        for bad in [
+            serde_json::json!({"type": "image", "src": "https://updates.example.org/wrong-sum.png", "sha256": "00"}),
+            serde_json::json!({"type": "image", "src": "https://updates.example.org/no-sum.png"}),
+            serde_json::json!({"type": "image", "src": "https://updates.example.org/not-a-picture.png", "sha256": sha(b"<html>")}),
+            serde_json::json!({"type": "image", "src": "https://example.com/a.png", "sha256": sha(PNG)}),
+        ] {
+            let blocks = one(bad.clone());
+            assert_eq!((blocks.len(), blocks[0]["type"].as_str()), (1, Some("title")), "{bad}");
+        }
+        let blocks = one(serde_json::json!({"type": "image", "src": "https://updates.example.org/a.png", "sha256": sha(PNG).to_uppercase()}));
+        assert!(blocks[0]["data"].as_str().unwrap().starts_with("data:image/png;base64,"), "{blocks:?}");
+        assert_eq!(blocks[1]["type"], "title");
+        // Once checked, the same picture from somewhere else is still refused.
+        assert_eq!(one(serde_json::json!({"type": "image", "src": "https://example.com/a.png", "sha256": sha(PNG)})).len(), 1);
+        // A picture in the feed itself is left for the window to check; a second picture is dropped.
+        let mut r = release(serde_json::json!({"style": "narrow", "blocks": [
+            {"type": "image", "data": "data:image/svg+xml;base64,PHN2Zy8+"},
+            {"type": "image", "src": "https://updates.example.org/a.png", "sha256": sha(PNG)},
+        ]}));
+        prepare_with(&mut r, Some(FEED), &serve);
+        let blocks = r.announce.unwrap()["blocks"].as_array().unwrap().clone();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["data"], "data:image/svg+xml;base64,PHN2Zy8+");
+    }
+
+    #[test]
+    fn base64_text_is_the_proved_digits() {
+        assert_eq!(b64(b"foob"), "Zm9vYg==");
+    }
+}

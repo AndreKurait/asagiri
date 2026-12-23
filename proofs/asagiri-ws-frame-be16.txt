@@ -1,0 +1,2 @@
+            // Network byte order, as `u16::to_be_bytes`.
+            proof { lemma_be16(n); }

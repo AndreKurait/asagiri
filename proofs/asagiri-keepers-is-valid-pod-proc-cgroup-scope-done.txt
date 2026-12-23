@@ -1,0 +1,7 @@
+        proof {
+            assert forall|i: int| 0 <= i < 6 implies #[trigger] s@.subrange(from as int, to as int).subrange(72, 78)[i] == SCOPE_SUFFIX@[i] by {
+                assert(s@.subrange(from as int, to as int).subrange(72, 78)[i] == s@[from + 72 + i]);
+            }
+            assert(s@.subrange(from as int, to as int).subrange(72, 78) =~= SCOPE_SUFFIX@);
+        }
+        from + 8

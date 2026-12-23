@@ -1,0 +1,6 @@
+    while end > 0 && c[end - 1] == b'/'
+        invariant
+            0 <= end <= c@.len(),
+            trim_end(c@, end as int) == trim_end(c@, c@.len() as int),
+        decreases end,
+    {

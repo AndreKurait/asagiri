@@ -28,10 +28,47 @@ concurrency:
 jobs:
   scope:
     uses: $/.github/workflows/roadmap-scope.yml
+  # Every runtime contract and its negative controls, split over parallel jobs.
+  # The shard count comes from the matrix itself, so the shards always cover
+  # every contract; "Linux build and proofs" below requires all of them.
+  runtime_proofs:
+    needs: scope
+    if: needs.scope.outputs.roadmap_only != 'true'
+    name: Runtime proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain for formal verification
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Cache the pinned Verus release archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/verus-cache/*.zip
+          key: verus-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/verus.json') }}
+      - name: Verify runtime contracts and prover negative controls
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: python3 scripts/ci/verify-runtime.py --cache "$RUNNER_TEMP/verus-cache" --output "$RUNNER_TEMP/runtime-proof" --shard "$SHARD" > /dev/null
+      - name: Preserve runtime proofs and rejected production variants
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-proof-${{ runner.arch }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/runtime-proof
+          if-no-files-found: error
+          retention-days: 90
+
   linux_build:
     needs: scope
     if: needs.scope.outputs.roadmap_only != 'true'
-    name: Linux build and proofs
+    name: Linux build
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -50,16 +87,6 @@ jobs:
         run: |
           python3 scripts/ci/test-proof-runner.py
           python3 scripts/ci/verify-ipam.py --cache "$RUNNER_TEMP/verus-cache" --output "$RUNNER_TEMP/ipam-proof"
-      - name: Verify runtime contracts and prover negative controls
-        run: python3 scripts/ci/verify-runtime.py --cache "$RUNNER_TEMP/verus-cache" --output "$RUNNER_TEMP/runtime-proof"
-      - name: Preserve runtime proofs and rejected production variants
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: runtime-proof-${{ runner.arch }}
-          path: ${{ runner.temp }}/runtime-proof
-          if-no-files-found: error
-          retention-days: 90
       - name: Compare IPv4 and IPv6 allocation performance with an unchanged-source control
         run: |
           python3 scripts/ci/ipam-performance.py --baseline HEAD --output "$RUNNER_TEMP/ipam-performance/control"
@@ -86,12 +113,19 @@ jobs:
             ${{ runner.temp }}/cargo-target
             ${{ runner.temp }}/cargo-registry
           key: linux-musl-v2-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'scripts/ci/images.json', 'scripts/ci/build-linux.sh') }}
+          # A pull request whose Cargo inputs changed starts from main's newest
+          # dependencies instead of compiling every crate again; the scripts
+          # rebuild the workspace crates either way. Main keeps the exact key,
+          # so what it saves never carries another lock file's crates.
+          restore-keys: ${{ github.event_name == 'pull_request' && format('linux-musl-v2-{0}-{1}-', runner.arch, env.RUSTUP_TOOLCHAIN) || '' }}
       - name: Test and build
         run: |
           python3 tests/ci-runtime-probes.py
           python3 tests/ci-hyperfine.py
           sh scripts/ci/build-linux.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/cargo-target" "$RUNNER_TEMP/cargo-registry" tests
           ls -l "$RUNNER_TEMP/bin"
+      - name: Verify Linux Docker socket group access and restart
+        run: ASAGIRI_BIN_DIR="$RUNNER_TEMP/bin" bash tests/socket-access.sh
       - name: Verify atomic cgroup delegation and startup accounting
         run: python3 scripts/ci/cgroup-startup.py "$RUNNER_TEMP/bin-cgroup-startup" --output "$RUNNER_TEMP/cgroup-startup"
       - name: Preserve cgroup startup regression and source evidence
@@ -174,6 +208,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/appimage-cache
           key: appimage-native-v2-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'packaging/linux/appimage-build.json', 'packaging/linux/native-build.json') }}
+          # Pull requests fall back to main's newest dependencies, as above.
+          restore-keys: ${{ github.event_name == 'pull_request' && format('appimage-native-v2-{0}-', runner.arch) || '' }}
       - name: Build the native GNU engine and verify real NSS admission
         run: bash scripts/ci/build-linux-native.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/native-bin" "$RUNNER_TEMP/appimage-cache" tests
       - name: Preserve native GNU binaries and NSS evidence
@@ -307,6 +343,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/appimage-cache
           key: appimage-native-v2-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'packaging/linux/appimage-build.json', 'packaging/linux/native-build.json') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('appimage-native-v2-{0}-', runner.arch) || '' }}
       - name: Build and inspect the native AppImage
         run: bash scripts/ci/appimage.sh "$RUNNER_TEMP/native-bin" "$RUNNER_TEMP/appimage" "$RUNNER_TEMP/appimage-cache"
       - name: Preserve AppImage and packaging diagnostics
@@ -503,6 +540,25 @@ jobs:
           path: ${{ runner.temp }}/maven
           key: ${{ steps.maven_cache.outputs.cache-primary-key }}
 
+  # The required check: the build with its tests and IPAM proofs, and every
+  # runtime proof shard. A skipped job counts only for a roadmap-only change.
+  linux_build_and_proofs:
+    name: Linux build and proofs
+    if: ${{ always() }}
+    needs: [scope, linux_build, runtime_proofs]
+    runs-on: ubuntu-slim
+    steps:
+      - name: Require the Linux build and every runtime proof shard
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          ROADMAP_ONLY: ${{ needs.scope.outputs.roadmap_only }}
+          RESULTS: ${{ format('{0} {1}', needs.linux_build.result, needs.runtime_proofs.result) }}
+        run: |
+          test "$SCOPE_RESULT" = success
+          expected=success
+          if [ "$ROADMAP_ONLY" = true ]; then expected=skipped; fi
+          test "$RESULTS" = "$expected $expected"
+
   linux:
     name: Linux
     if: ${{ always() }}
@@ -543,14 +599,18 @@ jobs:
             ${{ runner.temp }}/cargo-target
             ${{ runner.temp }}/cargo-registry
           key: linux-musl-v2-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml', 'scripts/ci/images.json', 'scripts/ci/build-linux.sh') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('linux-musl-v2-{0}-{1}-', runner.arch, env.RUSTUP_TOOLCHAIN) || '' }}
       - name: Test and build the ARM portable inputs
         run: sh scripts/ci/build-linux.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/cargo-target" "$RUNNER_TEMP/cargo-registry" tests
+      - name: Verify native ARM Kubernetes DNS and pod OOM isolation
+        run: sh scripts/ci/live-tests.sh "$RUNNER_TEMP/bin" kind
       - name: Restore GNU compiler dependencies and pinned AppImage downloads
         id: appimage_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/appimage-cache
           key: appimage-native-v2-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'packaging/linux/appimage-build.json', 'packaging/linux/native-build.json') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('appimage-native-v2-{0}-', runner.arch) || '' }}
       - name: Build the native GNU engine and verify real NSS admission
         run: bash scripts/ci/build-linux-native.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/native-bin" "$RUNNER_TEMP/appimage-cache" tests
       - name: Preserve native GNU binaries and NSS evidence
@@ -648,12 +708,14 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Install Docker CLI and Compose for configuration tests
+      - name: Install the pinned Docker CLI and Compose for configuration tests
+        # The versions the app ships, each checked against its SHA-256 in
+        # crates/asagiri/src/cli_pins.rs. Not Homebrew's: for Intel Macs it
+        # builds Go and both tools from source.
         run: |
-          brew install docker docker-compose
-          mkdir -p "$RUNNER_TEMP/docker-config/cli-plugins"
-          ln -s "$(brew --prefix docker-compose)/bin/docker-compose" "$RUNNER_TEMP/docker-config/cli-plugins/docker-compose"
-          DOCKER_CONFIG="$RUNNER_TEMP/docker-config" docker compose version
+          cargo xtask mac-docker "$RUNNER_TEMP/docker-config"
+          echo "$RUNNER_TEMP/docker-config/bin" >> "$GITHUB_PATH"
+          DOCKER_CONFIG="$RUNNER_TEMP/docker-config" "$RUNNER_TEMP/docker-config/bin/docker" compose version
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
       - name: Test
         run: cargo test --locked
@@ -739,6 +801,15 @@ jobs:
           name: windows-${{ runner.arch }}
           path: ${{ runner.temp }}/bin
           retention-days: 14
+      - name: Probe whether Microsoft Defender scans files on this runner
+        # Evidence for the release Defender gate, which runs only in Release
+        # packaging: the same script checks the EICAR control and scans the
+        # binaries just built. It reports problems as warnings and a table in
+        # the job summary, and always exits 0; this step never fails the job.
+        if: github.event_name != 'push'
+        timeout-minutes: 5
+        continue-on-error: true
+        run: '& scripts/ci/windows-defender-scan.ps1 -Probe -ProbePath "$env:RUNNER_TEMP\bin"'
 
   windows_bind_watch:
     name: Windows drive bind notifications

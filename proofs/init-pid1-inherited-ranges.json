@@ -1,0 +1,54 @@
+{
+  "summary": "close_inherited's close_range(2) ranges hold, for every optional i32 descriptor to keep, exactly the descriptors from 3 to u32::MAX other than a kept one of 3 or more, as at most two ascending nonempty ranges with no wrapped bound.",
+  "source": "crates/asagiri-init/src/linux/pid1/inherited_ranges.rs",
+  "signature": "pub(super) fn inherited_ranges(keep: Option<i32>) -> (Option<(u32, u32)>, (u32, u32)) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "fd-three-closed",
+      "before": "Some(fd) if fd >= 3",
+      "after": "Some(fd) if fd >= 4"
+    },
+    {
+      "name": "keep-closed-below",
+      "before": "Some((3, fd - 1))",
+      "after": "Some((3, fd))"
+    },
+    {
+      "name": "keep-closed-above",
+      "before": "(fd + 1, u32::MAX)",
+      "after": "(fd, u32::MAX)"
+    },
+    {
+      "name": "stdio-closed",
+      "before": "_ => (None, (3, u32::MAX))",
+      "after": "_ => (None, (2, u32::MAX))"
+    },
+    {
+      "name": "empty-range-below-four",
+      "before": "if fd > 3",
+      "after": "if fd >= 3"
+    },
+    {
+      "name": "top-not-closed",
+      "before": "(fd + 1, u32::MAX))",
+      "after": "(fd + 1, i32::MAX as u32))"
+    },
+    {
+      "name": "fd-three-left-open",
+      "before": "Some((3, fd - 1))",
+      "after": "Some((4, fd - 1))"
+    },
+    {
+      "name": "even-keep-rounded-up",
+      "before": "let fd = fd as u32;",
+      "after": "let fd = (fd as u32) | 1;"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,6 @@
+    proof {
+        assert(b@.subrange(0, b@.len() as int) =~= b@);
+        lemma_p256_le_7(0);
+        lemma_p256_le_8(b@.len() as nat);
+    }
+    Some(v as usize)

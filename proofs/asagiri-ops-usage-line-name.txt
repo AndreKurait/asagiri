@@ -1,0 +1,7 @@
+    while end < line.len() && line[end] != b' '
+        invariant
+            2 <= end <= line@.len(),
+            line@.len() <= isize::MAX,
+            first_space(line@, 2) == first_space(line@, end as int),
+        decreases line@.len() - end,
+    {

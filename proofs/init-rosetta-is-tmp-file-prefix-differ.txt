@@ -1,0 +1,5 @@
+        if rel[index] != PREFIX[index] {
+            proof {
+                assert(PREFIX@[index as int] == prefix()[index as int]);
+                assert(rel@.subrange(0, 12)[index as int] != prefix()[index as int]);
+            }

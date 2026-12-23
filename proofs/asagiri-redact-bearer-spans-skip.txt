@@ -1,0 +1,13 @@
+            proof {
+                if b@.len() - i >= 6 {
+                    lemma_fold(b@[i as int]);
+                    lemma_fold(b@[i + 1]);
+                    lemma_fold(b@[i + 2]);
+                    lemma_fold(b@[i + 3]);
+                    lemma_fold(b@[i + 4]);
+                    lemma_fold(b@[i + 5]);
+                }
+                assert(!word_at(b@, i as int));
+                assert(spans(b@, i as int) == spans(b@, i + 1));
+            }
+            i += 1;

@@ -1,0 +1,94 @@
+{
+  "summary": "A container link splits at its first ':' into a name without its leading '/'s and an alias after the last '/', and is accepted exactly when both are nonempty with no ASCII control or whitespace byte.",
+  "source": "crates/asagiri/src/daemon/api/parse_link_bounds.rs",
+  "signature": "pub(super) fn parse_link_bounds(l: &[u8]) -> Option<(usize, usize, usize)> {",
+  "minimum_verified": 21,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while colon < l.len() && l[colon] != b':' {",
+      "file": "proofs/asagiri-api-parse-link-bounds-colon.txt"
+    },
+    {
+      "anchor": "    while start < colon && l[start] == b'/' {",
+      "file": "proofs/asagiri-api-parse-link-bounds-start.txt"
+    },
+    {
+      "anchor": "    while alias > alias_from && l[alias - 1] != b'/' {",
+      "file": "proofs/asagiri-api-parse-link-bounds-alias.txt"
+    },
+    {
+      "anchor": "    while index < colon {",
+      "file": "proofs/asagiri-api-parse-link-bounds-name.txt"
+    },
+    {
+      "anchor": "    while index < l.len() {",
+      "file": "proofs/asagiri-api-parse-link-bounds-field.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "split-at-last-colon",
+      "before": "let alias_from = if colon < l.len() { colon + 1 } else { 0 };",
+      "after": "let alias_from = if colon < l.len() { colon } else { 0 };"
+    },
+    {
+      "name": "keep-leading-slash",
+      "before": "Some((start, colon, alias))",
+      "after": "Some((0, colon, alias))"
+    },
+    {
+      "name": "alias-keeps-its-path",
+      "before": "Some((start, colon, alias))",
+      "after": "Some((start, colon, alias_from))"
+    },
+    {
+      "name": "accept-empty-name",
+      "before": "if start == colon || alias == l.len() {",
+      "after": "if alias == l.len() {"
+    },
+    {
+      "name": "accept-empty-alias",
+      "before": "if start == colon || alias == l.len() {",
+      "after": "if start == colon {"
+    },
+    {
+      "name": "accept-space-in-name",
+      "before": "        // A control byte, or a space: the other ASCII whitespace is control.\n        if l[index] <= 0x20",
+      "after": "        // A control byte, or a space: the other ASCII whitespace is control.\n        if l[index] < 0x20"
+    },
+    {
+      "name": "accept-delete-in-alias",
+      "before": "    while index < l.len() {\n        if l[index] <= 0x20 || l[index] == 0x7f {",
+      "after": "    while index < l.len() {\n        if l[index] <= 0x20 {"
+    },
+    {
+      "name": "name-ends-early",
+      "before": "Some((start, colon, alias))",
+      "after": "Some((start, colon - 1, alias))"
+    },
+    {
+      "name": "no-alias-means-empty",
+      "before": "{ colon + 1 } else { 0 }",
+      "after": "{ colon + 1 } else { l.len() }"
+    },
+    {
+      "name": "alias-colon-refused",
+      "before": "    while index < l.len() {\n        if l[index] <= 0x20 || l[index] == 0x7f {",
+      "after": "    while index < l.len() {\n        if l[index] <= 0x20 || l[index] == 0x7f || l[index] == b':' {"
+    },
+    {
+      "name": "non-ascii-name-refused",
+      "before": "        // A control byte, or a space: the other ASCII whitespace is control.\n        if l[index] <= 0x20 || l[index] == 0x7f {",
+      "after": "        // A control byte, or a space: the other ASCII whitespace is control.\n        if l[index] <= 0x20 || l[index] >= 0x7f {"
+    }
+  ],
+  "retired_tests": []
+}

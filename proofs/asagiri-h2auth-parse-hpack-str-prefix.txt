@@ -1,0 +1,21 @@
+    // A prefix below all ones holds the whole value.
+    proof {
+        let ghost p = prefix_bits;
+        if p == 1 {
+            assert(mask == 1u8 && (first & mask) == first % 2u8) by (bit_vector) requires p == 1u8, mask == ((1u16 << p) - 1u16) as u8;
+        } else if p == 2 {
+            assert(mask == 3u8 && (first & mask) == first % 4u8) by (bit_vector) requires p == 2u8, mask == ((1u16 << p) - 1u16) as u8;
+        } else if p == 3 {
+            assert(mask == 7u8 && (first & mask) == first % 8u8) by (bit_vector) requires p == 3u8, mask == ((1u16 << p) - 1u16) as u8;
+        } else if p == 4 {
+            assert(mask == 15u8 && (first & mask) == first % 16u8) by (bit_vector) requires p == 4u8, mask == ((1u16 << p) - 1u16) as u8;
+        } else if p == 5 {
+            assert(mask == 31u8 && (first & mask) == first % 32u8) by (bit_vector) requires p == 5u8, mask == ((1u16 << p) - 1u16) as u8;
+        } else if p == 6 {
+            assert(mask == 63u8 && (first & mask) == first % 64u8) by (bit_vector) requires p == 6u8, mask == ((1u16 << p) - 1u16) as u8;
+        } else if p == 7 {
+            assert(mask == 127u8 && (first & mask) == first % 128u8) by (bit_vector) requires p == 7u8, mask == ((1u16 << p) - 1u16) as u8;
+        } else {
+            assert(mask == 255u8 && (first & mask) == first) by (bit_vector) requires p == 8u8, mask == ((1u16 << p) - 1u16) as u8;
+        }
+    }

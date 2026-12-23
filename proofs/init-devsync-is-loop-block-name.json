@@ -1,0 +1,195 @@
+{
+  "summary": "A /dev name is synced as a loop device exactly when it is loop, one or more ASCII digits, optionally p and one or more digits, and at most 32 bytes (no accepted name contains a slash, a dot or a NUL), and a uevent datagram is a loop block event exactly when, read as NUL-separated fields, one field is SUBSYSTEM=block and one is DEVNAME= followed by such a name.",
+  "sources": [
+    {
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs",
+      "signature": "pub(super) fn is_loop_block_name(bytes: &[u8]) -> bool {",
+      "marker": "name"
+    },
+    {
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "signature": "pub(super) fn loop_block_uevent(packet: &[u8], loop_name: impl Fn(&[u8]) -> bool) -> bool {",
+      "marker": "uevent"
+    }
+  ],
+  "minimum_verified": 8,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow",
+    "precondition not satisfied",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let mut index = 4;\n    while index < bytes.len() && matches!(bytes[index], b'0'..=b'9') {",
+      "file": "proofs/init-devsync-is-loop-block-name-disk.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "anchor": "    index = part;\n    while index < bytes.len() && matches!(bytes[index], b'0'..=b'9') {",
+      "file": "proofs/init-devsync-is-loop-block-name-part.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "anchor": "        index += 1;\n    }\n    index ",
+      "file": "proofs/init-devsync-is-loop-block-name-end.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "anchor": "    loop {",
+      "file": "proofs/init-devsync-is-loop-block-name-fields.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs"
+    },
+    {
+      "anchor": " {\n            end += 1;",
+      "file": "proofs/init-devsync-is-loop-block-name-field.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs"
+    },
+    {
+      "anchor": "        let field = &packet[start..end];",
+      "file": "proofs/init-devsync-is-loop-block-name-read.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs"
+    },
+    {
+      "anchor": "            is_block = true;",
+      "file": "proofs/init-devsync-is-loop-block-name-block.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs"
+    },
+    {
+      "anchor": "                is_loop = true;",
+      "file": "proofs/init-devsync-is-loop-block-name-loop.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs"
+    },
+    {
+      "anchor": "        if end == packet.len() {",
+      "file": "proofs/init-devsync-is-loop-block-name-next.txt",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-limit-off-by-one",
+      "before": "bytes.len() > 32",
+      "after": "bytes.len() > 33",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "other-prefix",
+      "before": "bytes[3] != b'p'",
+      "after": "bytes[3] != b'k'",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "empty-disk-number",
+      "before": "if index == 4 {",
+      "after": "if index == 3 {",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "other-separator",
+      "before": "if bytes[index] != b'p' {",
+      "after": "if bytes[index] != b'/' {",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "empty-partition-number",
+      "before": "index > part &&",
+      "after": "index >= part &&",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "trailing-bytes-after-partition",
+      "before": " && index == bytes.len()\n",
+      "after": "\n",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "trailing-bytes-after-disk",
+      "before": "        return false;\n    }\n    // The partition",
+      "after": "        return true;\n    }\n    // The partition",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "partition-starts-at-the-p",
+      "before": "let part = index + 1;",
+      "after": "let part = index;",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "partition-digits-or-end",
+      "before": "index > part && index == bytes.len()",
+      "after": "index > part || index == bytes.len()",
+      "source": "crates/asagiri-init/src/linux/devsync/is_loop_block_name.rs"
+    },
+    {
+      "name": "either-field-suffices",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "is_block && is_loop\n",
+      "after": "is_block || is_loop\n"
+    },
+    {
+      "name": "newline-separated",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "packet[end] != 0 {",
+      "after": "packet[end] != b'\\n' {"
+    },
+    {
+      "name": "skip-a-byte-after-nul",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "start = end + 1;",
+      "after": "start = end + 2;"
+    },
+    {
+      "name": "subsystem-prefix-only",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "if field == SUBSYSTEM_BLOCK.as_slice() {",
+      "after": "if field.len() >= 15 && &field[..15] == SUBSYSTEM_BLOCK.as_slice() {"
+    },
+    {
+      "name": "name-keeps-the-equals",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "loop_name(&field[DEVNAME.len()..])",
+      "after": "loop_name(&field[DEVNAME.len() - 1..])"
+    },
+    {
+      "name": "devname-unchecked",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "head == DEVNAME.as_slice() && ",
+      "after": ""
+    },
+    {
+      "name": "other-subsystem",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "b'b', b'l', b'o', b'c', b'k'];",
+      "after": "b'b', b'l', b'o', b'c', b'x'];"
+    },
+    {
+      "name": "last-byte-dropped",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "while end < packet.len() && packet[end] != 0 {",
+      "after": "while end + 1 < packet.len() && packet[end] != 0 {"
+    },
+    {
+      "name": "review-devname-only-after-subsystem",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "} else if field.len() >= DEVNAME.len() {",
+      "after": "} else if is_block && field.len() >= DEVNAME.len() {"
+    },
+    {
+      "name": "review-devname-as-suffix",
+      "source": "crates/asagiri-init/src/linux/devsync/loop_block_uevent.rs",
+      "before": "let head = &field[..DEVNAME.len()];",
+      "after": "let head = &field[field.len() - DEVNAME.len()..];"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::devsync::tests::loop_block_name_filter_accepts_only_loop_and_partitions",
+      "covered_by": "result == loop_block_name(bytes@) (all 21 names, as their UTF-8 bytes, the 44-byte one included, are fn main witnesses)"
+    }
+  ]
+}

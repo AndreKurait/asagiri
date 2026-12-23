@@ -195,3 +195,10 @@ Linux:
 
 Then do the same with the Ubuntu choice (arm64 Ubuntu 26.04 from
 cdimages.ubuntu.com, SHA-256 from Microsoft's DistributionInfo.json).
+
+This end-to-end run has not been done on real Windows on Arm hardware. Hosted
+`windows-11-arm` runners install the MSI but cannot start the WSL 2 VM
+(`HCS_E_HYPERV_NOT_INSTALLED`). The first-run check without Docker Desktop
+([#98](https://github.com/AndreKurait/asagiri/issues/98)) and the Buildx
+check ([#100](https://github.com/AndreKurait/asagiri/issues/100)) are in the
+[native acceptance checklist](native-acceptance-checklist.md).

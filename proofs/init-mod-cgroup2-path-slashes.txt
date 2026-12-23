@@ -1,0 +1,10 @@
+            let ghost trimmed_path = trimmed(s@.subrange(line as int + 3, end as int));
+            proof {
+                without_slashes_facts(trimmed_path);
+            }
+            while !path.is_empty() && path[0] == b'/'
+                invariant
+                    without_slashes(path@) == without_slashes(trimmed_path),
+                    without_slashes(trimmed_path).len() > 0 ==> without_slashes(trimmed_path)[0] != b'/',
+                decreases path@.len(),
+            {

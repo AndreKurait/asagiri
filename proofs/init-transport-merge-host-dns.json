@@ -1,0 +1,92 @@
+{
+  "summary": "The host's DNS servers are /etc/resolv.conf's as they are when one is outside 127/8, and otherwise those followed by each systemd-resolved upstream not yet listed, in order and without adding a duplicate.",
+  "source": "crates/asagiri-init/src/linux/transport/merge_host_dns.rs",
+  "signature": "pub(super) fn merge_host_dns(resolv: Vec<[u8; 4]>, fallback: &[[u8; 4]]) -> Vec<[u8; 4]> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < out.len() {",
+      "file": "proofs/init-transport-merge-host-dns-scan.txt"
+    },
+    {
+      "anchor": "        while j < fallback.len() {",
+      "file": "proofs/init-transport-merge-host-dns-add.txt"
+    },
+    {
+      "anchor": "            while k < out.len() && !listed {",
+      "file": "proofs/init-transport-merge-host-dns-find.txt"
+    },
+    {
+      "anchor": "                k += 1;",
+      "file": "proofs/init-transport-merge-host-dns-same.txt"
+    },
+    {
+      "anchor": "            if !listed {",
+      "file": "proofs/init-transport-merge-host-dns-push.txt"
+    },
+    {
+      "anchor": "            j += 1;",
+      "file": "proofs/init-transport-merge-host-dns-next.txt"
+    },
+    {
+      "anchor": "        }\n    }\n    out",
+      "file": "proofs/init-transport-merge-host-dns-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "fallback-always-added",
+      "before": "if all_loopback {",
+      "after": "if true {"
+    },
+    {
+      "name": "loopback-test-wrong-octet",
+      "before": "if out[i][0] != 127 {",
+      "after": "if out[i][3] != 127 {"
+    },
+    {
+      "name": "duplicates-added",
+      "before": "listed = out[k][0] == ip[0]",
+      "after": "listed = false && out[k][0] == ip[0]"
+    },
+    {
+      "name": "every-other-server-checked",
+      "before": "i += 1;",
+      "after": "i += 2;"
+    },
+    {
+      "name": "wrong-upstream",
+      "before": "let ip = fallback[j];",
+      "after": "let ip = fallback[0];"
+    },
+    {
+      "name": "last-octet-ignored",
+      "before": " && out[k][3] == ip[3]",
+      "after": ""
+    },
+    {
+      "name": "first-server-never-compared",
+      "before": "let mut k = 0usize;",
+      "after": "let mut k = 1usize;"
+    },
+    {
+      "name": "first-upstream-skipped",
+      "before": "let mut j = 0usize;",
+      "after": "let mut j = 1usize;"
+    },
+    {
+      "name": "empty-resolv-gets-no-fallback",
+      "before": "let mut all_loopback = true;",
+      "after": "let mut all_loopback = !out.is_empty();"
+    }
+  ],
+  "retired_tests": []
+}

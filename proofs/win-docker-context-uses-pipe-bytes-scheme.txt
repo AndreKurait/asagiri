@@ -1,0 +1,8 @@
+    while i < SCHEME.len()
+        invariant
+            0 <= i <= 8,
+            host@.len() >= 8,
+            SCHEME@ =~= scheme(),
+            forall|k: int| 0 <= k < i ==> fold(#[trigger] host@[k]) == scheme()[k],
+        decreases 8 - i,
+    {

@@ -1,0 +1,4 @@
+    let mut start = 0;
+    proof {
+        assert(v@.subrange(0, v@.len() as int) =~= v@);
+    }

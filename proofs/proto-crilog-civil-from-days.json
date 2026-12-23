@@ -1,0 +1,61 @@
+{
+  "summary": "Hinnant's civil_from_days returns, for every day count an i64 second count can give, the one valid proleptic Gregorian date (month 1 to 12, day within that month, leap years by the 4/100/400 rule) whose day number since 1970-01-01 is the input.",
+  "source": "crates/asagiri-proto/src/crilog/civil_from_days.rs",
+  "signature": "pub(super) fn civil_from_days(z: i64) -> (i64, u32, u32) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;",
+      "file": "proofs/proto-crilog-civil-from-days-era.txt"
+    },
+    {
+      "anchor": "    let doe = (z - era * 146_097) as u64;",
+      "file": "proofs/proto-crilog-civil-from-days-doe.txt"
+    },
+    {
+      "anchor": "    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);",
+      "file": "proofs/proto-crilog-civil-from-days-doy.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "epoch-off-by-one",
+      "before": "let z = z + 719_468;",
+      "after": "let z = z + 719_469;"
+    },
+    {
+      "name": "no-era-end-day",
+      "before": " - doe / 146_096) / 365;",
+      "after": ") / 365;"
+    },
+    {
+      "name": "january-as-march",
+      "before": "let m = if mp < 10 { mp + 3 } else { mp - 9 };",
+      "after": "let m = if mp <= 10 { mp + 3 } else { mp - 9 };"
+    },
+    {
+      "name": "march-in-next-year",
+      "before": "let year = if m <= 2 { y + 1 } else { y };",
+      "after": "let year = if m <= 3 { y + 1 } else { y };"
+    },
+    {
+      "name": "day-from-zero",
+      "before": "let d = doy - (153 * mp + 2) / 5 + 1;",
+      "after": "let d = doy - (153 * mp + 2) / 5;"
+    },
+    {
+      "name": "month-lengths-shifted",
+      "before": "let mp = (5 * doy + 2) / 153;",
+      "after": "let mp = (5 * doy + 3) / 153;"
+    },
+    {"name": "clamp-year-to-9999", "before": "(year, m as u32, d as u32)", "after": "(if year > 9999 { 9999 } else { year }, m as u32, d as u32)"},
+    {"name": "wrong-day-at-era-start", "before": "(year, m as u32, d as u32)", "after": "(year, m as u32, if z == 0 { 2 } else { d as u32 })"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,10 @@
+    while rest >= 10
+        invariant
+            base <= usize::MAX - 20,
+            digits(base as nat) <= 20,
+            1 <= base_digits,
+            base_digits + digits(rest as nat) == digits(base as nat) + 1,
+        decreases rest,
+    {
+        rest /= 10;
+        base_digits += 1;

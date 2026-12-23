@@ -1,0 +1,12 @@
+    proof {
+        assert(skip(host@, i as int) == i as int);
+    }
+    while j < pipe.len() && (pipe[j] == b'/' || pipe[j] == b'\\')
+        invariant
+            8 <= i <= host@.len(),
+            has_scheme(host@),
+            i as int == skip(host@, 8),
+            0 <= j <= pipe@.len(),
+            skip(pipe@, j as int) == skip(pipe@, 0),
+        decreases pipe@.len() - j,
+    {

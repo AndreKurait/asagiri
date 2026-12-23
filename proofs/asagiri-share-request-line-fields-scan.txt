@@ -1,0 +1,23 @@
+    while end < limit
+        invariant
+            limit == if b@.len() < 8192 { b@.len() as int } else { 8192 },
+            0 <= end <= limit,
+            forall|i: int| 0 <= i < end ==> !is_term(#[trigger] b@[i]),
+            match method_end {
+                None => path_end is None && forall|i: int| 0 <= i < end ==> #[trigger] b@[i] != 32,
+                Some(m) => {
+                    &&& m < end
+                    &&& b@[m as int] == 32
+                    &&& forall|i: int| 0 <= i < m ==> #[trigger] b@[i] != 32
+                    &&& match path_end {
+                        None => forall|i: int| m < i < end ==> #[trigger] b@[i] != 32,
+                        Some(p) => m < p < end && b@[p as int] == 32
+                            && forall|i: int| m < i < end && i != p ==> #[trigger] b@[i] != 32,
+                    }
+                },
+            },
+        ensures
+            0 <= end <= limit,
+            end < limit ==> is_term(b@[end as int]),
+        decreases limit - end,
+    {

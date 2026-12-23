@@ -1,0 +1,16 @@
+{
+  "summary": "For every manifest shape, a container plugin leaves --network=none exactly when it adds a way to share and its containers level is exactly connect or manage.",
+  "source": "crates/asagiri/src/plugins/runtime/share_network_allowed_for.rs",
+  "signature": "pub(super) fn share_network_allowed_for(adds_share: bool, containers: Option<&str>) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "any-share-plugin", "before": "Some(level) => adds_share && (level == \"connect\" || level == \"manage\"),", "after": "Some(_level) => adds_share,"},
+    {"name": "non-share-plugin", "before": "adds_share && (level", "after": "(adds_share || true) && (level"},
+    {"name": "read-reaches-network", "before": "level == \"manage\")", "after": "level == \"read\")"},
+    {"name": "no-level-share", "before": "None => false,", "after": "None => adds_share,"},
+    {"name": "review-share-negated", "before": "adds_share && (level", "after": "!adds_share && (level"},
+    {"name": "review-connect-only", "before": "(level == \"connect\" || level == \"manage\")", "after": "(level == \"connect\" || level == \"connect\")"}
+  ],
+  "retired_tests": []
+}

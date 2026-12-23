@@ -1,0 +1,68 @@
+{
+  "summary": "An AWS profile name is accepted exactly when it is nonempty, does not start with '-', and holds only ASCII letters, digits and -_.@+ so it can never be read as an option.",
+  "source": "crates/asagiri/src/ui/weblogin/valid_profile_bytes.rs",
+  "signature": "pub(super) fn valid_profile_bytes(p: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < p.len() {",
+      "file": "proofs/asagiri-weblogin-valid-profile-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-option",
+      "before": " || p[0] == b'-'",
+      "after": ""
+    },
+    {
+      "name": "accept-empty",
+      "before": "p.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "accept-equals",
+      "before": "b'+')",
+      "after": "b'+' | b'=')"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'0'..=b'9'",
+      "after": "b'/'..=b'9'"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "start-past-first",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "review-dash-checked-at-end",
+      "before": "p[0] == b'-'",
+      "after": "p[p.len() - 1] == b'-'"
+    },
+    {
+      "name": "review-refuse-plus",
+      "before": " | b'@' | b'+')",
+      "after": " | b'@')"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::weblogin::tests::a_profile_is_never_taken_as_an_option",
+      "covered_by": "ensures result == (len > 0 && first byte != '-' && every byte allowed) for valid_profile_bytes, which weblogin::valid_profile calls on p.as_bytes(): dev-readonly accepted; --debug, a b and empty rejected"
+    }
+  ]
+}

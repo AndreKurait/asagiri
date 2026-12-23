@@ -1,0 +1,56 @@
+{
+  "summary": "A pod id is accepted exactly when its UTF-8 bytes number 64 and each is an ASCII hexadecimal digit of either case, so an accepted id never holds a slash, dot, NUL or non-ASCII byte.",
+  "source": "crates/asagiri-proto/src/is_valid_pod_id.rs",
+  "signature": "pub fn is_valid_pod_id(id: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/proto-lib-is-valid-pod-id-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-63-bytes",
+      "before": "bytes.len() != 64",
+      "after": "bytes.len() < 63"
+    },
+    {
+      "name": "accept-g",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "=> index += 1,",
+      "after": "=> index += 2,"
+    },
+    {
+      "name": "accept-anything",
+      "before": "_ => return false,",
+      "after": "_ => return true,"
+    },
+    {
+      "name": "drop-uppercase",
+      "before": " | b'A'..=b'F' =>",
+      "after": " =>"
+    },
+    {
+      "name": "skip-first-byte",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "accept-128-bytes",
+      "before": "bytes.len() != 64",
+      "after": "bytes.len() != 64 && bytes.len() != 128"
+    }
+  ],
+  "retired_tests": []
+}

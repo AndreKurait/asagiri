@@ -1,0 +1,94 @@
+{
+  "summary": "pax_size is, for every byte string, the value (as str::parse reads a u64) of the first record whose key is size, scanning newline-separated lines that must each read <len> <key>=<value> with len, parsed as a usize, one more than the line's length, and None at the first empty or malformed line or when no size record comes.",
+  "source": "crates/asagiri-init/src/linux/tarnum/pax_size.rs",
+  "signature": "pub(super) fn pax_size(data: &[u8]) -> Option<u64> {",
+  "minimum_verified": 6,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while at < data.len() {",
+      "file": "proofs/init-tarnum-pax-size-lines.txt"
+    },
+    {
+      "anchor": "        while end < data.len() && data[end] != b'\\n' {",
+      "file": "proofs/init-tarnum-pax-size-end.txt"
+    },
+    {
+      "anchor": "        while space < end && data[space] != b' ' {",
+      "file": "proofs/init-tarnum-pax-size-space.txt"
+    },
+    {
+      "anchor": "        while i < space {",
+      "file": "proofs/init-tarnum-pax-size-len.txt"
+    },
+    {
+      "anchor": "            // A length too large for a usize does not parse.",
+      "file": "proofs/init-tarnum-pax-size-len-overflow.txt"
+    },
+    {
+      "anchor": "        while eq < end && data[eq] != b'=' {",
+      "file": "proofs/init-tarnum-pax-size-eq.txt"
+    },
+    {
+      "anchor": "            while j < end {",
+      "file": "proofs/init-tarnum-pax-size-size.txt"
+    },
+    {
+      "anchor": "                // A size too large for a u64 does not parse.",
+      "file": "proofs/init-tarnum-pax-size-size-overflow.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "length-off-by-one",
+      "before": "end - at != len - 1",
+      "after": "end - at != len"
+    },
+    {
+      "name": "empty-value-is-zero",
+      "before": "            if j == end {\n                return None;\n",
+      "after": "            if j == end {\n                return Some(0);\n"
+    },
+    {
+      "name": "key-sizes-matches",
+      "before": "eq - space == 5",
+      "after": "eq - space >= 5"
+    },
+    {
+      "name": "line-without-equals-read-on",
+      "before": "        if eq == end {\n",
+      "after": "        if eq == end && false {\n"
+    },
+    {
+      "name": "plus-alone-is-a-length",
+      "before": "        if i == space {\n            return None;\n",
+      "after": "        if i == space && i == at {\n            return None;\n"
+    },
+    {
+      "name": "minus-sign-read",
+      "before": "if j < end && data[j] == b'+' {",
+      "after": "if j < end && (data[j] == b'+' || data[j] == b'-') {"
+    },
+    {
+      "name": "hex-size",
+      "before": "size = size.checked_mul(10)",
+      "after": "size = size.checked_mul(16)"
+    },
+    {
+      "name": "next-line-skips-a-byte",
+      "before": "at = end + 1;",
+      "after": "at = end + 2;"
+    },
+    {"name": "review-key-sizz-matches", "before": "data[space + 4] == b'e'", "after": "data[space + 4] == b'z'"},
+    {"name": "review-length-minus-skipped", "before": "if data[i] == b'+' {", "after": "if data[i] == b'-' {"}
+  ],
+  "retired_tests": []
+}

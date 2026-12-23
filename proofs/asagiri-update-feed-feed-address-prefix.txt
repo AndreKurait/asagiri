@@ -1,0 +1,7 @@
+    proof {
+        if url@.len() >= 8 {
+            lemma_prefix8(url@, https());
+            lemma_prefix8(url@, file());
+        }
+    }
+    if len >= 8 && url[0] == b'h'

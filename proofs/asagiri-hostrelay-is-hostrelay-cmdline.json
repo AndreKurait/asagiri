@@ -1,0 +1,33 @@
+{
+  "summary": "A /proc cmdline is asagiri hostrelay's exactly when, split on NUL, its first field is non-empty and its second field is exactly hostrelay; an empty cmdline, a single field, an empty argv[0] or hostrelay only at argv[2] or later is refused.",
+  "source": "crates/asagiri/src/hostrelay/is_hostrelay_cmdline.rs",
+  "signature": "pub(super) fn is_hostrelay_cmdline(cmdline: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while end0 < cmdline.len() && cmdline[end0] != 0 {", "file": "proofs/asagiri-hostrelay-is-hostrelay-cmdline-loop0.txt"},
+    {"anchor": "    while end1 < cmdline.len() && cmdline[end1] != 0 {", "file": "proofs/asagiri-hostrelay-is-hostrelay-cmdline-loop1.txt"},
+    {"anchor": "    while k < HOSTRELAY.len() {", "file": "proofs/asagiri-hostrelay-is-hostrelay-cmdline-loop2.txt"},
+    {"anchor": "        if cmdline[start1 + k] != HOSTRELAY[k] {", "file": "proofs/asagiri-hostrelay-is-hostrelay-cmdline-mismatch.txt"},
+    {"anchor": "    true", "file": "proofs/asagiri-hostrelay-is-hostrelay-cmdline-match.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-empty-argv0", "before": "if end0 == 0 || end0 == cmdline.len()", "after": "if end0 == cmdline.len()"},
+    {"name": "accept-single-field", "before": "if end0 == 0 || end0 == cmdline.len()", "after": "if end0 == 0"},
+    {"name": "prefix-match", "before": "if end1 - start1 != HOSTRELAY.len()", "after": "if end1 - start1 < HOSTRELAY.len()"},
+    {"name": "skip-a-letter", "before": "        k += 1;", "after": "        k += 2;"},
+    {"name": "argv1-from-the-nul", "before": "let start1 = end0 + 1;", "after": "let start1 = end0;"},
+    {"name": "wrong-word", "before": "b'l', b'a', b'y'", "after": "b'l', b'a', b'x'"},
+    {"name": "accept-on-mismatch", "before": "            return false;\n        }\n        k += 1;", "after": "            return true;\n        }\n        k += 1;"},
+    {"name": "reviewer-skip-first-letter", "before": "let mut k = 0;", "after": "let mut k = 1;"},
+    {"name": "reviewer-longer-last-arg", "before": "if end1 - start1 != HOSTRELAY.len() {", "after": "if end1 - start1 != HOSTRELAY.len() && end1 < cmdline.len() {"}
+  ],
+  "retired_tests": []
+}

@@ -6,6 +6,11 @@
 
 use std::path::Path;
 
+// By path, so that the guest agent's `#[path]` mount of this file finds it too.
+#[path = "sysfs/is_usb_device.rs"]
+mod is_usb_device;
+use is_usb_device::is_usb_device;
+
 /// One node a container can be given with `--device` (or, for a network
 /// interface, its name), and what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,13 +81,6 @@ fn walk(dir: &Path, parent: &str, depth: u32, out: &mut Vec<Node>) {
     }
 }
 
-/// `1-2` or `1-2.3`: a USB device, not one of its interfaces (`1-2:1.0`).
-fn is_usb_device(name: &str) -> bool {
-    let mut p = name.splitn(2, '-');
-    let (Some(bus), Some(rest)) = (p.next(), p.next()) else { return false };
-    !bus.is_empty() && bus.bytes().all(|b| b.is_ascii_digit()) && !rest.contains(':') && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-}
-
 /// What a container most likely wants first.
 fn rank(what: &str) -> u8 {
     match what {
@@ -144,11 +142,5 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn tells_devices_from_interfaces() {
-        assert!(is_usb_device("1-2") && is_usb_device("3-1.4.2"));
-        assert!(!is_usb_device("1-2:1.0") && !is_usb_device("usb1") && !is_usb_device("net"));
     }
 }

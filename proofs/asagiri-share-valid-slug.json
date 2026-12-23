@@ -1,0 +1,56 @@
+{
+  "summary": "valid_slug accepts a byte string exactly when it is 1 to 64 bytes long and every byte is a-z, 0-9, '-', '_' or '.', for every input: upper case, '/', spaces and non-ASCII bytes are refused.",
+  "source": "crates/asagiri/src/share/valid_slug.rs",
+  "signature": "pub(super) fn valid_slug(s: &[u8]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < s.len() {",
+      "file": "proofs/asagiri-share-valid-slug-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "empty-accepted",
+      "before": "s.is_empty() || s.len() > 64",
+      "after": "s.len() > 64"
+    },
+    {
+      "name": "sixty-five-accepted",
+      "before": "s.len() > 64",
+      "after": "s.len() > 65"
+    },
+    {
+      "name": "upper-case-accepted",
+      "before": "b'a'..=b'z' | b'0'",
+      "after": "b'A'..=b'z' | b'0'"
+    },
+    {
+      "name": "slash-accepted",
+      "before": "b'-' | b'_' | b'.'",
+      "after": "b'-' | b'_' | b'.' | b'/'"
+    },
+    {
+      "name": "every-other-byte-checked",
+      "before": "i += 1;",
+      "after": "i += 2;"
+    },
+    {
+      "name": "review-first-byte-unchecked",
+      "before": "let mut i = 0;",
+      "after": "let mut i = 1;"
+    },
+    {
+      "name": "review-sixty-four-refused",
+      "before": "    true\n}",
+      "after": "    s.len() < 64\n}"
+    }
+  ],
+  "retired_tests": []
+}

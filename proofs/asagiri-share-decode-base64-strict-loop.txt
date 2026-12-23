@@ -1,0 +1,15 @@
+    while i < bytes.len()
+        invariant
+            0 <= i <= bytes@.len(),
+            i % 4 == 0,
+            bytes@.len() % 4 == 0,
+            bytes@.len() > 0,
+            dec(bytes@) == prepend(out@, dec(bytes@.subrange(i as int, bytes@.len() as int))),
+            forall|x: u8| value.requires((x,)),
+            forall|x: u8, r: Option<u8>| value.ensures((x,), r) ==> r == digit_value(x),
+            dec(bytes@) is None ==> !canonical(bytes@),
+        decreases bytes@.len() - i,
+    {
+        proof {
+            lemma_dec_first(bytes@.subrange(i as int, bytes@.len() as int));
+        }

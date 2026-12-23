@@ -57,7 +57,10 @@ pub(in super::super) fn restore_rootfs(name: &str, layers: asagiri_proto::StrLis
         sys::check(libc::chdir(c"/".as_ptr()) as _, "enter writable layer")?;
     }
     let root = Path::new("/");
-    super::changeset::visit(&mut input, super::changeset::ArchiveKind::WritableLayer, |_, _, _, member| layers::untar(member, root).map(drop))?;
+    super::changeset::visit(&mut input, super::changeset::ArchiveKind::WritableLayer, |_, _, _, member| {
+        // This root has no /proc to ask, and a device left out would be a file lost.
+        layers::untar_in(member, root, || false).map(drop)
+    })?;
     restore_metadata(&mut input)?;
     layers::sync_tree(root)?;
     // SAFETY: both names are fixed components of the still-open receiver directory.

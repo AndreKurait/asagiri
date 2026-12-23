@@ -1,0 +1,26 @@
+{
+  "summary": "For every set of requested cgroup limits, a swap request is refused exactly when it is positive and has no memory limit or one above it; otherwise each file gets max for zero (no limit) and the number otherwise, the swap allowance is unlimited for a negative request, as much as memory for zero and the request minus memory (never underflowing) for a positive one, the CPU period defaults to 100000 and the weight to 100 and is clamped to 1..=10000.",
+  "source": "crates/asagiri-init/src/linux/cgroup/limit_values.rs",
+  "signature": "pub(super) fn limit_values(memory_max: u64, memory_swap: i64, cpu_quota: u64, cpu_period: u32, cpu_weight: u32, pids_max: u32) -> Option<LimitValues> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {"name": "swap-below-memory-accepted", "before": "(memory_swap as u64) < memory_max", "after": "(memory_swap as u64) < memory_max - 1"},
+    {"name": "swap-without-memory-accepted", "before": "memory_max == 0 || (memory_swap", "after": "false || (memory_swap"},
+    {"name": "swap-is-the-total", "before": "Limit::Value(memory_swap as u64 - memory_max)", "after": "Limit::Value(memory_swap as u64)"},
+    {"name": "zero-swap-unlimited", "before": "else if memory_swap == 0 { Limit::Value(memory_max) }", "after": "else if memory_swap == 0 { Limit::Max }"},
+    {"name": "negative-swap-limited", "before": "if memory_swap < 0 ||", "after": "if memory_swap < -1 ||"},
+    {"name": "period-default-wrong", "before": "{ 100_000 } else", "after": "{ 10_000 } else"},
+    {"name": "weight-unclamped", "before": "cpu_weight.clamp(1, 10_000)", "after": "cpu_weight"},
+    {"name": "weight-default-wrong", "before": "if cpu_weight == 0 { 100 }", "after": "if cpu_weight == 0 { 1 }"},
+    {"name": "zero-pids-is-zero", "before": "if pids_max == 0 { Limit::Max }", "after": "if pids_max == 1 { Limit::Max }"},
+    {"name": "zero-quota-is-zero", "before": "if cpu_quota == 0 { Limit::Max } else { Limit::Value(cpu_quota) }", "after": "if cpu_quota == 0 { Limit::Value(0) } else { Limit::Value(cpu_quota) }"},
+    {"name": "swap-equal-to-memory-refused", "before": "(memory_swap as u64) < memory_max", "after": "(memory_swap as u64) <= memory_max"},
+    {"name": "pids-truncated", "before": "Limit::Value(pids_max as u64)", "after": "Limit::Value(pids_max as u16 as u64)"}
+  ],
+  "retired_tests": []
+}

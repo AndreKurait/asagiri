@@ -1,0 +1,6 @@
+            let ghost rest = trimmed(s@.subrange(line as int + key@.len(), end as int));
+            while value.len() >= 2 && value[value.len() - 2] == b'k' && value[value.len() - 1] == b'B'
+                invariant
+                    without_kb(value@) == without_kb(rest),
+                decreases value@.len(),
+            {

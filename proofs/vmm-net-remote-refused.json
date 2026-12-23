@@ -1,0 +1,19 @@
+{
+  "summary": "The NAT refuses exactly 0/8, 127/8, 169.254/16, 224.0.0.0 and up, 198.19.248.254 and the VM's 192.168.64.0/24 apart from the gateway 192.168.64.1, and allows every other IPv4 address.",
+  "source": "crates/asagiri-vmm/src/hvf/net/remote_refused.rs",
+  "signature": "pub(super) fn remote_refused(ip: [u8; 4]) -> bool {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "multicast-boundary-off-by-one", "before": "ip[0] >= 224", "after": "ip[0] > 224"},
+    {"name": "loopback-allowed", "before": "|| ip[0] == 127\n", "after": "|| ip[0] == 126\n"},
+    {"name": "metadata-allowed", "before": "(ip[0] == 169 && ip[1] == 254)", "after": "(ip[0] == 169 && ip[1] == 253)"},
+    {"name": "host-docker-internal-allowed", "before": "ip == [198, 19, 248, 254]", "after": "ip == [198, 19, 248, 253]"},
+    {"name": "gateway-refused", "before": "ip[2] == GW_IP[2] && ip != GW_IP)", "after": "ip[2] == GW_IP[2])"},
+    {"name": "subnet-by-two-octets", "before": "ip[1] == GW_IP[1] && ip[2] == GW_IP[2]", "after": "ip[1] == GW_IP[1]"},
+    {"name": "wrong-gateway", "before": "GW_IP: [u8; 4] = [192, 168, 64, 1]", "after": "GW_IP: [u8; 4] = [192, 168, 64, 2]"},
+    {"name": "link-local-widened", "before": "(ip[0] == 169 && ip[1] == 254)", "after": "(ip[0] == 169 || ip[1] == 254)"},
+    {"name": "private-ten-refused", "before": "|| ip[0] >= 224\n", "after": "|| ip[0] >= 224 || ip[0] == 10\n"}
+  ],
+  "retired_tests": []
+}

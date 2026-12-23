@@ -100,8 +100,8 @@ fn answer(q: &[u8]) -> Option<Vec<u8>> {
     }
     let qtype = u16::from_be_bytes([*q.get(i)?, *q.get(i + 1)?]);
     let question = q.get(12..i + 4)?;
-    let name = labels.join(".");
-    let ours = name == SUFFIX || name.ends_with(&format!(".{SUFFIX}"));
+    // Compared label by label: one wire label "x.asagiri.local" is not under it.
+    let ours = labels.ends_with(&SUFFIX.split('.').map(str::to_owned).collect::<Vec<_>>());
     let a = ours && qtype == 1;
     let mut r = Vec::with_capacity(question.len() + 28);
     r.extend_from_slice(&q[0..2]);
@@ -136,7 +136,7 @@ pub fn installed() -> bool {
 /// script is what malware droppers do, and Defender quarantined a
 /// asagiri-win.exe that carried it (Trojan:Win32/Bearfoos.A!ml).
 pub fn install(on: bool) -> io::Result<()> {
-    let script = crate::setup::verified("asagiri-admin.ps1")?;
+    let script = crate::setup::VerifiedScript::open("asagiri-admin.ps1")?;
     let mut args = vec!["-Dns", "-Suffix", SUFFIX];
     if !on {
         args.push("-Off");
@@ -174,5 +174,17 @@ mod tests {
         let other = super::answer(&query("example.com", 1)).unwrap();
         assert_eq!(other[3] & 0x0f, 5);
         assert!(super::answer(&query("evil.asagiri.local.example.com", 1)).unwrap()[3] & 0x0f == 5);
+    }
+
+    #[test]
+    fn a_label_holding_dots_is_not_under_asagiri_local() {
+        // One 15-byte label, "x.asagiri.local": a name of the root, so REFUSED.
+        let mut q = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 15];
+        q.extend_from_slice(b"x.asagiri.local");
+        q.extend_from_slice(&[0, 0, 1, 0, 1]);
+        let r = super::answer(&q).unwrap();
+        assert_eq!((r[3] & 0x0f, u16::from_be_bytes([r[6], r[7]])), (5, 0));
+        // The suffix itself, in two labels, is still answered.
+        assert_eq!(super::answer(&query("Asagiri.Local", 1)).unwrap()[3] & 0x0f, 0);
     }
 }

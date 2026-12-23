@@ -1,0 +1,12 @@
+    while index < n
+        invariant
+            n == name_len(host@),
+            1 <= n <= 253,
+            n <= host@.len(),
+            ends_ci(host@, n as int, local_suffix()) || ends_ci(host@, n as int, localhost_suffix()),
+            0 <= index <= n,
+            label == run(host@, index as int),
+            label <= 63,
+            forall|t: int| 0 <= t < index ==> #[trigger] byte_ok(host@, t),
+        decreases n - index,
+    {

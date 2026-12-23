@@ -1,0 +1,4 @@
+    let mut p_len = parent.len();
+    proof {
+        assert(parent@.subrange(0, p_len as int) =~= parent@);
+    }

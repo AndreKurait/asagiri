@@ -1,0 +1,7 @@
+                while at < name.len() && other[at] == name[at]
+                    invariant
+                        0 <= at <= name@.len(),
+                        other@.len() == name@.len(),
+                        forall|k: int| 0 <= k < at ==> #[trigger] other@[k] == name@[k],
+                    decreases name@.len() - at,
+                {

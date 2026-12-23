@@ -1,0 +1,17 @@
+{
+  "summary": "A connection whose bridge keeps dying gives up exactly when it has waited more than 9.5 s (BRIDGE_WAIT 10 s less one BRIDGE_RETRY 500 ms), for every wait a Duration can hold; the wait is twenty retries.",
+  "source": "crates/asagiri-win/src/serve/gave_up.rs",
+  "signature": "pub(super) fn gave_up_ns(waited_ns: u128) -> bool {",
+  "minimum_verified": 4,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "gives-up-at-the-edge", "before": "BRIDGE_WAIT_MS as u128 * 1_000_000\n", "after": "BRIDGE_WAIT_MS as u128 * 1_000_000 - 1\n"},
+    {"name": "retry-not-counted", "before": "waited_ns + BRIDGE_RETRY_MS as u128 * 1_000_000 >", "after": "waited_ns >"},
+    {"name": "wrong-unit", "before": "BRIDGE_RETRY_MS as u128 * 1_000_000 >", "after": "BRIDGE_RETRY_MS as u128 * 1_000 >"},
+    {"name": "shorter-wait", "before": "BRIDGE_WAIT_MS: u64 = 10_000", "after": "BRIDGE_WAIT_MS: u64 = 1_000"},
+    {"name": "slower-retry", "before": "BRIDGE_RETRY_MS: u64 = 500", "after": "BRIDGE_RETRY_MS: u64 = 5_000"},
+    {"name": "rev-at-the-limit", "before": "1_000_000 > BRIDGE_WAIT_MS", "after": "1_000_000 >= BRIDGE_WAIT_MS"},
+    {"name": "rev-millisecond-truncation", "before": "waited_ns + BRIDGE_RETRY_MS", "after": "waited_ns / 1_000_000 * 1_000_000 + BRIDGE_RETRY_MS"}
+  ],
+  "retired_tests": []
+}

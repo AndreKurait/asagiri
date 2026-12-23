@@ -1,0 +1,35 @@
+            proof {
+                let upto = fallback@.subrange(0, j as int);
+                let next = fallback@.subrange(0, j as int + 1);
+                assert forall|x: [u8; 4]| #[trigger] next.contains(x) <==> (upto.contains(x) || x == ip) by {
+                    if next.contains(x) {
+                        let w = choose|w: int| 0 <= w < next.len() && next[w] == x;
+                        if w < j {
+                            assert(upto[w] == x);
+                        }
+                    }
+                    if x == ip {
+                        assert(next[j as int] == x);
+                    }
+                    if upto.contains(x) {
+                        let w = choose|w: int| 0 <= w < upto.len() && upto[w] == x;
+                        assert(next[w] == x);
+                    }
+                }
+                assert forall|x: [u8; 4]| #[trigger] out@.contains(x) <==> (before.contains(x) || x == ip) by {
+                    if out@.contains(x) {
+                        let w = choose|w: int| 0 <= w < out@.len() && out@[w] == x;
+                        if w < before.len() {
+                            assert(before[w] == x);
+                        }
+                    }
+                    if before.contains(x) {
+                        let w = choose|w: int| 0 <= w < before.len() && before[w] == x;
+                        assert(out@[w] == x);
+                    }
+                    if x == ip && !listed {
+                        assert(out@[before.len() as int] == x);
+                    }
+                }
+            }
+            j += 1;

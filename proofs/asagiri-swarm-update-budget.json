@@ -1,0 +1,20 @@
+{
+  "summary": "A rolling update may replace no slot while inactive or paused, any number for Parallelism 0, and otherwise Parallelism minus the tasks in flight (floored at 0) only once nothing is in flight past the monitor and delay (saturating) or no new task has run yet.",
+  "source": "crates/asagiri/src/daemon/swarm/update_budget.rs",
+  "signature": "pub(super) fn update_budget(active: bool, parallelism: u64, in_flight: u64, now: u64, last_new: u64, monitor: u64, update_delay: u64) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "paused-still-budgets", "before": "    if !active {\n        0", "after": "    if !active {\n        1"},
+    {"name": "zero-parallelism-blocks", "before": "        u64::MAX\n", "after": "        0\n"},
+    {"name": "ignore-in-flight", "before": "in_flight == 0 && now", "after": "now"},
+    {"name": "skip-delay", "before": ".saturating_add(update_delay)", "after": ""},
+    {"name": "early-by-one", "before": "now >= last_new", "after": "now + 1 >= last_new"},
+    {"name": "unchecked-sum", "before": "last_new.saturating_add(monitor)", "after": "(last_new + monitor)"},
+    {"name": "unchecked-budget", "before": "parallelism.saturating_sub(in_flight)", "after": "parallelism - in_flight"},
+    {"name": "first-batch-waits", "before": " || last_new == 0", "after": ""},
+    {"name": "budget-ignores-in-flight", "before": "parallelism.saturating_sub(in_flight)", "after": "parallelism"},
+    {"name": "parallelism-one-unlimited", "before": "} else if parallelism == 0 {", "after": "} else if parallelism <= 1 {"}
+  ],
+  "retired_tests": []
+}

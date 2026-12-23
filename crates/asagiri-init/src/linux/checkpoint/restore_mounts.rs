@@ -54,7 +54,7 @@ pub(super) fn external_mounts(containers: &Path, id: &str, pid: libc::pid_t, nam
 }
 
 fn verify_target(root: BorrowedFd<'_>, target: &Path, backing: &Path, directory: bool) -> io::Result<File> {
-    let mounted = File::from(inroot::lookup(root, target)?.fd);
+    let mounted = File::from(inroot::lookup(root, target)?);
     let actual = mounted.metadata()?;
     let expected = fs::symlink_metadata(backing)?;
     let expected_type = if directory { expected.is_dir() } else { expected.is_file() };

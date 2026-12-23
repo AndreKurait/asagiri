@@ -1,0 +1,54 @@
+{
+  "summary": "The VZ memory target is the saturated working set in bytes plus the ceiling above the saturated MemTotal in bytes (nothing when the ceiling is lower), saturating at u64::MAX, and only the working set when either sample is zero.",
+  "source": "crates/asagiri/src/daemon/balloon/working_set_target.rs",
+  "signature": "pub fn working_set_target(working_kib: u64, total_kib: u64, ceiling: u64) -> u64 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "kib-as-bytes",
+      "before": "working_kib.saturating_mul(1024)",
+      "after": "working_kib.saturating_mul(1000)"
+    },
+    {
+      "name": "total-ignored-when-zero",
+      "before": "working == 0 || total_kib == 0",
+      "after": "working == 0"
+    },
+    {
+      "name": "zero-working-gets-extra",
+      "before": "if working == 0 || total_kib == 0",
+      "after": "if total_kib == 0"
+    },
+    {
+      "name": "total-in-kib",
+      "before": "ceiling.saturating_sub(total_kib.saturating_mul(1024))",
+      "after": "ceiling.saturating_sub(total_kib)"
+    },
+    {
+      "name": "extra-dropped",
+      "before": "working.saturating_add(ceiling",
+      "after": "working.saturating_add(0 * ceiling"
+    },
+    {
+      "name": "review-extra-wraps",
+      "before": "ceiling.saturating_sub(total_kib",
+      "after": "ceiling.wrapping_sub(total_kib"
+    },
+    {
+      "name": "review-sum-wraps",
+      "before": "working.saturating_add(",
+      "after": "working.wrapping_add("
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::balloon::tests::vz_target_accounts_for_pages_outside_linux_memtotal",
+      "covered_by": "ensures working_bytes != 0 && total_kib != 0 ==> result == saturate(working_bytes + outside_total) (the ordinary sum), total_kib == 0 ==> result == working_bytes, working_bytes == 0 ==> result == 0, and total_kib * 1024 >= ceiling ==> result == working_bytes (total_kib = u64::MAX); the same four calls are witnesses in main"
+    }
+  ]
+}

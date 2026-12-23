@@ -1,0 +1,12 @@
+        if !known {
+            proof {
+                assert(views(now@)[k as int] == now@[k as int]@);
+                assert(now@[k as int]@ != hub());
+                assert(!views(seen@).contains(now@[k as int]@)) by {
+                    if views(seen@).contains(now@[k as int]@) {
+                        let t = choose|t: int| 0 <= t < views(seen@).len() && views(seen@)[t] == now@[k as int]@;
+                        assert(seen@[t]@ == now@[k as int]@);
+                    }
+                }
+                views_push(seen@, now@[k as int]);
+            }

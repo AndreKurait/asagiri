@@ -1,0 +1,16 @@
+    loop
+        invariant_except_break
+            find_last_at(url@, authority as int, end as int) == find_last_at(url@, authority as int, at as int),
+        invariant
+            authority <= at <= end <= url@.len(),
+            authority == colon + 3,
+            find_sep(url@, 0) == colon as int,
+            find_end(url@, authority as int) == end as int,
+            forall|k: int| authority <= k < end ==> !ends_authority(#[trigger] url@[k]),
+        ensures
+            authority <= at < end,
+            url@[at as int] == b'@',
+            find_last_at(url@, authority as int, end as int) == at as int,
+        decreases at - authority,
+    {
+        if at == authority {

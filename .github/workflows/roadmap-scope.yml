@@ -3,7 +3,9 @@ on:
   workflow_call:
     outputs:
       roadmap_only:
-        description: The pull request changes only the implementation roadmap
+        # Named for its first use: true when every changed path is documentation
+        # (DOCS in scripts/ci/change-scope.py), such as the implementation roadmap.
+        description: The pull request changes only documentation that no build or test reads
         value: ${{ jobs.scope.outputs.roadmap_only }}
       locale_only:
         description: The pull request changes only desktop locale JSON files
@@ -15,7 +17,7 @@ jobs:
     name: Check changed paths
     runs-on: ubuntu-slim
     outputs:
-      roadmap_only: ${{ steps.diff.outputs.roadmap_only }}
+      roadmap_only: ${{ steps.diff.outputs.docs_only }}
       locale_only: ${{ steps.diff.outputs.locale_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,15 +27,4 @@ jobs:
           fetch-depth: 2
       - id: diff
         if: github.event_name == 'pull_request'
-        run: |
-          python3 - <<'PYTHON'
-          import os, re, subprocess
-          paths = subprocess.check_output(['git', 'diff', '--name-only', '--no-renames', '-z', 'HEAD^1', 'HEAD'])
-          if paths == b'docs/implementation-roadmap.md\0':
-              with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-                  print('roadmap_only=true', file=out)
-          files = paths.split(b'\0')[:-1]
-          if files and all(re.fullmatch(rb'crates/asagiri/src/ui/lang/[A-Za-z0-9_-]+\.json', path) for path in files):
-              with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-                  print('locale_only=true', file=out)
-          PYTHON
+        run: python3 scripts/ci/change-scope.py

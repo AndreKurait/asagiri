@@ -1,0 +1,15 @@
+    let mut index = 0;
+    proof {
+        assert(bytes@ == utf8(raw));
+    }
+    while index < bytes.len()
+        invariant
+            bytes@ == utf8(raw),
+            1 <= bytes@.len() <= 512,
+            bytes@[0] == 0x2fu8,
+            0 <= index <= bytes@.len(),
+            forall|i: int| 0 <= i < index ==> !control(#[trigger] bytes@[i]),
+            forall|i: int| i < index ==> !dot_segment_at(bytes@, i),
+            has_segment == exists|i: int| 0 <= i < index && #[trigger] bytes@[i] != 0x2fu8,
+        decreases bytes@.len() - index,
+    {

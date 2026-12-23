@@ -43,12 +43,17 @@ claim multi-platform image loading.
 
 ## Windows WSL2 worker discovery
 
-On Windows x64 with Asagiri v0.1.15, the bundled Windows Buildx v0.38.1
-can fail before it reads the Dockerfile with `listing workers` and
-`RST_STREAM ... PROTOCOL_ERROR`. The stock Windows Buildx v0.39.1 also
-failed this check. To build against the installed Linux engine, open its
-WSL distribution from PowerShell with `wsl.exe -d asagiri -u root`.
-Inside that shell, install the Alpine client tools and select the engine socket:
+Windows Buildx v0.38.1 and the stock v0.39.1 could fail on the Asagiri named
+pipe before reading the Dockerfile, with `listing workers` and
+`RST_STREAM ... PROTOCOL_ERROR`. Since PR #497 (merge `9d828a0c`, first in
+v0.1.14-dev.329 and stable v0.1.16), the bundled Windows Buildx is built from
+pinned v0.38.1 with a valid gRPC authority on the pipe
+(`scripts/windows-buildx.py`, for x64 and Arm64). Other Windows Buildx
+clients can still fail this way.
+
+As a fallback, build from inside the engine's WSL distribution. Open it from
+PowerShell with `wsl.exe -d asagiri -u root`, install the Alpine client tools
+and select the engine socket:
 
 ```sh
 apk add --no-cache docker-cli docker-cli-buildx
@@ -63,10 +68,9 @@ docker buildx build --builder default --load -t example .
 docker image inspect example --format '{{.Id}}'
 ```
 
-This uses the installed engine's image store. The Linux client completed a
-scratch build and loaded the resulting image on Windows Server 2025 with WSL2.
-See [issue #100](https://github.com/AndreKurait/asagiri/issues/100) for the
-Windows client fix and qualification results.
+This uses the installed engine's image store. See
+[issue #100](https://github.com/AndreKurait/asagiri/issues/100) for the
+qualification runs.
 
 ## Platforms and image loading
 
@@ -98,9 +102,10 @@ variants share the same tag. The tag identifies the selected image. Buildx
 The local mirror serves locally created names. For a tag pulled from a
 registry, BuildKit resolves that registry's current platform information;
 Asagiri's cached single-platform image is not substituted for the registry's
-complete manifest. Digest requests match the manifest bytes the mirror
-actually serves, which can differ from the original registry manifest.
-Keep this distinction in mind when diagnosing an offline `FROM` failure.
+complete manifest. For a digest-pinned `FROM`, the mirror can serve a
+cached registry manifest or index from its original bytes when the repository
+owns the digest and the bytes match it. Locally created images use the digest
+of the manifest Asagiri generates.
 
 ## Verification
 
@@ -111,7 +116,16 @@ tar output, concurrent Bake targets, host-gateway, a real running-build
 cancellation, and builder migration with exact preference restoration.
 Protocol tests cover unknown protobuf fields, legacy and current exporters,
 session ownership, bounded frames, socket pinning and incomplete streams.
-Native Mac VM and Windows WSL execution remain separate verification gaps.
+Issue #100 records the Docker-driver suite passing on physical Apple Silicon
+with the published dev.329 package and stable v0.1.15, and the published
+dev.329 and stable v0.1.16 Windows x64 MSIs building through the named pipe
+on Windows Server 2025 with WSL 2
+([dev.329 run](https://github.com/AndreKurait/asagiri/actions/runs/45584300055),
+[v0.1.16 run](https://github.com/AndreKurait/asagiri/actions/runs/46095319058/job/140825208368)).
+Not verified: native Windows on Arm with a working WSL 2 VM (the hosted Arm
+runner has no usable virtualization), and a cold first build where the
+BuildKit image is not cached yet and its pull is slow. Those Mac runs used a
+locally tagged base image, not a cold public tag.
 
 `tests/buildx-bootstrap.py` checks a locally tagged base image and a remote
 base exported for the other architecture, including the resulting ELF

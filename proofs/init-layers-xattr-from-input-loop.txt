@@ -1,0 +1,8 @@
+    while index < TRUSTED.len()
+        invariant
+            0 <= index <= 8,
+            name@.len() >= 8,
+            TRUSTED@ == trusted(),
+            forall|i: int| 0 <= i < index ==> #[trigger] name@[i] == trusted()[i],
+        decreases 8 - index,
+    {

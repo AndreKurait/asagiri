@@ -1,0 +1,72 @@
+{
+  "summary": "A .wslconfig size is read as its decimal digits times its unit (T, G, M, K or bytes) in MiB, and as no size when the digits are empty, not all ASCII digits, the number or the size does not fit in u64, or the unit is unknown.",
+  "source": "crates/asagiri-win/src/wslconfig/size_mib.rs",
+  "signature": "pub(super) fn size_mib(digits: &[u8], unit: &[u8]) -> Option<u64> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < digits.len() {",
+      "file": "proofs/win-wslconfig-mib-loop.txt"
+    },
+    {
+      "anchor": "        let digit = match digits[index] {",
+      "file": "proofs/win-wslconfig-mib-digit.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "old-terabytes-shift-wraps",
+      "before": "b'T' => n.checked_mul(1_048_576),",
+      "after": "b'T' => Some(n << 20),"
+    },
+    {
+      "name": "old-gigabytes-shift-wraps",
+      "before": "b'G' => n.checked_mul(1024),",
+      "after": "b'G' => Some(n << 10),"
+    },
+    {
+      "name": "empty-is-zero",
+      "before": "    if digits.is_empty() {\n        return None;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "kilobytes-as-mebibytes",
+      "before": "Some(n / 1024)",
+      "after": "Some(n)"
+    },
+    {
+      "name": "bytes-as-kilobytes",
+      "before": "Some(n / 1_048_576)",
+      "after": "Some(n / 1024)"
+    },
+    {
+      "name": "longer-unit-uses-first-letter",
+      "before": "unit.len() != 1",
+      "after": "unit.len() == 0"
+    },
+    {
+      "name": "hex-digit",
+      "before": "byte @ b'0'..=b'9' => byte - b'0'",
+      "after": "byte @ b'0'..=b'A' => byte - b'0'"
+    },
+    {
+      "name": "review-hex-number",
+      "before": "n.checked_mul(10)?",
+      "after": "n.checked_mul(16)?"
+    },
+    {
+      "name": "review-last-digit-wraps",
+      "before": "n.checked_mul(10)?.checked_add(digit as u64)?",
+      "after": "n.checked_mul(10)?.wrapping_add(digit as u64)"
+    }
+  ],
+  "retired_tests": []
+}

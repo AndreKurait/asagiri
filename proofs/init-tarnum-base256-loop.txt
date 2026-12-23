@@ -1,0 +1,44 @@
+    proof {
+        lemma_p256_7();
+        assert(be(Seq::<u8>::empty()) == 0);
+        if field@.len() == 8 {
+            let m = (field@[0] - 128) as u8;
+            assert(digits(field@, 1) =~= seq![m]);
+            assert(seq![m].drop_last() =~= Seq::<u8>::empty());
+            assert(be(seq![m]) == m as int);
+            assert(p256(0) == 1);
+        } else {
+            assert(digits(field@, field@.len() - 8) =~= Seq::<u8>::empty());
+        }
+    }
+    while index < field.len()
+        invariant
+            field@.len() >= 8,
+            field@[0] & 0x80 != 0,
+            (if field@.len() == 8 { 1int } else { field@.len() - 8 }) <= index <= field@.len(),
+            n as int == be(digits(field@, index as int)),
+            digits(field@, index as int).len() == index - (if field@.len() == 8 { 0int } else { field@.len() - 8 }),
+            field@.len() == 8 ==> n < 128 * p256((index - 1) as nat),
+            p256(7) == 0x100000000000000,
+        decreases field@.len() - index,
+    {
+        proof {
+            let d = digits(field@, index as int);
+            let d2 = digits(field@, index + 1);
+            assert(d2.drop_last() =~= d);
+            assert(d2.last() == field@[index as int]);
+            lemma_be_below(d);
+            lemma_p256_grows(d.len(), 7);
+            lemma_p256_7();
+            if field@.len() == 8 {
+                assert(d2[0] == (field@[0] - 128) as u8);
+                let f0 = field@[0];
+                assert(f0 >= 128) by (bit_vector)
+                    requires f0 & 0x80 != 0;
+                lemma_be_below_half(d2);
+            }
+            let b = field[index as int];
+            assert(n < 0x100000000000000);
+            assert((n << 8) | (b as u64) == n * 256 + b as u64) by (bit_vector)
+                requires n < 0x100000000000000u64;
+        }

@@ -1,0 +1,6 @@
+        proof {
+            if slash != 0 {
+                assert(namespaced_at(repo@, slash as int));
+            }
+        }
+        Some(slash != 0)

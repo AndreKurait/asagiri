@@ -1,0 +1,62 @@
+{
+  "summary": "For every relative name, the whiteout name is the name with .wh. inserted just after its last slash (in front of the whole name when it has none), four bytes longer and otherwise unchanged.",
+  "source": "crates/asagiri-init/src/linux/copy/whiteout_rel.rs",
+  "signature": "pub(super) fn whiteout_rel(rel: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while split > 0 && rel[split - 1] != b'/' {",
+      "file": "proofs/init-copy-whiteout-rel-loop.txt"
+    },
+    {
+      "anchor": "    let mut out = Vec::new();",
+      "file": "proofs/init-copy-whiteout-rel-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "first-slash",
+      "before": "let mut split = rel.len();",
+      "after": "let mut split = if rel.is_empty() { 0 } else { 1 };"
+    },
+    {
+      "name": "slash-dropped",
+      "before": "out.extend_from_slice(&rel[..split]);",
+      "after": "out.extend_from_slice(&rel[..split - if split > 0 { 1 } else { 0 }]);"
+    },
+    {
+      "name": "whiteout-after-name",
+      "before": "    out.extend_from_slice(&WHITEOUT);\n    out.extend_from_slice(&rel[split..]);",
+      "after": "    out.extend_from_slice(&rel[split..]);\n    out.extend_from_slice(&WHITEOUT);"
+    },
+    {
+      "name": "wrong-prefix",
+      "before": "b'.', b'w', b'h', b'.'",
+      "after": "b'.', b'w', b'h', b'_'"
+    },
+    {
+      "name": "name-dropped",
+      "before": "&rel[split..]",
+      "after": "&rel[rel.len()..]"
+    },
+    {
+      "name": "parent-truncated",
+      "before": "&rel[..split]",
+      "after": "&rel[..split - split % 2]"
+    },
+    {
+      "name": "prefix-short",
+      "before": "out.extend_from_slice(&WHITEOUT);",
+      "after": "out.extend_from_slice(&WHITEOUT[..3]);"
+    }
+  ],
+  "retired_tests": []
+}

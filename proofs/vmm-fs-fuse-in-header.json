@@ -1,0 +1,20 @@
+{
+  "summary": "A FUSE request is decoded exactly when its 40-byte header is present, and the opcode, unique, nodeid, uid and gid are the little-endian values at offsets 4, 8, 16, 24 and 28; no input can index out of bounds or overflow.",
+  "source": "crates/asagiri-vmm/src/hvf/fs/fuse_in_header.rs",
+  "signature": "pub(super) fn fuse_in_header(req: &[u8]) -> Option<FuseInHeader> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed", "precondition not met: index in bounds for this access"],
+  "mutants": [
+    {"name": "short-header-read", "before": "if req.len() < FUSE_IN_HEADER_LEN {", "after": "if req.len() < 32 {"},
+    {"name": "full-header-refused", "before": "if req.len() < FUSE_IN_HEADER_LEN {", "after": "if req.len() <= FUSE_IN_HEADER_LEN {"},
+    {"name": "header-length", "before": "FUSE_IN_HEADER_LEN: usize = 40", "after": "FUSE_IN_HEADER_LEN: usize = 32"},
+    {"name": "opcode-from-length-field", "before": "opcode: req[4] as u32 + req[5] as u32 * 0x100 + req[6] as u32 * 0x1_0000 + req[7] as u32 * 0x100_0000", "after": "opcode: req[0] as u32 + req[1] as u32 * 0x100 + req[2] as u32 * 0x1_0000 + req[3] as u32 * 0x100_0000"},
+    {"name": "uid-is-gid", "before": "uid: req[24] as u32 + req[25] as u32 * 0x100 + req[26] as u32 * 0x1_0000 + req[27] as u32 * 0x100_0000", "after": "uid: req[28] as u32 + req[29] as u32 * 0x100 + req[30] as u32 * 0x1_0000 + req[31] as u32 * 0x100_0000"},
+    {"name": "unique-top-byte-dropped", "before": "+ req[15] as u64 * 0x100_0000_0000_0000,", "after": ","},
+    {"name": "nodeid-byte-weight", "before": "+ req[17] as u64 * 0x100\n", "after": "+ req[17] as u64 * 0x1_0000\n"},
+    {"name": "gid-big-endian-pair", "before": "gid: req[28] as u32 + req[29] as u32 * 0x100", "after": "gid: req[29] as u32 + req[28] as u32 * 0x100"},
+    {"name": "nodeid-low-byte-from-unique", "before": "nodeid: req[16] as u64", "after": "nodeid: req[8] as u64"},
+    {"name": "uid-high-byte-from-padding", "before": "req[27] as u32 * 0x100_0000", "after": "req[32] as u32 * 0x100_0000"}
+  ],
+  "retired_tests": []
+}

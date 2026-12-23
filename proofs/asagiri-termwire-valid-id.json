@@ -1,0 +1,67 @@
+{
+  "summary": "A terminal session name from the page is accepted exactly when it is 1 to 16 bytes, each an ASCII letter or digit.",
+  "source": "crates/asagiri/src/ui/termwire/valid_id_bytes.rs",
+  "signature": "pub(super) fn valid_id_bytes(id: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < id.len() {",
+      "file": "proofs/asagiri-termwire-valid-id-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "id.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "length-off-by-one",
+      "before": "id.len() > 16",
+      "after": "id.len() > 17"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'0'..=b'9'",
+      "after": "b'/'..=b'9'"
+    },
+    {
+      "name": "accept-at",
+      "before": "b'A'..=b'Z'",
+      "after": "b'@'..=b'Z'"
+    },
+    {
+      "name": "accept-backtick",
+      "before": "b'a'..=b'z'",
+      "after": "b'`'..=b'z'"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "review-refuse-sixteen",
+      "before": "id.len() > 16",
+      "after": "id.len() >= 16"
+    },
+    {
+      "name": "review-bad-byte-accepts",
+      "before": "            return false;\n        }\n        index += 1;",
+      "after": "            return true;\n        }\n        index += 1;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::termwire::tests::a_page_cant_name_a_session_that_isnt_plain",
+      "covered_by": "ensures result == (1 <= len <= 16 && every byte alnum) for valid_id_bytes, which termwire::valid_id calls on id.as_bytes(): t12 is accepted; empty, ../x, a b and 17 bytes are rejected"
+    }
+  ]
+}

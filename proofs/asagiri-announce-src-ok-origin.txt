@@ -1,0 +1,16 @@
+    proof {
+        lemma_slash_from(t@, h as int);
+        assert(slash_from(t@, h as int) == h);
+        assert(h as int == slash_from(t@, p as int));
+        if h <= s@.len() && forall|j: int| 0 <= j < h ==> s@[j] == #[trigger] t@[j] {
+            assert(s@.subrange(0, h as int) =~= t@.subrange(0, h as int));
+        }
+        if h <= s@.len() && s@.subrange(0, h as int) == t@.subrange(0, h as int) {
+            assert(forall|j: int| 0 <= j < h ==> s@[j] == #[trigger] t@[j]) by {
+                assert forall|j: int| 0 <= j < h implies s@[j] == #[trigger] t@[j] by {
+                    assert(s@.subrange(0, h as int)[j] == t@.subrange(0, h as int)[j]);
+                }
+            }
+        }
+    }
+    // `src`: that origin, `/`, then the path.

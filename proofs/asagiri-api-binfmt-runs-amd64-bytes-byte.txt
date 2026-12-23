@@ -1,0 +1,4 @@
+            // On to the next byte of the candidate line.
+            proof {
+                assert(matched == fits(rule@, start as int, k as int));
+            }

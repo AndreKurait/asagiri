@@ -1,0 +1,9 @@
+    while index < names.len()
+        invariant
+            distro == Some(name),
+            listed == Some(names),
+            call_requires_if_listed(name@, names@, test_failed, alive),
+            0 <= index <= names@.len(),
+            forall|k: int| 0 <= k < index ==> (#[trigger] names@[k])@ != name@,
+        decreases names@.len() - index,
+    {

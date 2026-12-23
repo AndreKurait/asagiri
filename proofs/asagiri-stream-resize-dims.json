@@ -1,0 +1,39 @@
+{
+  "summary": "A resize message's height and width are kept exactly when both fit in u16, and the message is refused, never truncated, when either is larger, for every pair of u64.",
+  "source": "crates/asagiri/src/daemon/cri/stream/resize_dims.rs",
+  "signature": "pub(super) fn resize_dims(height: u64, width: u64) -> Option<(u16, u16)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "mutants": [
+    {
+      "name": "old-truncating-height",
+      "before": "u16::try_from(height).ok()?",
+      "after": "Some(height as u16)?"
+    },
+    {
+      "name": "old-truncating-width",
+      "before": "u16::try_from(width).ok()?",
+      "after": "Some(width as u16)?"
+    },
+    {
+      "name": "swapped",
+      "before": "Some((u16::try_from(height).ok()?, u16::try_from(width).ok()?))",
+      "after": "Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))"
+    },
+    {
+      "name": "height-saturated-not-refused",
+      "before": "u16::try_from(height).ok()?",
+      "after": "Some(u16::try_from(height).ok().unwrap_or(u16::MAX))?"
+    },
+    {
+      "name": "width-read-from-height",
+      "before": "u16::try_from(width).ok()?",
+      "after": "u16::try_from(height).ok()?"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,4 @@
+            // It would end the guest's line early.
+            proof {
+                assert(bad_byte(path@[index as int]));
+            }

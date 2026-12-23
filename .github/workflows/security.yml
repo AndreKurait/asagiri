@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check ${{ matrix.checks }}
 
@@ -111,9 +111,13 @@ jobs:
           python3 tests/ci-macos-package.py
           python3 tests/ci-performance.py
           python3 tests/ci-pages.py
+          python3 -m unittest discover -s scripts/ci -p 'test_page_scan.py'
+          python3 tests/ci-change-scope.py
+          python3 tests/ci-windows-defender.py
+          python3 tests/port-upstream.py
       - name: Audit workflows with zizmor
         if: ${{ !cancelled() }}
-        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           advanced-security: false
 

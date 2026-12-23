@@ -71,7 +71,7 @@ fn kernel_input(images: &Path, id: u32, output: &mut File) -> io::Result<()> {
 pub(super) fn capture(images: &Path) -> io::Result<()> {
     let streams: stdio::CheckpointStdio = receive::manifest(&images.join(stdio::MANIFEST))?;
     if let Some(stdin) = streams.stdin {
-        let mut data = File::create_new(images.join("stdin.bin"))?;
+        let mut data = super::create_private(&images.join("stdin.bin"))?;
         kernel_input(images, stdin.get(), &mut data)?;
         if let Some(path) = std::env::var_os("ASAGIRI_CHECKPOINT_REPLAY_FILE") {
             let mut replay = File::open(path)?;

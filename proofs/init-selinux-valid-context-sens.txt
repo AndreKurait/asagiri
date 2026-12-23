@@ -1,0 +1,6 @@
+        while i < colon
+            invariant
+                half_lo + 1 <= i <= colon,
+                digits(b@, half_lo + 1, i as int),
+            decreases colon - i,
+        {

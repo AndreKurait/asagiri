@@ -19,13 +19,14 @@ use std::time::{Duration, Instant};
 #[cfg(any(windows, test))]
 pub(crate) const POLL: Duration = Duration::from_millis(100);
 
+/// Whether the current thread is inside a cancellable pull.
 #[cfg(any(windows, test))]
 pub(crate) fn active() -> bool {
     CURRENT.with(|c| c.borrow().is_some())
 }
 
-#[cfg(any(windows, test))]
-pub(crate) fn cancelled() -> bool {
+/// Whether the pull this thread works for, if one, has been cancelled.
+pub(crate) fn current_cancelled() -> bool {
     CURRENT.with(|c| c.borrow().as_ref().is_some_and(Cancel::is_cancelled))
 }
 
@@ -121,12 +122,10 @@ pub(crate) fn watch(stream: &Arc<TcpStream>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(windows))]
     use std::io::Read;
     use std::net::TcpListener;
 
     #[test]
-    #[cfg(not(windows))]
     fn cancel_ends_a_read_that_is_waiting() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
@@ -140,7 +139,23 @@ mod tests {
                 let _on = cancel.enter();
                 watch(&client).unwrap();
                 let started = Instant::now();
-                let n = (&*client).read(&mut [0u8; 16]).unwrap_or(0);
+                // The transport reads nonblocking under a cancellable pull on
+                // Windows (blocking Winsock reads ignore a cross-thread
+                // shutdown). A raw read must still end promptly once the
+                // switch flips, so poll the switch like await_input does.
+                let n = if cfg!(windows) {
+                    client.set_nonblocking(true).unwrap();
+                    loop {
+                        match (&*client).read(&mut [0u8; 16]) {
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock && !cancel.is_cancelled() => {
+                                std::thread::sleep(Duration::from_millis(50));
+                            }
+                            res => break res.unwrap_or(0),
+                        }
+                    }
+                } else {
+                    (&*client).read(&mut [0u8; 16]).unwrap_or(0)
+                };
                 (n, started.elapsed())
             })
         };
@@ -160,21 +175,21 @@ mod tests {
         let client = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
         let (a, b) = (Cancel::new(), Cancel::new());
         a.cancel();
-        assert!(!active() && !cancelled());
+        assert!(!active() && !current_cancelled());
         assert!(watch(&client).is_ok(), "no pull entered");
         {
             let _on = b.enter();
-            assert!(active() && !cancelled());
+            assert!(active() && !current_cancelled());
             assert!(watch(&client).is_ok());
             {
                 let _inner = a.enter();
-                assert!(active() && cancelled());
+                assert!(active() && current_cancelled());
                 assert!(watch(&client).is_err());
             }
-            assert!(active() && !cancelled());
+            assert!(active() && !current_cancelled());
             assert!(watch(&client).is_ok(), "back to b");
         }
-        assert!(!active() && !cancelled());
+        assert!(!active() && !current_cancelled());
         assert!(watch(&client).is_ok());
     }
 

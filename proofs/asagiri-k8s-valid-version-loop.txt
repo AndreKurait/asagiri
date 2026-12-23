@@ -1,0 +1,11 @@
+    while index < bytes.len()
+        invariant
+            bytes@ == vstd::utf8::encode_utf8(tag@),
+            1 <= bytes@.len() <= 128,
+            alnum(bytes@[0]),
+            0 <= index <= bytes@.len(),
+            forall|i: int| 0 <= i < index ==> tag_byte(#[trigger] bytes@[i]),
+            forall|i: int| #![trigger bytes@[i]] 0 < i < index ==> !double_dot(bytes@, i),
+            reset == (bytes@.len() == 7 && forall|i: int| 0 <= i < index ==> lower(#[trigger] bytes@[i]) == reset_word()[i]),
+        decreases bytes@.len() - index,
+    {

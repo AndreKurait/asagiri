@@ -24,6 +24,13 @@ mod b64;
 // Windows includes this module by path from asagiri-win.
 #[path = "logins/config.rs"]
 mod config;
+#[path = "logins/plain_registry_key.rs"]
+mod plain_registry_key;
+#[path = "logins/valid_helper.rs"]
+mod valid_helper;
+
+use plain_registry_key::plain_registry_key;
+use valid_helper::valid_helper;
 
 /// Docker Hub's key in config.json and with credential helpers.
 pub const HUB: &str = "https://index.docker.io/v1/";
@@ -89,7 +96,7 @@ fn logo(key: &str) -> Option<[&'static str; 2]> {
 /// A key that can go to a helper's stdin and into a request: a host (and
 /// port), or Docker Hub's URL.
 fn plain_key(key: &str) -> bool {
-    key == HUB || (!key.is_empty() && key.len() <= 253 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]_".contains(&b)))
+    plain_registry_key(key, HUB)
 }
 
 /// The `X-Registry-Auth` header for a sign-in, as the docker CLI sends it:
@@ -216,11 +223,6 @@ fn native_default_helper() -> Option<&'static str> {
         &std::env::var_os("PATH").unwrap_or_default()))
 }
 
-/// A helper name is part of a file name: nothing that could leave the folder.
-fn valid_helper(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !name.starts_with('.')
-}
-
 /// `docker-credential-<name>`: on PATH, else where Docker Desktop, Homebrew
 /// or Asagiri put it (an app started from Finder has a short PATH).
 fn helper_path(name: &str) -> Option<PathBuf> {
@@ -237,9 +239,12 @@ pub(super) fn helper_dirs() -> Vec<PathBuf> {
         v.push(h.join(".asagiri/bin"));
         v.push(h.join("Applications/Docker.app/Contents/Resources/bin"));
     }
-    // Asagiri.app's own.
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).and_then(|e| e.parent().map(|d| d.join("../Resources/bin"))) {
-        v.push(dir);
+    // Asagiri.app's own (or Linux / Nix libexec bundle).
+    if let Some(exe) = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+        && let Some(d) = exe.parent()
+    {
+        v.push(d.join("../Resources/bin"));
+        v.push(d.join("../libexec/asagiri/bin"));
     }
     v
 }

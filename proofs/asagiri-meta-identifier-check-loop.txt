@@ -1,0 +1,10 @@
+    while index < s.len()
+        invariant
+            0 <= index <= s@.len(),
+            1 <= s@.len() <= MAX_IDENTIFIER,
+            after_sep == (index == 0 || sep(s@[index - 1])),
+            index > 0 ==> alnum(s@[0]),
+            forall|i: int| 0 <= i < index ==> alnum(#[trigger] s@[i]) || sep(s@[i]),
+            forall|i: int| 0 <= i && i + 1 < index && sep(#[trigger] s@[i]) ==> alnum(s@[i + 1]),
+        decreases s@.len() - index,
+    {

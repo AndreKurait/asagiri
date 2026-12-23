@@ -1,0 +1,4 @@
+    proof {
+        lemma_high_half_negative(ack.wrapping_sub(base));
+    }
+    let acked = 

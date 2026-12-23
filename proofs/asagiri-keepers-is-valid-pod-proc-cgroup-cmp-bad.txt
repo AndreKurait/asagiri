@@ -1,0 +1,6 @@
+            // Not below the parent.
+            proof {
+                reveal(below_ok);
+                let r = cg@.subrange(start as int, end as int);
+                assert(r.subrange(0, p_len as int)[k as int] != parent@.subrange(0, p_len as int)[k as int]);
+            }

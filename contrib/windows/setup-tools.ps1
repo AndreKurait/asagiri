@@ -25,10 +25,58 @@ trap {
   "ERROR $why"
   exit 1
 }
+# asagiri-forge.exe is a multicall copy of asagiri.exe. `asagiri setup`
+# (ensure_windows_forge_exe) makes it a hard link of it, and Copy-Item onto a
+# hard link of its own source fails ("being used by another process" in
+# Windows PowerShell 5.1), which ended step 4 with "installing the Docker tools
+# failed" (#1293). Remove the destination first so the copy is always fresh.
+# BEGIN Copy-Multicall
+function Copy-Multicall([string]$Source, [string]$Destination) {
+  $srcFull = [IO.Path]::GetFullPath($Source)
+  $dstFull = [IO.Path]::GetFullPath($Destination)
+  if ($srcFull -ieq $dstFull) {
+    throw "Copy-Multicall source and destination are the same path: $dstFull"
+  }
+  $srcItem = Get-Item -LiteralPath $srcFull -Force
+  if ($srcItem.PSIsContainer -or ($srcItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "Copy-Multicall source is not a regular file: $srcFull"
+  }
+  $dstItem = Get-Item -LiteralPath $dstFull -Force -ErrorAction SilentlyContinue
+  if ($null -ne $dstItem) {
+    if ($dstItem.PSIsContainer -or ($dstItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw "Copy-Multicall destination is not a regular file: $dstFull"
+    }
+  }
+  $parent = Split-Path -Parent $dstFull
+  $tmp = Join-Path $parent (".$([IO.Path]::GetFileName($dstFull)).tmp.$PID.$([guid]::NewGuid().ToString('N'))")
+  $clearedRo = $false
+  try {
+    Copy-Item -LiteralPath $srcFull -Destination $tmp -Force
+    if ($null -ne $dstItem) {
+      if ($dstItem.Attributes -band [IO.FileAttributes]::ReadOnly) {
+        $dstItem.Attributes = $dstItem.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+        $clearedRo = $true
+      }
+      [IO.File]::Replace($tmp, $dstFull, [NullString]::Value, $true)
+      $clearedRo = $false
+    } else {
+      [IO.File]::Move($tmp, $dstFull)
+    }
+  } finally {
+    if ($clearedRo) {
+      $cur = Get-Item -LiteralPath $dstFull -Force -ErrorAction SilentlyContinue
+      if ($null -ne $cur) { $cur.Attributes = $cur.Attributes -bor [IO.FileAttributes]::ReadOnly }
+    }
+    if (Test-Path -LiteralPath $tmp) {
+      Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+# END Copy-Multicall
 $dir = Join-Path $env:LOCALAPPDATA "Asagiri"
 $bin = Join-Path $dir "bin"
 $plugins = Join-Path $bin "cli-plugins"
-$dockerConfig = Join-Path $env:USERPROFILE ".docker\config.json"
+$dockerConfig = Join-Path $(if ($env:DOCKER_CONFIG) { $env:DOCKER_CONFIG } else { "$env:USERPROFILE\.docker" }) "config.json"
 New-Item -ItemType Directory -Force $plugins | Out-Null
 # The MSI installs the bundle straight into %LOCALAPPDATA%\Asagiri: nothing to copy then.
 $inPlace = (Resolve-Path $Bundle).Path.TrimEnd('\') -ieq $dir.TrimEnd('\')
@@ -44,6 +92,12 @@ function Install-BundledTool([string]$relativePath) {
 }
 Install-BundledTool "bin\docker.exe"
 Install-BundledTool "bin\asagiri.exe"
+foreach ($alias in "asagiri-forge.exe") {
+  $aliasPath = Join-Path $bin $alias
+  if ((Test-Path -LiteralPath $aliasPath -PathType Leaf) -and
+      (Get-FileHash -LiteralPath $aliasPath).Hash -eq (Get-FileHash -LiteralPath (Join-Path $bin "asagiri.exe")).Hash) { continue }
+  Copy-Multicall (Join-Path $bin "asagiri.exe") $aliasPath
+}
 # Asagiri's bin last on this user's PATH: a docker CLI already installed keeps
 # winning. Through the registry so the value keeps its kind (REG_EXPAND_SZ)
 # and its %USERPROFILE%-style entries; SetEnvironmentVariable would flatten
@@ -65,30 +119,134 @@ $r = [UIntPtr]::Zero
 [Asagiri.Env]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$r) | Out-Null
 "TASK 0"
 
-Install-BundledTool "bin\cli-plugins\docker-compose.exe"
-# Plugins through cliPluginsExtraDirs; the config holds registry logins, so
-# it is merged, and backed up once before Asagiri first changes it.
-$cfg = if (Test-Path $dockerConfig) { Get-Content $dockerConfig -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
-$dirs = @(@($cfg.cliPluginsExtraDirs) | Where-Object { $_ -and $_ -ne $plugins }) + $plugins
-if ((Test-Path $dockerConfig) -and -not (Test-Path "$dockerConfig.before-asagiri")) { Copy-Item $dockerConfig "$dockerConfig.before-asagiri" }
-$cfg | Add-Member -NotePropertyName cliPluginsExtraDirs -NotePropertyValue $dirs -Force
-New-Item -ItemType Directory -Force (Split-Path $dockerConfig) | Out-Null
-# UTF-8 without a BOM: Set-Content -Encoding utf8 writes one in Windows
-# PowerShell, and docker then rejects the whole file, logins included.
-[IO.File]::WriteAllText($dockerConfig, ($cfg | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding $false))
 $docker = Join-Path $bin "docker.exe"
+Install-BundledTool "bin\cli-plugins\docker-compose.exe"
+"TASK 1"
+
+Install-BundledTool "bin\cli-plugins\docker-buildx.exe"
+# Link or copy Asagiri's CLI plugins into ~/.docker/cli-plugins only when no
+# non-Asagiri plugin of that name is already installed (such as Docker Desktop's
+# in Program Files\Docker\cli-plugins), and strip any legacy Asagiri entry from
+# cliPluginsExtraDirs without rewriting untouched config.json (#1138).
+$extraDirs = @()
+if (Test-Path $dockerConfig) {
+  $cfg = Get-Content $dockerConfig -Raw | ConvertFrom-Json
+  if ($null -ne $cfg.cliPluginsExtraDirs) {
+    $kept = @(@($cfg.cliPluginsExtraDirs) | Where-Object { $_ -and $_ -notmatch '[/\\]Asagiri(-Dev)?([/\\]bin)?[/\\]cli-plugins[/\\]?$' })
+    $extraDirs = $kept
+    if ($kept.Count -ne @($cfg.cliPluginsExtraDirs).Count) {
+      if (-not (Test-Path "$dockerConfig.before-asagiri")) { Copy-Item $dockerConfig "$dockerConfig.before-asagiri" }
+      if ($kept.Count) { $cfg | Add-Member -NotePropertyName cliPluginsExtraDirs -NotePropertyValue $kept -Force }
+      else { $cfg.PSObject.Properties.Remove("cliPluginsExtraDirs") }
+      [IO.File]::WriteAllText($dockerConfig, ($cfg | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding $false))
+    }
+  }
+}
+$sysDirs = @($extraDirs) + @(
+  $(if ($env:ProgramData) { Join-Path $env:ProgramData "Docker\cli-plugins" }),
+  $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "Docker\cli-plugins" })
+) | Where-Object { $_ }
+$dockerDir = Split-Path $dockerConfig
+$userPlugins = Join-Path $dockerDir "cli-plugins"
+$stampsFile = Join-Path $dockerDir ".asagiri-cli-plugins.json"
+$epochTicks = 621355968000000000L
+function Get-AsagiriPluginStamp([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  $fi = Get-Item -LiteralPath $Path -Force
+  $unixTicks = $fi.LastWriteTimeUtc.Ticks - $epochTicks
+  if ($unixTicks -lt 0) { return $null }
+  [ordered]@{
+    size = [int64]$fi.Length
+    mtime_sec = [int64]($unixTicks / 10000000L)
+    mtime_nsec = [int64](($unixTicks % 10000000L) * 100L)
+  }
+}
+function Test-AsagiriPluginOurs([string]$Dst, [string]$Src, $SavedStamp) {
+  if (-not (Test-Path -LiteralPath $Dst -PathType Leaf)) { return $false }
+  $cur = Get-AsagiriPluginStamp $Dst
+  if ($null -ne $SavedStamp -and $null -ne $cur -and
+      [int64]$SavedStamp.size -eq $cur.size -and
+      [int64]$SavedStamp.mtime_sec -eq $cur.mtime_sec -and
+      [int64]$SavedStamp.mtime_nsec -eq $cur.mtime_nsec) { return $true }
+  if (-not (Test-Path -LiteralPath $Src -PathType Leaf)) { return $false }
+  if ((Get-Item -LiteralPath $Dst -Force).Length -ne (Get-Item -LiteralPath $Src -Force).Length) { return $false }
+  (Get-FileHash -LiteralPath $Dst -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $Src -Algorithm SHA256).Hash
+}
+$stamps = [ordered]@{}
+if (Test-Path -LiteralPath $stampsFile -PathType Leaf) {
+  try {
+    $rawStamps = Get-Content -LiteralPath $stampsFile -Raw | ConvertFrom-Json
+    foreach ($p in $rawStamps.PSObject.Properties) {
+      if ($null -ne $p.Value.size -and $null -ne $p.Value.mtime_sec -and $null -ne $p.Value.mtime_nsec) {
+        $stamps[$p.Name] = [ordered]@{
+          size = [int64]$p.Value.size
+          mtime_sec = [int64]$p.Value.mtime_sec
+          mtime_nsec = [int64]$p.Value.mtime_nsec
+        }
+      }
+    }
+  } catch {}
+}
+$removedOurs = $false
+foreach ($name in @("docker-compose.exe", "docker-buildx.exe")) {
+  $src = Join-Path $plugins $name
+  $dst = Join-Path $userPlugins $name
+  $dstExists = Test-Path -LiteralPath $dst -PathType Leaf
+  $dstOurs = $dstExists -and (Test-AsagiriPluginOurs $dst $src $stamps[$name])
+  if ($dstExists -and -not $dstOurs) {
+    $stamps.Remove($name)
+    # Kept only if docker can run it: one it can't (cut short, for another CPU)
+    # hides every other copy, and `docker buildx` is then no command (Kiri-1517).
+    if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { continue }
+    Docker ($name -replace '^docker-|\.exe$') version | Out-Null
+    if ($LASTEXITCODE -eq 0) { continue }
+    $bak = "$dst.before-asagiri"
+    if (Test-Path -LiteralPath $bak) {
+      $i = 1
+      while (Test-Path -LiteralPath "$bak.$i") { $i++ }
+      $bak = "$bak.$i"
+    }
+    Move-Item -LiteralPath $dst -Destination $bak
+    $dstExists = $false
+  }
+  $elsewhere = $sysDirs | ForEach-Object { Join-Path $_ $name } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+  if ($elsewhere) {
+    if ($dstOurs) { Remove-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue; $removedOurs = $true }
+    $stamps.Remove($name)
+    continue
+  }
+  if (-not $dstExists -or ((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash)) {
+    New-Item -ItemType Directory -Force $userPlugins | Out-Null
+    try { New-Item -ItemType HardLink -Path $dst -Target $src -ErrorAction Stop | Out-Null }
+    catch { Copy-Item -LiteralPath $src -Destination $dst -Force }
+  }
+  $s = Get-AsagiriPluginStamp $dst
+  if ($null -ne $s) { $stamps[$name] = $s }
+}
+if ($stamps.Count -gt 0) {
+  New-Item -ItemType Directory -Force $dockerDir | Out-Null
+  [IO.File]::WriteAllText($stampsFile, ($stamps | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding $false))
+} else {
+  Remove-Item -LiteralPath $stampsFile -Force -ErrorAction SilentlyContinue
+  if ($removedOurs -and (Test-Path -LiteralPath $userPlugins -PathType Container) -and @(Get-ChildItem -LiteralPath $userPlugins -Force).Count -eq 0) {
+    Remove-Item -LiteralPath $userPlugins -Force -ErrorAction SilentlyContinue
+  }
+}
 $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 $out = (& $docker context ls 2>&1 | ForEach-Object { "$_" }) -join "`n"
 $ErrorActionPreference = $prev
 if ($out -match "Error parsing config") { throw "docker cannot read $dockerConfig after Asagiri changed it (the backup is $dockerConfig.before-asagiri): $out" }
-"TASK 1"
-
-Install-BundledTool "bin\cli-plugins\docker-buildx.exe"
 "TASK 2"
 
+# Removing the current context resets the saved one to default: put it back
+# after. Read from the file, as DOCKER_CONTEXT and DOCKER_HOST change what
+# `docker context show` says.
+$saved = Join-Path $(if ($env:DOCKER_CONFIG) { $env:DOCKER_CONFIG } else { "$env:USERPROFILE\.docker" }) "config.json"
+$was = if (Test-Path -LiteralPath $saved) { try { (Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json).currentContext } catch { $null } }
 Docker context rm -f asagiri | Out-Null
 $out = Docker context create asagiri --description "Asagiri (WSL2)" --docker "host=$Pipe"
 if ($LASTEXITCODE -ne 0) { throw "could not create the asagiri docker context: $out" }
+if ($was) { Docker context use $was | Out-Null }
 Docker buildx inspect asagiri-build | Out-Null
 if ($LASTEXITCODE -ne 0) {
   $out = Docker buildx create --name asagiri-build --driver docker-container --driver-opt default-load=true asagiri

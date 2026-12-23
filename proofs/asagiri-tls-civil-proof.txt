@@ -1,0 +1,25 @@
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    proof {
+        lemma_year_of_era(doe as int);
+        lemma_month_day(doy as int);
+        assert(0 <= yoe <= 399);
+        assert(0 <= doy <= 365);
+        assert(0 <= mp <= 11);
+        assert(1 <= d <= 31);
+        assert(1 <= m <= 12);
+        let y = yoe + era * 400 + (m <= 2) as i64;
+        let y1 = if m <= 2 { y - 1 } else { y as int };
+        assert(y1 == yoe + era * 400);
+        assert(y1 / 400 == era as int);
+        assert(y1 - (y1 / 400) * 400 == yoe as int);
+        let mp2 = if m > 2 { m - 3 } else { m + 9 };
+        assert(mp2 == mp as int);
+        assert((153 * mp + 2) / 5 + d - 1 == doy as int);
+        if m == 2 && d == 29 {
+            assert(doy == 365);
+            assert(leap(yoe + 1));
+            assert(y == yoe + 1 + 400 * era);
+            lemma_leap_shift(yoe + 1, era as int);
+            assert(leap(y as int));
+        }
+    }

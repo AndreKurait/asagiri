@@ -1,0 +1,9 @@
+    loop
+        invariant
+            s@.len() <= 253,
+            0 <= start <= s@.len(),
+            label_start(s@, start as int),
+            LOCALHOST@ == localhost(),
+            forall|i: int| 0 <= i < start && #[trigger] label_start(s@, i) ==> next_dot(s@, i) < s@.len() && valid_label(s@.subrange(i, next_dot(s@, i))),
+        decreases s@.len() - start,
+    {

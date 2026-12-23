@@ -1,0 +1,22 @@
+            // A word with the key: the last one so far.
+            proof {
+                if keyed {
+                    assert(b@.subrange(start as int, start + 13) =~= key()) by {
+                        assert forall|m: int| 0 <= m < 13 implies b@.subrange(start as int, start + 13)[m] == key()[m] by {
+                            assert(b@[start + m] == key()[m]);
+                        }
+                    }
+                    assert(key_word(b@, start as int, index as int));
+                } else {
+                    assert forall|j2: int| !#[trigger] key_word(b@, start as int, j2) by {
+                        if key_word(b@, start as int, j2) {
+                            lemma_word_end(b@, start as int, index as int, j2);
+                        }
+                    }
+                }
+                assert forall|i2: int, j2: int| start < i2 < index implies !#[trigger] key_word(b@, i2, j2) by {
+                    if key_word(b@, i2, j2) {
+                        assert(!ws(b@[i2 - 1]));
+                    }
+                }
+            }

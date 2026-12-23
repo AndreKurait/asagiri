@@ -1,0 +1,5 @@
+                // A fourth field, a sign or any other byte.
+                proof {
+                    assert(decimal(line@, start, index as int + 1) is None);
+                    lemma_rejected_stays(line@, start, index as int + 1, line@.len() as int);
+                }

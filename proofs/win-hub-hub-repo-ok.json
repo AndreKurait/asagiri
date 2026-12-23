@@ -1,0 +1,72 @@
+{
+  "summary": "A Docker Hub repository name is accepted exactly when it is nonempty, does not start with '-', has no '..', and every byte is an ASCII letter, digit or one of _ . - /.",
+  "source": "crates/asagiri-win/src/hub/hub_repo_ok.rs",
+  "signature": "pub(super) fn hub_repo_ok(repo: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < repo.len() {",
+      "file": "proofs/win-hub-hub-repo-ok-loop.txt"
+    },
+    {
+      "anchor": "            return false;\n        }\n        index += 1;",
+      "file": "proofs/win-hub-hub-repo-ok-pair.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-empty",
+      "before": "repo.is_empty() || ",
+      "after": ""
+    },
+    {
+      "name": "accept-leading-dash",
+      "before": " || repo[0] == b'-'",
+      "after": " || repo[0] == b'+'"
+    },
+    {
+      "name": "accept-colon",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "accept-dot-pair",
+      "before": "&& repo[index + 1] == b'.'",
+      "after": "&& repo[index + 1] == b'/'"
+    },
+    {
+      "name": "dot-pair-at-end-missed",
+      "before": "index + 1 < repo.len() && repo[index + 1]",
+      "after": "index + 2 < repo.len() && repo[index + 1]"
+    },
+    {
+      "name": "skip-the-first-byte",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    },
+    {
+      "name": "bad-byte-accepts",
+      "before": "            return false;\n        }\n        if b == b'.'",
+      "after": "            return true;\n        }\n        if b == b'.'"
+    },
+    {
+      "name": "dash-checked-at-the-end",
+      "before": "repo[0] == b'-'",
+      "after": "repo[repo.len() - 1] == b'-'"
+    },
+    {
+      "name": "accept-high-bytes",
+      "before": "b'a'..=b'z' | b'_'",
+      "after": "b'a'..=b'\\xff' | b'_'"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,6 @@
+            // One key read.
+            proof {
+                assert(key_byte(value@.subrange(start as int, i as int)) == Some(byte));
+                let ghost before = sequence@;
+                assert(before.push(byte) =~= before + seq![byte]);
+            }

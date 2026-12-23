@@ -1,0 +1,85 @@
+{
+  "summary": "A disk usage line is accepted exactly when it is l, c or v, a space, a name without spaces, a space and a decimal u64 with one optional leading +, as split(' ') and str::parse::<u64> accepted it, giving that kind, the name's end and the exact value.",
+  "source": "crates/asagiri/src/daemon/ops/usage_line.rs",
+  "signature": "pub(super) fn usage_line(line: &[u8]) -> Option<(Kind, usize, u64)> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while end < line.len() && line[end] != b' ' {",
+      "file": "proofs/asagiri-ops-usage-line-name.txt"
+    },
+    {
+      "anchor": "    let mut value = 0u64;",
+      "file": "proofs/asagiri-ops-usage-line-start.txt"
+    },
+    {
+      "anchor": "    while index < line.len() {",
+      "file": "proofs/asagiri-ops-usage-line-digits.txt"
+    },
+    {
+      "anchor": "                // A fourth field, a sign or any other byte.",
+      "file": "proofs/asagiri-ops-usage-line-invalid.txt"
+    },
+    {
+      "anchor": "            // Past u64::MAX: no later digit brings it back.",
+      "file": "proofs/asagiri-ops-usage-line-overflow.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "kind-without-space",
+      "before": "line[1] != b' '",
+      "after": "line[1] == b'x'"
+    },
+    {
+      "name": "volumes-as-containers",
+      "before": "b'v' => Kind::Volume",
+      "after": "b'v' => Kind::Container"
+    },
+    {
+      "name": "minus-for-plus",
+      "before": "line[index] == b'+'",
+      "after": "line[index] == b'-'"
+    },
+    {
+      "name": "empty-size-is-zero",
+      "before": "if index >= line.len() {",
+      "after": "if index > line.len() {"
+    },
+    {
+      "name": "overflow-ignored",
+      "before": "if next > u64::MAX as u128 {",
+      "after": "if next > u128::MAX - 10 {"
+    },
+    {
+      "name": "colon-is-a-digit",
+      "before": "b'0'..=b'9' => (byte - b'0') as u128",
+      "after": "b'0'..=b':' => (byte - b'0') as u128"
+    },
+    {
+      "name": "name-runs-to-the-end",
+      "before": "let mut index = end + 1;",
+      "after": "let mut index = end;"
+    },
+    {
+      "name": "reviewer-uppercase-container",
+      "before": "b'c' => Kind::Container",
+      "after": "b'C' => Kind::Container"
+    },
+    {
+      "name": "reviewer-hex-digits",
+      "before": "value as u128 * 10 + digit",
+      "after": "value as u128 * 16 + digit"
+    }
+  ],
+  "retired_tests": []
+}

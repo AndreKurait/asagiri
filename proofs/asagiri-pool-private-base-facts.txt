@@ -1,0 +1,6 @@
+    proof {
+        let s = (32 - bits) as u32;
+        mask_facts(ip, s);
+        top_bits(ip, base, s);
+    }
+    if private { Some(base) } else { None }

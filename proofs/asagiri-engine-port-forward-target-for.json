@@ -1,0 +1,59 @@
+{
+  "summary": "Host port forwards target nothing for none and container: modes, 127.0.0.1 for host mode unless the host shares the network namespace, nothing on an internal network, else the container's address unless it is missing or 0.0.0.0.",
+  "source": "crates/asagiri/src/daemon/engine/port_forward_target_for.rs",
+  "signature": "pub(super) fn port_forward_target_for(network_mode: &str, ip: Option<[u8; 4]>, internal: bool, host_shares_netns: bool) -> Option<[u8; 4]> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "mutants": [
+    {
+      "name": "host-on-linux",
+      "before": "if host_shares_netns { None }",
+      "after": "if false { None }"
+    },
+    {
+      "name": "internal-publishes",
+      "before": "    } else if internal {\n        None",
+      "after": "    } else if false {\n        None"
+    },
+    {
+      "name": "forward-to-unspecified",
+      "before": "Some([0, 0, 0, 0]) | None => None",
+      "after": "None => None"
+    },
+    {
+      "name": "short-container-prefix",
+      "before": "m.len() >= 10",
+      "after": "m.len() >= 9"
+    },
+    {
+      "name": "container-prefix-typo",
+      "before": "m[9] == b':'",
+      "after": "m[9] == b'/'"
+    },
+    {
+      "name": "none-forwards",
+      "before": "network_mode == \"none\" ||",
+      "after": "false ||"
+    },
+    {
+      "name": "loopback-typo",
+      "before": "Some([127, 0, 0, 1])",
+      "after": "Some([127, 0, 0, 2])"
+    },
+    {
+      "name": "bridge-to-loopback",
+      "before": "given => given,",
+      "after": "given => Some([127, 0, 0, 1]),"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::engine::leave_first_network_tests::port_forward_target_skips_host_network_only_on_linux",
+      "covered_by": "the test called the cfg(test) wrapper port_forward_target, which passed internal = false: ensures host && host_shares_netns ==> None, host && !host_shares_netns ==> Some(127.0.0.1) whatever ip is, and for other modes with !internal the ip unless None or 0.0.0.0 (bridge, app-net); no_forwards (none, container:abc) ==> None"
+    }
+  ]
+}

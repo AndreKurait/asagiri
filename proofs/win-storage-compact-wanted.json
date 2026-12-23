@@ -1,0 +1,21 @@
+{
+  "summary": "Offline VHDX compaction never runs on a sparse VHDX; otherwise it runs exactly when the post-fstrim allocation exceeds the known in-use size by more than 64 MiB, or, with no in-use size, exactly when fstrim did not shrink the file.",
+  "sources": [
+    {"source": "crates/asagiri-win/src/storage/reclaimable_bytes.rs", "signature": "pub(super) fn reclaimable_bytes(disk_host: Option<u64>, disk_in_use: Option<u64>) -> Option<u64> {", "marker": "reclaimable"},
+    {"source": "crates/asagiri-win/src/storage/compact_wanted.rs", "signature": "pub(super) fn compact_wanted(vhdx_sparse: bool, before: u64, mid: u64, effective_in_use: Option<u64>, reclaimable_bytes: impl Fn(Option<u64>, Option<u64>) -> Option<u64>) -> bool {", "marker": "compact"}
+  ],
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "mutants": [
+    {"name": "sparse-compacted", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "        return false;", "after": "        return true;"},
+    {"name": "sparse-guard-dropped", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "    if vhdx_sparse {", "after": "    if false {"},
+    {"name": "zero-reclaimable-compacts", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "reclaimable > 0", "after": "reclaimable >= 0"},
+    {"name": "unknown-in-use-shrunk-compacts", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "mid >= before", "after": "mid <= before"},
+    {"name": "unknown-in-use-same-skipped", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "mid >= before", "after": "mid > before"},
+    {"name": "measures-before-fstrim", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "reclaimable_bytes(Some(mid), effective_in_use)", "after": "reclaimable_bytes(Some(before), effective_in_use)"},
+    {"name": "threshold-inclusive", "source": "crates/asagiri-win/src/storage/reclaimable_bytes.rs", "before": "diff > RECLAIM_THRESHOLD", "after": "diff >= RECLAIM_THRESHOLD"},
+    {"name": "review-arguments-swapped", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "reclaimable_bytes(Some(mid), effective_in_use)", "after": "reclaimable_bytes(effective_in_use, Some(mid))"},
+    {"name": "review-known-in-use-or-unshrunk", "source": "crates/asagiri-win/src/storage/compact_wanted.rs", "before": "reclaimable > 0,", "after": "reclaimable > 0 || mid >= before,"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,24 @@
+{
+  "summary": "A Linux arm64 guest's open flags become Darwin flags bit for bit: access mode 1 and 2 write-only and read-write, 0 and 3 read-only, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_NONBLOCK, O_DIRECTORY and O_NOFOLLOW each set exactly when the guest set it, and no other Darwin bit (O_SYNC, O_DSYNC, O_DIRECT, O_CLOEXEC and the rest are dropped).",
+  "source": "crates/asagiri-vmm/src/hvf/fs/linux_to_macos_open_flags.rs",
+  "signature": "pub fn linux_to_macos_open_flags(lf: u32) -> i32 {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "annotations": [
+    {"anchor": "    // Every other Linux bit (O_SYNC, O_DSYNC, O_DIRECT, O_LARGEFILE, O_CLOEXEC, O_PATH) is dropped.", "file": "proofs/vmm-fs-linux-to-macos-open-flags-bits.txt"}
+  ],
+  "mutants": [
+    {"name": "write-only-as-read-write", "before": "1 => MACOS_O_WRONLY,", "after": "1 => MACOS_O_RDWR,"},
+    {"name": "reserved-mode-read-write", "before": "_ => MACOS_O_RDONLY,", "after": "_ => MACOS_O_RDWR,"},
+    {"name": "excl-dropped", "before": "if lf & LINUX_O_EXCL != 0 {", "after": "if false {"},
+    {"name": "creat-as-trunc", "before": "{ MACOS_O_CREAT } else", "after": "{ MACOS_O_TRUNC } else"},
+    {"name": "x86-directory-bit", "before": "LINUX_O_DIRECTORY: u32 = 0o40000", "after": "LINUX_O_DIRECTORY: u32 = 0o200000"},
+    {"name": "darwin-excl-value", "before": "MACOS_O_EXCL: i32 = 0x800", "after": "MACOS_O_EXCL: i32 = 0x400"},
+    {"name": "nofollow-always", "before": "if lf & LINUX_O_NOFOLLOW != 0 {", "after": "if true {"},
+    {"name": "reserved-mode-passthrough", "before": "_ => MACOS_O_RDONLY,", "after": "_ => (lf & 3) as i32,"},
+    {"name": "cloexec-bit-leaks", "before": "{ MACOS_O_NOFOLLOW } else { 0 }", "after": "{ MACOS_O_NOFOLLOW } else { 0x1000000 }"}
+  ],
+  "retired_tests": [
+    {"test": "asagiri_vmm::hvf::fs::tests::translates_linux_open_flags", "covered_by": "result & 3i32 == access_mode(lf) (O_RDWR for mode 2), the O_CREAT, O_TRUNC and O_NOFOLLOW clauses; fs.rs checks MACOS_O_* == libc::O_* at compile time; main witnesses this exact input (0o101102 gives 0x702)"}
+  ]
+}

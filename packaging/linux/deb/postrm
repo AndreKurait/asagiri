@@ -6,7 +6,9 @@ case "$1" in
   remove)
     [ -d /run/systemd/system ] && systemctl daemon-reload || true
     # NetworkManager forgets asagiri.conf now rather than at the next boot.
-    nmcli general reload conf >/dev/null 2>&1 || true
+    if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+      nmcli general reload conf >/dev/null 2>&1 || true
+    fi
     echo "Asagiri is removed; its images, containers and volumes stay in /var/lib/asagiri (apt purge asagiri deletes them)"
     ;;
   purge)

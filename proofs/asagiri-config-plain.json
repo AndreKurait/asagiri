@@ -1,0 +1,68 @@
+{
+  "summary": "A CNI plugin type is a plain name exactly when it matches ^[A-Za-z0-9][A-Za-z0-9_.-]*$ over its bytes, so an accepted type is never empty, never starts with a dot, dash or underscore, and holds no slash, backslash, NUL, space or non-ASCII byte.",
+  "source": "crates/asagiri/src/daemon/cni/config/plain.rs",
+  "signature": "pub(super) fn plain(kind: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-config-plain-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "accept-leading-dot",
+      "before": "!matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z')",
+      "after": "!matches!(bytes[0], b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'.')"
+    },
+    {
+      "name": "accept-slash",
+      "before": "b'_' | b'.' | b'-') {",
+      "after": "b'_' | b'.' | b'-' | b'/') {"
+    },
+    {
+      "name": "accept-empty",
+      "before": "if bytes.is_empty() || !matches!",
+      "after": "if bytes.len() > 1 && !matches!"
+    },
+    {
+      "name": "drop-underscore",
+      "before": " | b'_' | b'.' | b'-') {",
+      "after": " | b'.' | b'-') {"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "accept-bad-byte",
+      "before": "            return false;\n        }\n        index",
+      "after": "            return true;\n        }\n        index"
+    },
+    {
+      "name": "accept-brace-in-tail",
+      "before": "b'a'..=b'z' | b'_' | b'.' | b'-') {",
+      "after": "b'a'..=b'{' | b'_' | b'.' | b'-') {"
+    },
+    {
+      "name": "reject-zero-in-tail",
+      "before": "matches!(bytes[index], b'0'..=b'9'",
+      "after": "matches!(bytes[index], b'1'..=b'9'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::cni::config::tests::plugin_types_are_plain_names",
+      "covered_by": "result == plain_name(utf8(kind)) (each of its fifteen literals is also a witness in fn main)"
+    }
+  ]
+}

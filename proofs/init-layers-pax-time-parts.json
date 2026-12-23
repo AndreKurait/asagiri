@@ -1,0 +1,130 @@
+{
+  "summary": "A PAX layer timestamp is read as [+|-]digits[.digits] with an i64 whole part exactly as str::parse::<i64> and pax_node_time's digit loop do, fraction digits past the ninth truncated, and a negative fraction normalized to one second less with nanoseconds in 0..1e9, refusing everything else.",
+  "source": "crates/asagiri-init/src/linux/layers/pax_time_parts.rs",
+  "signature": "pub(super) fn pax_time_parts(value: &[u8]) -> Option<(i64, i32)> {",
+  "minimum_verified": 21,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "precondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while dot < len && value[dot] != b'.' {",
+      "file": "proofs/init-layers-pax-time-parts-dot.txt"
+    },
+    {
+      "anchor": "    // `str::parse::<i64>` of the whole part: an optional sign, then at least",
+      "file": "proofs/init-layers-pax-time-parts-found.txt"
+    },
+    {
+      "anchor": "    while index < dot {",
+      "file": "proofs/init-layers-pax-time-parts-whole.txt"
+    },
+    {
+      "anchor": "        let d = (digit - b'0') as i64;",
+      "file": "proofs/init-layers-pax-time-parts-step.txt"
+    },
+    {
+      "anchor": "    // The fraction: every byte a digit, the first nine counted.",
+      "file": "proofs/init-layers-pax-time-parts-fraction.txt"
+    },
+    {
+      "anchor": "    while index < len {",
+      "file": "proofs/init-layers-pax-time-parts-digits.txt"
+    },
+    {
+      "anchor": "            nanos = nanos * 10 + (digit - b'0') as i32;",
+      "file": "proofs/init-layers-pax-time-parts-count.txt"
+    },
+    {
+      "anchor": "    while counted < 9 {",
+      "file": "proofs/init-layers-pax-time-parts-scale.txt"
+    },
+    {
+      "anchor": "        nanos *= 10;",
+      "file": "proofs/init-layers-pax-time-parts-times.txt"
+    },
+    {
+      "anchor": "    // A negative value keeps a nonnegative nanosecond: one second less.",
+      "file": "proofs/init-layers-pax-time-parts-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "max-plus-one",
+      "before": "d > 7",
+      "after": "d > 8"
+    },
+    {
+      "name": "refuse-min",
+      "before": "d > 8",
+      "after": "d > 7"
+    },
+    {
+      "name": "minus-sign-not-negative",
+      "before": "let negative = value[0] == b'-';",
+      "after": "let negative = false && value[0] == b'-';"
+    },
+    {
+      "name": "plus-refused",
+      "before": "negative || value[0] == b'+'",
+      "after": "negative"
+    },
+    {
+      "name": "empty-whole-is-zero",
+      "before": "    if index == dot {\n        return None;\n    }\n",
+      "after": ""
+    },
+    {
+      "name": "ten-fraction-digits",
+      "before": "index - start < 9",
+      "after": "index - start < 10"
+    },
+    {
+      "name": "fraction-letter-ignored",
+      "before": "        if !matches!(digit, b'0'..=b'9') {\n            return None;\n        }\n        if index - start",
+      "after": "        if index - start"
+    },
+    {
+      "name": "short-fraction-unscaled",
+      "before": "let mut counted = len - start;",
+      "after": "let mut counted = len - start + 1;"
+    },
+    {
+      "name": "no-borrow",
+      "before": "if negative && nanos != 0 {",
+      "after": "if false && negative && nanos != 0 {"
+    },
+    {
+      "name": "min-borrow-wraps",
+      "before": "        if seconds == i64::MIN {\n            return None;\n        }\n",
+      "after": "        if seconds == i64::MIN {\n            return Some((i64::MAX, 0));\n        }\n"
+    },
+    {
+      "name": "borrow-off-by-one",
+      "before": "nanos = 1_000_000_000 - nanos;",
+      "after": "nanos = 999_999_999 - nanos;"
+    },
+    {
+      "name": "fraction-keeps-the-dot",
+      "before": "{ dot + 1 } else { len }",
+      "after": "{ dot } else { len }"
+    },
+    {
+      "name": "reviewer-borrow-from-negative-seconds",
+      "before": "if negative && nanos != 0 {",
+      "after": "if seconds < 0 && nanos != 0 {"
+    },
+    {
+      "name": "reviewer-unsigned-first-digit-skipped",
+      "before": "{ 1 } else { 0 }",
+      "after": "{ 1 } else { 1 }"
+    }
+  ],
+  "retired_tests": []
+}

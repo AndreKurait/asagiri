@@ -1,0 +1,18 @@
+    proof {
+        assert(bytes@.subrange(0, prefix@.len() as int) =~= prefix@);
+        reveal_strlit("https://github.com/AndreKurait/asagiri/releases/");
+        is_ascii_chars_encode_utf8("https://github.com/AndreKurait/asagiri/releases/"@);
+        assert(forall|i: int| 0 <= i < index ==> #[trigger] bytes@[i] < 0x80);
+    }
+    while index < bytes.len()
+        invariant
+            bytes@ == encode_utf8(url@),
+            prefix@ == releases(),
+            bytes@.len() >= prefix@.len(),
+            bytes@.subrange(0, prefix@.len() as int) == prefix@,
+            prefix@.len() <= index <= bytes@.len(),
+            forall|i: int| prefix@.len() <= i < index ==> allowed(#[trigger] bytes@[i]),
+            forall|i: int| 0 <= i < index ==> #[trigger] bytes@[i] < 0x80,
+            forall|i: int| prefix@.len() <= i && i + 1 < index ==> !(#[trigger] bytes@[i] == b'.' && bytes@[i + 1] == b'.'),
+        decreases bytes@.len() - index,
+    {

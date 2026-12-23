@@ -1,0 +1,118 @@
+{
+  "summary": "A host name is one the local authority signs for exactly when, after one trailing dot is dropped, it is 1..=253 bytes, ends in .asagiri.local or .asagiri.localhost in any letter case, and every label is 1..=63 letters, digits or '-' neither starting nor ending with '-'.",
+  "source": "crates/asagiri/src/daemon/tls/ours_bytes.rs",
+  "signature": "pub(super) fn ours_bytes(host: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    // their letters in either case.",
+      "file": "proofs/asagiri-tls-ours-bytes-consts.txt"
+    },
+    {
+      "anchor": "    while local && k < LOCAL.len() {",
+      "file": "proofs/asagiri-tls-ours-bytes-local.txt"
+    },
+    {
+      "anchor": "    while localhost && j < LOCALHOST.len() {",
+      "file": "proofs/asagiri-tls-ours-bytes-localhost.txt"
+    },
+    {
+      "anchor": "    while index < n {",
+      "file": "proofs/asagiri-tls-ours-bytes-labels.txt"
+    },
+    {
+      "anchor": "        let c = host[index];",
+      "file": "proofs/asagiri-tls-ours-bytes-byte.txt"
+    },
+    {
+      "anchor": "    // and does not end with `-`.",
+      "file": "proofs/asagiri-tls-ours-bytes-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "longer-name",
+      "before": "n > 253",
+      "after": "n > 254"
+    },
+    {
+      "name": "keep-the-trailing-dot",
+      "before": "        n -= 1;",
+      "after": "        n -= 0;"
+    },
+    {
+      "name": "case-sensitive-suffix",
+      "before": "local = c == LOCAL[k] || (LOCAL[k] != b'.' && c == LOCAL[k] - 32);",
+      "after": "local = c == LOCAL[k];"
+    },
+    {
+      "name": "bare-suffix",
+      "before": "b'.', b'a', b's', b'a', b'g', b'i', b'r', b'i', b'.', b'l', b'o', b'c', b'a', b'l'];\n\n",
+      "after": "b'a', b's', b'a', b'g', b'i', b'r', b'i', b'.', b'l', b'o', b'c', b'a', b'l', b'l'];\n\n"
+    },
+    {
+      "name": "accept-underscore",
+      "before": "b'0'..=b'9' | b'-')",
+      "after": "b'0'..=b'9' | b'-' | b'_')"
+    },
+    {
+      "name": "leading-dash",
+      "before": " || (c == b'-' && label == 0)",
+      "after": ""
+    },
+    {
+      "name": "trailing-dash",
+      "before": "label == 0 || host[index - 1] == b'-'",
+      "after": "label == 0"
+    },
+    {
+      "name": "empty-label",
+      "before": "if label == 0 || host",
+      "after": "if host"
+    },
+    {
+      "name": "label-of-64",
+      "before": "label == 63",
+      "after": "label == 64"
+    },
+    {
+      "name": "no-suffix-needed",
+      "before": "if !local && !localhost {",
+      "after": "if !local && !localhost && n == 0 {"
+    },
+    {
+      "name": "localhost-case-sensitive",
+      "before": "localhost = c == LOCALHOST[j] || (LOCALHOST[j] != b'.' && c == LOCALHOST[j] - 32);",
+      "after": "localhost = c == LOCALHOST[j];"
+    },
+    {
+      "name": "skip-the-dot-before-local",
+      "before": "    let mut k = 0;",
+      "after": "    let mut k = 1;"
+    },
+    {
+      "name": "label-reset-to-one",
+      "before": "            label = 0;\n",
+      "after": "            label = 1;\n"
+    },
+    {
+      "name": "accept-high-bytes",
+      "before": "b'a'..=b'z' | b'A'",
+      "after": "b'a'..=b'\\xff' | b'A'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::tls::tests::only_asagiri_names",
+      "covered_by": "ensures result == ours(host@) for ours_bytes, which tls::ours calls on host.as_bytes(): myapp.asagiri.local (with and without one trailing dot) and web.shop.asagiri.localhost meet name_len, ends_ci and labels_ok; asagiri.local and example.com and evil.asagiri.local.example.com fail ends_ci; '*', a leading or trailing '-' and '/' fail byte_ok; a second trailing dot fails ends_ci; the 257-byte name fails name_len <= 253"
+    }
+  ]
+}

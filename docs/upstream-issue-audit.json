@@ -77,13 +77,14 @@
       "state": "closed",
       "updated_at": "2026-11-15T23:16:42Z",
       "body_sha256": "70b530b8dcc155cea9464fbc274452f763cbbd998c20c2180b6069c20603a4e4",
-      "disposition": "partial",
-      "reason": "Linux DNS coverage does not reproduce Cisco Umbrella on macOS.",
+      "disposition": "platform-gap",
+      "reason": "Both upstream fixes are in Asagiri main. The guest agent relays a gateway lookup that is refused or unanswered to the host daemon, which asks the Mac's /etc/resolver/<domain> or /etc/resolv.conf servers (Kiri #11), and default-bridge containers name the agent at the bridge gateway, so BuildKit RUN steps keep it (Kiri #12). Recorded in Asagiri #93 (comment 7140792665): v0.1.13 on Apple silicon with the Cisco Secure Client socket filter active resolved names in a default-bridge container and in a BuildKit RUN step. Not verified: Cisco Umbrella DNS protection mode itself (the team has no managed Umbrella organization), and a re-run on a current build. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 93,
         "url": "https://github.com/AndreKurait/asagiri/issues/93"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 30,
@@ -156,13 +157,14 @@
       "state": "closed",
       "updated_at": "2026-11-07T18:09:12Z",
       "body_sha256": "1b1c43f39afce8090d4989f796310e09bbf0020ab76f2a8b8e0b0c8bb22ea8cb",
-      "disposition": "partial",
-      "reason": "Linux packaging and manual Mac activation are qualified for v0.1.13. Native Windows end-user installation and fresh Mac onboarding still need platform execution.",
+      "disposition": "platform-gap",
+      "reason": "Docker Desktop is not needed: Asagiri ships its own docker CLI, Compose and Buildx. Recorded in Asagiri #98: fresh-account Mac onboarding (Apple silicon and Intel), a clean Windows x64 install of the published dev.212 MSI, Mac missing-context recovery, and the Windows dashboard context repair (PR #428). This pull request makes Windows startup builder registration recreate a missing asagiri Docker context on npipe:////./pipe/asagiri without making it current, and leaves a context that points at another engine alone with an error naming it (commit 'Recreate a missing Docker context when Windows registers the builder'). Its unit tests passed on macOS arm64; the Windows code was compiled for x86_64-pc-windows-gnu only and has not run on Windows. Not verified: a Windows on Arm first run with working WSL 2, and a standard-user MSI install on Windows 11. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 98,
         "url": "https://github.com/AndreKurait/asagiri/issues/98"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 48,
@@ -171,8 +173,8 @@
       "updated_at": "2026-11-17T17:20:41Z",
       "body_sha256": "7f373fadfa8e6d847c69d99085b76ec1a2f05bd544515a325b6223d1829a6f0a",
       "disposition": "partial",
-      "reason": "v0.1.13 ships the builder, bind notification and selected seccomp fixes. Full in-app update/restart behavior and Windows C-drive notifications still need native qualification.",
-      "incremental_reviewed_at": "2026-11-16T14:06:34.945124+00:00",
+      "reason": "Each of the four gaps has an Asagiri equivalent. Engine restart after an update: update.rs restart_engine reports success only when the new version answers (a hosted macOS run replaced the serving PID and reported v0.1.16-dev.349, run 46086777980). A plain docker build, host-to-container bind notifications on macOS and on the Windows C drive (dev.349, run 45711832784), and the default seccomp profile (PRs #377 and #542) are recorded in Asagiri #99. This pull request adds a Linux live check that a running --restart always container comes back after an engine restart with the same ID, its writable layer and its named-volume data (scripts/ci/live-tests.sh). It has not run yet: its first result is this pull request's Linux runtime conformance job. Not verified: the automatic signed in-app update (update.rs refuses ad hoc signed installs and requires notarization; the team has no Developer ID or notarization credentials), and Restart engine with a running workload on a native Mac. Native check in docs/native-acceptance-checklist.md.",
+      "incremental_reviewed_at": "2026-12-18",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 99,
@@ -182,16 +184,18 @@
     {
       "number": 49,
       "title": "Built-in builder: Serve Docker's build endpoints (/session, /grpc) so buildx works with its docker driver",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-07T22:18:04Z",
       "body_sha256": "62d66cdc50ec7c264e411a201a73f72c59300bc66f63a4ce186ba690f1e3b24e",
-      "disposition": "partial",
-      "reason": "Asagiri v0.1.13 ships /grpc, /session and /build for Buildx's docker driver, host-gateway and direct image loading. Linux release CI exercises these paths. Native Mac VM and Windows WSL builder qualification remains open.",
+      "disposition": "platform-gap",
+      "reason": "Asagiri serves /grpc and /session for Buildx's docker driver through its own HTTP/2 bridge (daemon/buildkit/mod.rs) and adds the host-gateway worker label; since PR #497 (merge 9d828a0c) the bundled Windows Buildx is built with a valid gRPC authority. Recorded in Asagiri #100: physical Apple silicon (dev.329 and v0.1.15) and the published Windows x64 MSI on Windows Server 2025 WSL 2 (dev.329 and v0.1.16). Not verified: Windows on Arm with working WSL 2 (the hosted windows-11-arm runner cannot create the WSL 2 VM: HCS_E_HYPERV_NOT_INSTALLED), and a cold first build that must pull moby/buildkit before the /grpc upgrade is answered (not reproduced). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 100,
         "url": "https://github.com/AndreKurait/asagiri/issues/100"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18",
+      "closed_at": "2026-12-09T02:36:32Z"
     },
     {
       "number": 50,
@@ -199,13 +203,14 @@
       "state": "closed",
       "updated_at": "2026-11-15T13:21:56Z",
       "body_sha256": "5e17a20761f795020b6e94eae78030cd3aa6fedc59c69f82b22bf9dedd74d901",
-      "disposition": "partial",
-      "reason": "Actual Linux agent crashes recover; native Mac kernel crash/VM recovery remains unverified.",
+      "disposition": "platform-gap",
+      "reason": "Both parts have Asagiri equivalents: the skb_segment fix is guest kernel patch 0004 (Linux 679f6929, the backport Kiri #52 shipped), and always and unless-stopped containers come back after a VM loss without an API request (engine.rs recover_after_vm_loss, PR #490). tests/vm-recovery.py covers real Linux agent crashes; the owner's native Apple silicon recovery regression failed before PR #490 and passed after it (Asagiri #101 comment 7142096780). Not verified: a real guest kernel panic under the original sustained Postgres and Playwright load with the panic text kept in guest-console.log (no reproducer; the guest kernel has no sysrq), and a guest-initiated VM stop on a current build (not run: it would stop the owner's engine). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 101,
         "url": "https://github.com/AndreKurait/asagiri/issues/101"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 57,
@@ -417,16 +422,18 @@
     {
       "number": 93,
       "title": "After long idle / Windows sleep, `docker` fails with \"Kiri is stopped: press Start\" and the bridge is not rebuilt",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T15:18:07Z",
       "body_sha256": "049faa097bc7caac30647454fb7c990b7c76727b0b3fb41e2d96a25fd2a409ce",
       "disposition": "partial",
-      "reason": "Background/window startup and a lost handshaken bridge restore only daemon availability, preserving the persisted engine Stop state. Managed Buildx registration and saved preferences are restored on a separate worker only after an explicit running-state response; stopped, unknown and unavailable engines skip registration. Pure regressions cover explicit wake, a Stop during recovery, serialized startup, failed attempts and bounded retries. Native Windows sleep/wake, WSL disappearance and running-container recovery remain unverified.",
+      "reason": "Background/window startup and a lost handshaken bridge restore only daemon availability, preserving the persisted engine Stop state; managed Buildx registration and saved preferences are restored only after an explicit running-state response. #547 (merge 8a841b9bf, head ae4ee6fd9) adds upstream libracoder/kiri@68ba680 (Kiri-704): the bridge in WSL writes each engine start and its result to asagiri-win.log, and a command that arrives while the engine shuts down says so instead of saying Asagiri is stopped (bridge.rs, daemon/engine.rs). Kiri-713 (a hung bridge is replaced, a dead one retried for up to 10 s) was ported earlier, in ff0a6686. bridge::tests::starts_are_told_to_asagiri_win and daemon::engine::refusal_tests::only_a_stop_says_to_start passed in the full suites at that head: macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not verified: native Windows sleep and resume, WSL disappearance and running-container recovery; the steps are in tests/native-window-regressions.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 111,
         "url": "https://github.com/AndreKurait/asagiri/issues/111"
-      }
+      },
+      "closed_at": "2026-11-23T11:45:07Z",
+      "incremental_reviewed_at": "2026-12-20"
     },
     {
       "number": 94,
@@ -522,13 +529,14 @@
       "state": "open",
       "updated_at": "2026-11-10T13:42:13Z",
       "body_sha256": "f264e57737a3b1349e376ea7afa1debb6dfc9d90274c0c7d54a4b825bd944f7f",
-      "disposition": "partial",
-      "reason": "Linux coverage passes; native Mac/WSL network parity remains a separate check.",
+      "disposition": "platform-gap",
+      "reason": "Kiri #125 is an open upstream proposal with no fix to port. Bridge ICC and MTU options, endpoint metadata, the internal gateway and parentless ipvlan and macvlan networks run in Linux live CI (scripts/ci/live-tests.sh). Recorded in Asagiri #114: v0.1.16 passed 57 scenarios on Apple silicon and on Windows Server 2025 WSL 2 (run 46093793485), and Intel macOS dev.188 passed 53. An explicit -o parent is rejected by design (network.rs, README.md); LAN-attached macvlan or ipvlan would be a separate feature. Not verified: public IPv6 egress from a dual-stack bridge (the Mac has no IPv6 route and the Windows runner failed its own IPv6 control), and Windows on Arm. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 114,
         "url": "https://github.com/AndreKurait/asagiri/issues/114"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 127,
@@ -563,9 +571,9 @@
       "state": "closed",
       "updated_at": "2026-11-16T14:08:45Z",
       "body_sha256": "9f12753a0ef16c765c456823b3d4d45c61e07a85736f0b3138f3b250ce9c0bd4",
-      "disposition": "partial",
-      "reason": "Linux release CI retains the seccomp compiler, default-profile and runc comparison checks. Overlapping-rule semantics, a complete current Docker allowlist audit and broader production proofs remain separate verification work.",
-      "incremental_reviewed_at": "2026-11-16T14:06:34.945124+00:00",
+      "disposition": "automated",
+      "reason": "Custom profiles are compiled in asagiri-init on top of the host-boundary filter, so AF_VSOCK and io_uring stay denied. Overlapping conditional rules give the same errno in either order since PR #542 (commit 765a22d9, merge 41b547ca); tests/seccomp-profiles.py tries both rule orders, and Linux runtime conformance on 41b547ca reported 8 seccomp scenarios passed for busybox and for alpine (run 49367871789). Not exercised with a custom profile: the macOS guest and WSL 2 (same asagiri-init code). No release tag in the team's clone contains 765a22d9. A line-by-line audit of the default profile against Docker's allowlist is separate work, not part of this report.",
+      "incremental_reviewed_at": "2026-12-18",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 115,
@@ -671,13 +679,14 @@
       "state": "closed",
       "updated_at": "2026-11-18T14:09:10Z",
       "body_sha256": "6bb549faea37a4746c5af3adfff7b54bb9399b41946877d3cd5518e014f0903d",
-      "disposition": "partial",
-      "reason": "Ported upstream #208: omit zero HWCAP3/HWCAP4 auxv entries for older Rosetta. Kernel recipes include the patch; actual macOS 15 Rosetta execution remains unverified.",
+      "disposition": "platform-gap",
+      "reason": "Ported Kiri #208 as guest kernel patch 0005 (commit 3e4f1ab1): zero AT_HWCAP3 and AT_HWCAP4 auxv entries are no longer emitted, and tests/e2e.sh asserts that an amd64 container sees no auxv type 29. Recorded in Asagiri #120: amd64 containers ran under Rosetta on macOS 26.7.3 Apple silicon with v0.1.15. The upstream reporter confirmed the identical patch on the same 6.18.58 kernel on macOS 15.8.3 with Kiri 0.2.1. Not verified: a first-party Asagiri run on Apple silicon macOS 15 (no such host; the hosted macOS 15 runner cannot boot guests). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 120,
         "url": "https://github.com/AndreKurait/asagiri/issues/120"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 202,
@@ -685,13 +694,14 @@
       "state": "closed",
       "updated_at": "2026-11-15T12:29:00Z",
       "body_sha256": "401c286ebd8280cdda6fc9d10c4200fb60457678eafbb53e21ab38c912f0bf77",
-      "disposition": "partial",
-      "reason": "USB attachments prevent idle sleep and reconnect by identity while the daemon remains running. Waiting devices are visible and cancelable in API/CLI/UI; reconnect generations and immediate-drop registration are covered by eight passing Mac state tests on 44fab19. Physical ESP32 reset, idle and Mac sleep/wake tests remain unverified; reconnect intent is not persisted across daemon restarts.",
+      "disposition": "platform-gap",
+      "reason": "Both upstream fixes are in main (ports 7a9259f8 of Kiri #212 and a03569ed of Kiri #233): a device that leaves the bus while attached is matched again by vendor, product and serial (or port without a serial) and attached again, and an attached device keeps the VM from idle sleep. The 8 daemon::usb unit tests passed on macOS arm64 with Rust 1.99.1 on 2026-12-18 (usb.rs unchanged from main 41b547ca). Not verified: the tests/usb.sh fake-device run (needs a dev build), and a physical ESP32-S3 idle for 10 minutes or more, reset or reflashed, unplugged and replugged, and across Mac sleep and wake (the team has no USB hardware). Reconnect intent does not survive a daemon restart, as upstream. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 121,
         "url": "https://github.com/AndreKurait/asagiri/issues/121"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 203,
@@ -728,16 +738,18 @@
     {
       "number": 209,
       "title": "Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS)",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-14T06:32:43Z",
       "body_sha256": "186afacad824393bcce424af2a34426472945a44c2751679260e4a0e8b488f9d",
-      "disposition": "partial",
-      "reason": "Default-bridge DNS now uses the reachable bridge gateway whenever a local host resolver needs the agent, including WSL. Local stubs are retained rather than replaced by public resolvers. Protocol/configuration tests cover the non-Mac path; native Windows VPN and BuildKit execution remain unverified.",
+      "disposition": "platform-gap",
+      "reason": "Default-bridge DNS uses the reachable bridge gateway whenever a local host resolver needs the agent, including WSL, and builds on Windows use Asagiri's resolver (Kiri-624, in \"Merge Kiri upstream through 2026-11-24\"). The managed builder keeps buildx's network, DNS and Env create options, so a --driver-opt network=host builder keeps the host network (Kiri-859, in \"Merge Kiri upstream through v0.3.0\"; daemon/builder.rs). Unit tests cover the resolver choice and the builder options; they passed in the full suites at the #547 head ae4ee6fd9 (merged as 8a841b9bf): macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not verified: native Windows behind a corporate VPN with split-DNS names, and a live --driver-opt network=host build; the steps are in tests/native-window-regressions.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 123,
         "url": "https://github.com/AndreKurait/asagiri/issues/123"
-      }
+      },
+      "closed_at": "2026-11-24T07:05:23Z",
+      "incremental_reviewed_at": "2026-12-20"
     },
     {
       "number": 210,
@@ -966,16 +978,18 @@
     {
       "number": 251,
       "title": "AppImage or Flatpak Version",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-15T17:52:06Z",
       "body_sha256": "1f459185e2e0ba2873897f93079af4c2ac97ac4358ea20034ad560a9950c65f3",
-      "disposition": "partial",
-      "reason": "Native x86_64/aarch64 AppImages are released and checked for extraction, CLI/library identity and headless GTK launch. Host GTK/WebKit dependencies and real desktop/FUSE behavior remain; no Flatpak is implemented.",
+      "disposition": "platform-gap",
+      "reason": "Asagiri releases native x86_64 and aarch64 AppImages. This pull request adapts the packaging part of Kiri #1415: a 256 px PNG root icon with .DirIcon, hicolor icons, a bundled usr/share/applications/asagiri.desktop, XDG_DATA_DIRS for the window, and the GTK default icon and application name. \"Merge Kiri upstream through 2026-12-18\" also took the rest of Kiri-1415, its launch-time desktop integration (ui/mod.rs): when the window starts from an AppImage, it copies the AppImage's hicolor icons to $XDG_DATA_HOME/icons/hicolor (default ~/.local/share) and writes a marked $XDG_DATA_HOME/applications/asagiri.desktop that starts that AppImage, unless a distribution package's or another integrator's entry is there; packaging/README.md says what is written, and that deleted files come back the next time the window opens from an AppImage. tests/appimage.py asserts the layout and the running window's XDG_DATA_DIRS; it has not run yet (no Docker engine was available locally), so its first result is this pull request's Linux AppImage CI jobs. zsync update information is deliberately not added: releases are prereleases, and it would change the AppImage runtime integrity check and bypass SHA256SUMS. packaging/README.md records that no Flatpak is provided and that the blank window on an openSUSE Tumbleweed aarch64 VM is the distribution's JavaScriptCore crashing with SIGILL even in plain Python GI, without Asagiri. Recorded in Asagiri #132: Ubuntu 24.04 x86_64 and ARM64, Tumbleweed x86_64 userspace, Zorin OS 18.1. Not verified: a physical Tumbleweed desktop (especially aarch64) and the dock icon on a real Wayland compositor. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 132,
         "url": "https://github.com/AndreKurait/asagiri/issues/132"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-19",
+      "closed_at": "2026-12-13T13:18:00Z"
     },
     {
       "number": 252,
@@ -1041,13 +1055,14 @@
       "updated_at": "2026-11-16T15:26:30Z",
       "body_sha256": "6420e4814cd0b761cf5da06de57ae51c36388d3e81e31c73b6fc183e0c0ee025",
       "disposition": "known-limitation",
-      "reason": "The static engine/lite packages and AppImage are separate options, but the AppImage window still needs host WebKitGTK 4.1 and glibc 2.36. Rocky 9 native desktop installation has not been qualified; the missing-library report is not declared fixed.",
+      "reason": "The static engine/lite packages and AppImage are separate options, but the AppImage window still needs host WebKitGTK 4.1 and glibc 2.36. Rocky 9 native desktop installation has not been qualified; the missing-library report is not declared fixed. Asagiri #132 closes with this limitation unchanged.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 132,
         "url": "https://github.com/AndreKurait/asagiri/issues/132"
       },
-      "duplicate_of": 251
+      "duplicate_of": 251,
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 261,
@@ -1092,13 +1107,14 @@
       "state": "closed",
       "updated_at": "2026-11-15T17:35:03Z",
       "body_sha256": "9176abd5b57a5a28d4b59b6a2e31b8c0c4b9630abae7dcb562d43eeb9bd284c4",
-      "disposition": "partial",
-      "reason": "Reviewed import/source detection, argument handling and Windows WSL distro selection are in the candidate and pass portable/topic CI checks. Fresh-machine and real Windows Docker Desktop data migration remain unverified.",
+      "disposition": "platform-gap",
+      "reason": "Ported Kiri #270 (commit 42093648): Windows Settings -> Import lists and imports from Docker Desktop through the bundled docker CLI without console windows, using the shared import code. import::tests passed on macOS ARM64 (14 tests, Asagiri #137 comment 7141330456). Not verified: an end-to-end Settings -> Import run on Windows 11 with Docker Desktop (WSL 2) running; GitHub Windows runners have no Docker Desktop. The asagiri import CLI runs on macOS and Linux only. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 137,
         "url": "https://github.com/AndreKurait/asagiri/issues/137"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 269,
@@ -1190,17 +1206,18 @@
     {
       "number": 288,
       "title": "Dockerfile build fails with 101: Network is unreachable",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T12:46:51Z",
       "body_sha256": "57df30f4e263e141b1dcd3e28b9e272adb5b6d242fcfa5e693f79da43d535c0c",
       "disposition": "partial",
-      "reason": "The new build-fails/pull-succeeds comment does not contain enough independent evidence to establish the exact failure cause. Retain the existing BuildKit checks and the unresolved application/host qualification.",
-      "incremental_reviewed_at": "2026-11-16T14:06:34.945124+00:00",
+      "reason": "Upstream's fix for this report, Kiri-859, is in \"Merge Kiri upstream through v0.3.0\": digest-pinned local build bases are served (daemon/mirror.rs) and default-bridge stub DNS is relayed. The same merges bring the macOS host egress relay for VPN and security-extension routes (Kiri-822, Kiri-943, Kiri-1115: daemon/ports.rs, asagiri-init relay.rs). Unit tests cover them; they passed in the full suites at the #547 head ae4ee6fd9 (merged as 8a841b9bf): macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not verified: the reporter's Dockerfile behind a full-tunnel VPN, and a live build-pinned-digest check (upstream's tests/linux-host.sh version depends on a registry command Asagiri does not have and was not taken).",
+      "incremental_reviewed_at": "2026-12-20",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 141,
         "url": "https://github.com/AndreKurait/asagiri/issues/141"
-      }
+      },
+      "closed_at": "2026-11-24T07:05:26Z"
     },
     {
       "number": 289,
@@ -1247,16 +1264,18 @@
     {
       "number": 297,
       "title": "Windows: setup fails with WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED - the \"Subsystem for Linux\" optional component is never enabled",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-15T16:17:40Z",
       "body_sha256": "ca95e81a02bb30b7632e0952d07375a4f0a42c0dbca75459b8e60cff50cb718e",
-      "disposition": "partial",
-      "reason": "The setup follow-up handles missing WSL components and build-distro selection with portable/Windows CI coverage. Actual optional-feature enablement, reboot and first launch on native Windows remain unverified.",
+      "disposition": "platform-gap",
+      "reason": "Asagiri's own fix (commit bed4e2dc) enables both Virtual Machine Platform and Microsoft-Windows-Subsystem-Linux with dism, schedules the restart on exit 3010, names a failed WSL component, and decodes localized UTF-16 WSL output; tests/windows-wsl-setup.ps1 (8 cases) runs in Windows CI. This pull request also detects the missing component from wsl -l -q and explains a component that is still off after the restart instead of offering the install step again (commit 'Explain a WSL component still off after the restart in Windows setup'). It was compiled for x86_64-pc-windows-gnu; its unit test runs only in Windows CI. Not verified: a native Windows host that starts with the component disabled, through setup, reboot, import and first launch, and whether wsl --status reports WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED there. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 143,
         "url": "https://github.com/AndreKurait/asagiri/issues/143"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18",
+      "closed_at": "2026-11-22T07:49:58Z"
     },
     {
       "number": 302,
@@ -1315,13 +1334,14 @@
       "state": "open",
       "updated_at": "2026-11-15T20:26:28Z",
       "body_sha256": "0cbe67873d2972c00896aa32c9eac3876f29727f638dc20ed91d19e12eb7ff5d",
-      "disposition": "known-limitation",
-      "reason": "The Mac bundle minimum remains macOS 14. A CLI deployment target alone does not prove the Virtualization.framework/AppKit APIs work on Ventura. Intel macOS 13 VM, bind and port tests have not run, so the plist floor was not lowered.",
+      "disposition": "platform-gap",
+      "reason": "The bundle minimum is macOS 12.3, from upstream libracoder/kiri@5bef3afa (Kiri-1408) in \"Merge Kiri upstream through 2026-12-18\": MACOS_MIN_VERSION in xtask/src/main.rs sets MACOSX_DEPLOYMENT_TARGET and LSMinimumSystemVersion, .cargo/config.toml links both Apple targets with -mmacosx-version-min=12.3, site/install.sh refuses older versions, and the Rosetta share and the WebKit inspector setter are checked at run time before use. xtask's macos_bundle_targets_monterey_on_both_architectures test checks the constants. Not run: the app on macOS 12.3 to 13 on Intel or Apple silicon, and the minimum OS of a built bundle and of its bundled Docker tools; the checks are in tests/native-window-regressions.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 147,
         "url": "https://github.com/AndreKurait/asagiri/issues/147"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-19"
     },
     {
       "number": 316,
@@ -1329,13 +1349,14 @@
       "state": "closed",
       "updated_at": "2026-11-15T21:04:37Z",
       "body_sha256": "411125e01229033126d848b4e2598b3d10b2e2a133af7efa7321694fc599a51a",
-      "disposition": "partial",
-      "reason": "Startup/console diagnostics and optional-log failures have reviewed fixes; the report's cgroup/WSL root cause overlaps #277. The exact native failure and improved end-user cause propagation still need verification.",
+      "disposition": "platform-gap",
+      "reason": "The cause is stock WSL 2.4.13's hybrid cgroup tree. Asagiri deliberately refuses a hybrid tree rather than skip requested limits, so Kiri #774 is not ported (decision recorded in Asagiri #139). This pull request makes the refusal say how to fix it (on WSL: kernelCommandLine = cgroup_no_v1=all under [wsl2] in %UserProfile%\\.wslconfig, then wsl --shutdown) and makes Windows setup report it as a WSL configuration problem instead of a failed pull. Asagiri #139 recorded that remedy working on WSL 2.4.13 in CI (run 45239256375). The new code was type-checked for aarch64 Linux musl and x86_64-pc-windows-gnu; its unit tests run only in Linux and Windows CI. Not verified: the setup page on a Windows 11 desktop with stock hybrid WSL 2.4.x, and the first container run there after switching to unified cgroup v2. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 148,
         "url": "https://github.com/AndreKurait/asagiri/issues/148"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 317,
@@ -1349,16 +1370,18 @@
     {
       "number": 319,
       "title": "Mac: containers can't reach hosts behind a split-tunnel VPN",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-17T05:39:13Z",
       "body_sha256": "7010aac4e137d77b4c1d8a1cb470160483de10203ea01ba79d229c6b66580a1d",
-      "disposition": "deferred-feature",
-      "reason": "A Mac host relay or equivalent split-tunnel VPN integration is not implemented or qualified. IPv4/IPv6 localhost checks do not establish private VPN reachability, and the host PF policy was left intact.",
+      "disposition": "platform-gap",
+      "reason": "The macOS host egress relay came with Kiri-822 and Kiri-943 (\"Merge Kiri upstream through v0.3.0\") and Kiri-1115 (\"Merge Kiri upstream through v0.3.1\"): outbound IPv4 TCP to prefixes the Mac routes into a tunnel interface, plus 198.18.0.0/15, or to everything when the tunnel takes the default route or a security network extension is active, is dialed by the Asagiri process on the Mac over vsock port 1038, so split-tunnel routes apply; ASAGIRI_HOST_EGRESS chooses auto, always, off or a CIDR list (docs/features.md). The relay refuses loopback, link-local, multicast and reserved addresses, host.docker.internal and the VM's own NAT subnet (egress_allowed in daemon/ports.rs). It is unit-tested; the tests passed in the full suites at the #547 head ae4ee6fd9 (merged as 8a841b9bf): macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not verified: reachability through a real split-tunnel or full-tunnel VPN, or a security network extension, on a Mac.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 149,
         "url": "https://github.com/AndreKurait/asagiri/issues/149"
-      }
+      },
+      "closed_at": "2026-11-24T00:28:54Z",
+      "incremental_reviewed_at": "2026-12-20"
     },
     {
       "number": 323,
@@ -1381,9 +1404,9 @@
       "state": "closed",
       "updated_at": "2026-11-16T09:14:46Z",
       "body_sha256": "3641767ef87bcfeb9665dafac3e7cc2660a46771b39d3c5b8d63d2c3076b7513",
-      "disposition": "partial",
-      "reason": "Owned-cgroup shutdown and process lookup are in v0.1.13 with Linux checks. Old kernels, adversarial PID churn and exclusion of an external privileged migrator remain outside the demonstrated scope.",
-      "incremental_reviewed_at": "2026-11-16T14:06:34.945124+00:00",
+      "disposition": "automated",
+      "reason": "Every safeguard from Kiri #341 that applies is in main: kill, VM shutdown, exec and resize reach only unreaped entries, a run for an ID that is still present or being cleaned up is refused, and the pre-5.14 cgroup.procs fallback freezes the group and signals through pinned pidfds. This pull request fixes the overmount test so that only its cgroup.kill case is skipped on kernels without cgroup.kill (commit 'Skip the cgroup.kill overmount case on kernels without it'); it was type-checked for aarch64 Linux musl, and the Linux unit tests of the combined branch passed in a local aarch64 QEMU VM (936 passed, 0 failed; the set CI's Native Linux ARM64 job runs; kernel 6.18, as root, where the overmount test ran and passed), and Linux CI runs it on a kernel with cgroup.kill. Recorded in Asagiri #151 (comment 7173322377): on published ARM64 v0.1.15, 20 docker kill cycles with forking containers left an independent container's PID 1 untouched. Limits by design: a privileged process that migrates tasks into the cgroup during the old-kernel fallback is not excluded atomically, and numeric PID reuse under churn is not reproduced at runtime. The tests have not run on a pre-5.14 kernel in this review. See docs/verification/issue-151-pid-reuse.md.",
+      "incremental_reviewed_at": "2026-12-18",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 151,
@@ -1460,13 +1483,14 @@
       "updated_at": "2026-11-18T04:47:44Z",
       "body_sha256": "23224b495a1d78e687617df1f7fccfda4049a354fd67fa784916d64e13615b96",
       "disposition": "deferred-feature",
-      "reason": "Coolify application compatibility has not been qualified. Existing Docker API conformance and application fixtures are not evidence that Coolify's full install/deploy/upgrade workflow works.",
+      "reason": "Full Coolify qualification is not done: Coolify validating an Asagiri target over SSH, a deployment that Coolify starts itself, Sentinel, and public DNS and TLS. The engine gaps that blocked it are fixed (see Kiri #471). Recorded in Asagiri #226: the 66-layer Coolify image ran on the released Mac engine, /api/health returned OK, 520 migrations were applied, and Traefik routed by Host(). Asagiri #226 is closed with full Coolify qualification left as a deferred feature.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 226,
         "url": "https://github.com/AndreKurait/asagiri/issues/226"
       },
-      "duplicate_of": 471
+      "duplicate_of": 471,
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 336,
@@ -1475,12 +1499,13 @@
       "updated_at": "2026-11-18T01:14:15Z",
       "body_sha256": "a5d7064f5532aaaddc90ff81b5f7bc05ce46142d107489a988ed04e4a2d83492",
       "disposition": "deferred-feature",
-      "reason": "A libkrun/WHP backend is an architectural proposal, not an implemented Windows backend. Kernel, storage, networking, memory reclamation and Windows Arm behavior require a separate implementation and native validation.",
+      "reason": "Not planned. Windows stays on WSL 2, as upstream Kiri decided (Kiri #336 closed as not planned). Asagiri ships the WSL 2 backend (docs/features.md); a libkrun or Windows Hypervisor Platform backend would be a new hypervisor backend and is out of scope. Asagiri #155 is closed as not planned.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 155,
         "url": "https://github.com/AndreKurait/asagiri/issues/155"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 337,
@@ -1556,16 +1581,18 @@
     {
       "number": 344,
       "title": "macOS 14 (Apple silicon): every linux/amd64 container aborts with Rosetta \"Failed to find vdso DT_HASH\"",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T05:26:07Z",
       "body_sha256": "31c8d214b105b4713c46583655be0852e73104bf15dcefbb0eeb6793bf64c5a5",
       "disposition": "platform-gap",
-      "reason": "The report concerns macOS 14 Rosetta requiring the ARM vDSO DT_HASH table, distinct from the earlier auxiliary-vector fix. The proposed dual hash-table kernel change has not been implemented or tested on that OS/Rosetta version; current cross-architecture checks do not prove it.",
+      "reason": "Asagiri builds the arm64 guest vDSO with both DT_HASH and DT_GNU_HASH (patch 0008, commit c6f8b073, PR #484), equivalent to upstream's fix (Kiri #807). guest/kernel/build.sh fails unless both tables are present, and tests/kernel-loop-init.c checks both in the booted guest. Recorded in Asagiri #160: the dev.330 packaged guest showed both tags on macOS 26.7.3 and an amd64 container returned x86_64, while v0.1.15 lacked DT_HASH. Not verified: an amd64 container under Rosetta on Apple silicon macOS 14.x (no such host). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 160,
         "url": "https://github.com/AndreKurait/asagiri/issues/160"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18",
+      "closed_at": "2026-11-23T21:11:38Z"
     },
     {
       "number": 345,
@@ -1616,30 +1643,34 @@
     {
       "number": 349,
       "title": "Setup fails with \"no account named <user>\" for directory (non-/etc/passwd) users",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T05:59:59Z",
       "body_sha256": "7d1f245edc8a7df8c6a9596bcf5393897c258082b2951f78f41c66eb6d938c01",
       "disposition": "platform-gap",
-      "reason": "Asagiri now has bounded reentrant NSS lookups and GNU Linux packaging. Qualify a real directory-account provider and ongoing authorization/revocation on the reported host.",
+      "reason": "Asagiri took a different route from upstream's getent fallback (Kiri #546, not ported): the native DEB, RPM and AppImage packages ship a GNU-linked engine whose reentrant getpwnam_r and getgrnam_r lookups go through the host's NSS providers (commit 1b0049bd). Release CI runs a real NSS-module admission and revocation test on x86_64 and aarch64; Asagiri #163 records 19 fixture-provider cases passing on both. Portable musl builds do not load host NSS modules (packaging/README.md). Not verified: a real directory provider (Himmelblau or Entra ID on Fedora KDE, or SSSD or LDAP, including groups whose member list is empty). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 163,
         "url": "https://github.com/AndreKurait/asagiri/issues/163"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18",
+      "closed_at": "2026-11-22T18:55:44Z"
     },
     {
       "number": 350,
       "title": "macOS: while the VM runs, host traffic loses the DF bit (pf 'scrub ... no-df' on the primary NIC), breaking large TLS 1.3 ClientHellos on some networks",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T06:02:07Z",
       "body_sha256": "3a0d2860b2b5cdaef2c6506573a58dc94b4347cfa66381e38f58e26848b23d21",
       "disposition": "platform-gap",
-      "reason": "The reported macOS InternetSharing no-df effect and large TLS 1.3 ClientHello loss on the corporate path remain unverified. Container network tests do not cover host-wide PF normalization. No PF, MTU, TLS-security or network-control bypass was applied.",
+      "reason": "\"Merge Kiri upstream through v0.3.0\" has the shared NAT opt-out (Kiri-904, libracoder/kiri@ca42f93d) and the host egress relay (Kiri-822), with unit tests: asagiri vm set --shared-nat off, ASAGIRI_SHARED_NAT=0, \"shared_nat\": false in vm.json or Settings > Network > Outbound VM traffic > Host relay boots the VM without Apple's shared NAT, so macOS Internet Sharing is not started; TCP and DNS then go through the relay (docs/features.md). The unit tests passed in the full suites at the #547 head ae4ee6fd9 (merged as 8a841b9bf): macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not verified on a live Mac: that the pf scrub no-df anchor and bridge100 are absent with it off, and the large TLS 1.3 ClientHello failure on the reporter's corporate path.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 164,
         "url": "https://github.com/AndreKurait/asagiri/issues/164"
-      }
+      },
+      "closed_at": "2026-11-24T18:08:47Z",
+      "incremental_reviewed_at": "2026-12-20"
     },
     {
       "number": 354,
@@ -1689,13 +1720,14 @@
       "state": "closed",
       "updated_at": "2026-11-17T16:46:36Z",
       "body_sha256": "b6031bb86c60491291b7e7a88f1aa4b3973d5dc9846e90db331f6122fe66dd6c",
-      "disposition": "partial",
-      "reason": "v0.1.13 Linux CI passes healthchecks and Compose health/build/wait fixtures. Earlier native health evidence remains dated; full native Mac/WSL Compose qualification remains open.",
+      "disposition": "automated",
+      "reason": "Asagiri's own suites cover the request: tests/healthchecks.py (healthy, unhealthy streak, timeout message, start interval, health filter) and tests/compose-health.py (service_healthy, service_completed_successfully, a driver_opts bind volume, up -d --build --wait) run in Linux live CI against Asagiri and a Docker reference. Recorded in Asagiri #168: Linux ARM64 and x86_64 release run 45572837935 passed all cases on both engines, Windows WSL 2 dev.158 passed with public alpine:3.21, and Apple silicon passed with a digest-pinned base. On an affected Apple silicon Mac a public-tag build fails because guest TCP egress to the registry fails; that is not healthcheck or Compose logic, and the off-host egress failure is tracked in Asagiri #149. Not run by this team: Intel Mac, macOS 13 and 14.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 168,
         "url": "https://github.com/AndreKurait/asagiri/issues/168"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 359,
@@ -1752,17 +1784,18 @@
     {
       "number": 367,
       "title": "Mac: containers have no working HTTP/HTTPS when a security network extension is active (DNS answers 198.18.x, TCP reset)",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T08:33:46Z",
       "body_sha256": "460389eb85cbe9c84ffc890c13b6b78dcd74c501f89492990318ac60c8688538",
-      "disposition": "platform-gap",
-      "reason": "A corporate network extension changes DNS answers to 198.18.x and resets HTTP/TLS. The exact extension and host environment are unverified; no PF, TLS interception or host-security changes are made.",
-      "incremental_reviewed_at": "2026-11-16T14:06:34.945124+00:00",
+      "disposition": "partial",
+      "reason": "With an active third-party security network extension the guest now redirects all outbound IPv4 TCP to the host egress relay (Kiri-822 and Kiri-943 in \"Merge Kiri upstream through v0.3.0\", Kiri-1115 in \"Merge Kiri upstream through v0.3.1\"), so connections leave from the Asagiri process on the Mac, where the extension's filters and DNS answers (198.18.0.0/15) apply. Unit tests cover the extension detection and route selection; they passed in the full suites at the #547 head ae4ee6fd9 (merged as 8a841b9bf): macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not verified: a Mac with a security network extension active.",
+      "incremental_reviewed_at": "2026-12-20",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 173,
         "url": "https://github.com/AndreKurait/asagiri/issues/173"
-      }
+      },
+      "closed_at": "2026-11-24T00:28:57Z"
     },
     {
       "number": 368,
@@ -1782,17 +1815,18 @@
     {
       "number": 369,
       "title": "docker command not bindend to kiri",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T08:46:20Z",
       "body_sha256": "68a78daf599bb061fd8200e78e7f934dfdc0d4ddf2e9756411ad415b16a3b0a6",
       "disposition": "platform-gap",
-      "reason": "The Windows UI reports Asagiri selected while the Docker CLI still uses Desktop. Windows context selection and the exact installed CLI configuration still require targeted source review and runtime qualification.",
-      "incremental_reviewed_at": "2026-11-16T14:06:34.945124+00:00",
+      "reason": "Adapted Kiri #828 in Asagiri PRs #428 (merge e131cc2f) and #458 (merge ef68510a): the dashboard repairs and selects the asagiri context, confirms the selected context's endpoint is Asagiri's pipe, and names a DOCKER_CONTEXT or DOCKER_HOST override instead of claiming the switch; tests/ui/switch.js covers the override cases. Recorded in Asagiri #175: Windows Server 2025 WSL 2 runs, including the published dev.271 x64 MSI, where the dashboard switch, a fresh docker.exe and the Images view agreed on the same image ID. Not verified: Windows 11 with Docker Desktop running at the same time (the reporter's setup). Native check in docs/native-acceptance-checklist.md.",
+      "incremental_reviewed_at": "2026-12-18",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 175,
         "url": "https://github.com/AndreKurait/asagiri/issues/175"
-      }
+      },
+      "closed_at": "2026-11-24T02:10:47Z"
     },
     {
       "number": 370,
@@ -1867,17 +1901,18 @@
     {
       "number": 378,
       "title": "Engine: --security-opt systempaths=unconfined is ignored, breaking bubblewrap (bwrap) inside non-privileged containers",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T10:40:15Z",
       "body_sha256": "60c60581924a18fac202fbefcbd775e1c1ade82af93f9ab5b0bb0228c5bef131",
-      "disposition": "known-limitation",
-      "reason": "The reported systempaths=unconfined option is not handled and non-privileged process-path hardening is unconditional. Targeted option semantics and isolation regressions remain unfinished; no broad security bypass is added.",
-      "incremental_reviewed_at": "2026-11-16T14:06:34.945124+00:00",
+      "disposition": "partial",
+      "reason": "Fixed upstream by Kiri-765 (libracoder/kiri@cbc56ae7), in \"Merge Kiri upstream through 2026-11-24\": Docker's masked and read-only paths apply to containers that are not privileged, --security-opt systempaths=unconfined (or systempaths:unconfined) and --privileged remove them, API MaskedPaths and ReadonlyPaths are validated and replace them, and inspect shows them (daemon/hostopts.rs, asagiri-init hostopts.rs and container.rs; docs/features.md). Unit tests cover parsing and inspect; they passed in the full suites at the #547 head ae4ee6fd9 (merged as 8a841b9bf): macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not run: the tests/e2e.sh systempaths cases against a live engine, and bubblewrap in a container.",
+      "incremental_reviewed_at": "2026-12-20",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 180,
         "url": "https://github.com/AndreKurait/asagiri/issues/180"
-      }
+      },
+      "closed_at": "2026-11-23T12:29:19Z"
     },
     {
       "number": 379,
@@ -1927,17 +1962,18 @@
     {
       "number": 383,
       "title": "macOS: VM's NAT DNS proxy (mDNSResponder on port 53) blocks Cloudflare WARP with CF_DNS_PROXY_FAILURE",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T11:16:25Z",
       "body_sha256": "127b0e686cb01f38769af35be65e9a2d4d58559fba4248bcf269e8cef0b30b48",
       "disposition": "platform-gap",
-      "reason": "The report concerns macOS mDNSResponder/WARP port-53 ownership. Its proposed stop/restart workaround is unverified. No PF, host resolver, VPN, or Apple service changes are performed.",
-      "incremental_reviewed_at": "2026-11-16T14:06:34.945124+00:00",
+      "reason": "\"Merge Kiri upstream through v0.3.0\" has the shared NAT opt-out (Kiri-904): asagiri vm set --shared-nat off (or ASAGIRI_SHARED_NAT=0, \"shared_nat\": false in vm.json, or Settings > Network > Outbound VM traffic > Host relay) boots the VM without Apple's shared NAT, so macOS Internet Sharing and its mDNSResponder DNS proxy on *:53 are not started; outbound TCP and DNS then go through the host egress relay. A failed bind of port 53 on the Mac names the option (format_bind_error in daemon/ports.rs). docs/features.md describes it with the reported workaround (connect WARP before Asagiri starts the VM). Not verified: Cloudflare WARP with shared NAT off on a real Mac.",
+      "incremental_reviewed_at": "2026-12-19",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 184,
         "url": "https://github.com/AndreKurait/asagiri/issues/184"
-      }
+      },
+      "closed_at": "2026-11-24T18:08:43Z"
     },
     {
       "number": 384,
@@ -2031,13 +2067,14 @@
       "state": "closed",
       "updated_at": "2026-11-18T03:31:41Z",
       "body_sha256": "cb5e2ccf161230904af0269eaa48b9872660cf70d6f64f3e091916afedd029ba",
-      "disposition": "partial",
-      "reason": "Hidden startup already uses Revive and preserves Stop. Qualify sign-in, window startup and sleep/wake on Windows; retain the explicit-start distinction.",
+      "disposition": "platform-gap",
+      "reason": "Implemented independently (commit 426f4587): a hidden sign-in launch, the window load and a dead bridge send Revive, which restores the daemon without waking a stopped engine; only an explicit Start wakes it. daemon_start.rs unit tests cover that boundary. Recorded in Asagiri #188: the published dev.223 MSI kept Stop across hidden and foreground relaunches on Windows Server 2025 CI. Not verified: a real Windows reboot with interactive sign-in, and a physical sleep and resume after Stop (items 8 and 9 in tests/native-window-regressions.md). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 188,
         "url": "https://github.com/AndreKurait/asagiri/issues/188"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 395,
@@ -2074,12 +2111,13 @@
       "updated_at": "2026-11-17T17:36:23Z",
       "body_sha256": "2b2dd99c27f042b50e96473bed0d06c8951537c043e7e36e982a1b51ba261626",
       "disposition": "deferred-feature",
-      "reason": "A gVisor runtime remains a separate runtime-selection and isolation feature requiring a design and platform qualification.",
+      "reason": "Not planned, as upstream decided (Kiri #404 closed as not planned). --runtime accepts only asagiri and runc, both meaning Asagiri's own agent; any other value, including runsc, is rejected before side effects with 'Asagiri does not support --runtime=runsc'. This pull request pins the runsc case in the hostopts unit test (passed on macOS arm64). On macOS and Windows every container already runs inside the Asagiri Linux VM. Asagiri #191 is closed as not planned.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 191,
         "url": "https://github.com/AndreKurait/asagiri/issues/191"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 405,
@@ -2115,13 +2153,14 @@
       "state": "closed",
       "updated_at": "2026-11-17T17:24:40Z",
       "body_sha256": "12c88fd2f64819145e373ddd91518b909a2cc34f7796f1b92ddf51f9374d02ec",
-      "disposition": "partial",
-      "reason": "Verify the ordinary Linux migration CLI entrypoint separately from the source-bound migration fixture and from rootfs image import.",
+      "disposition": "platform-gap",
+      "reason": "asagiri import runs on Linux and macOS (main.rs) with list, bulk and single-item forms and a plain diagnostic when the source is not running (Kiri #306 and #313 ported). Recorded in Asagiri #194: list, bulk import and relist on Tumbleweed ARM64, release-run migrations on amd64 and arm64 against Docker Engine, and a real Docker Desktop 4.100.1 source on macOS. Not verified: Docker Desktop for Linux on x86-64 Arch Linux as the source (the reporter's setup). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 194,
         "url": "https://github.com/AndreKurait/asagiri/issues/194"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 409,
@@ -2210,16 +2249,18 @@
     {
       "number": 415,
       "title": "macOS bind mounts: reading many small files is 3–6× slower than OrbStack, and turning the balloon off barely helps",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-16T21:53:49Z",
       "body_sha256": "d2ffe8918a2542cc9373c39335bc40b04c2f1fe6477c9488e10f32835580916b",
       "disposition": "platform-gap",
-      "reason": "Measure the reported small-file workload on native Mac with equal resources and cold/warm controls; Linux lifecycle rankings do not establish Mac filesystem throughput.",
+      "reason": "#547 (merge 8a841b9bf, head ae4ee6fd9) brings the guest kernel and daemon changes upstream used to close Kiri-415: page and directory caches kept on Mac shares with one GETATTR check on reopen (guest kernel patch 0019), directory listings from a snapshot with directories changed on the Mac expired (0020 and 0022, Kiri-1349), and no-op requests skipped with a 15 s FSEvents attribute lease (0025, Kiri-1449; daemon/watch.rs and asagiri-init fsnotify.rs; ASAGIRI_NO_BIND_CACHE=1 turns the lease off). Their unit tests passed in the full suites at that head: macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. This is not a measurement, and Asagiri #201 stays open for one: no Mac has run a guest kernel with patches 0017-0025 against a bind mount, and the reported small-file workload has not been measured on a native Mac against OrbStack with equal resources and cold/warm controls. Linux lifecycle rankings do not establish Mac filesystem throughput.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 201,
         "url": "https://github.com/AndreKurait/asagiri/issues/201"
-      }
+      },
+      "closed_at": "2026-11-24T17:59:47Z",
+      "incremental_reviewed_at": "2026-12-20"
     },
     {
       "number": 416,
@@ -2302,12 +2343,13 @@
       "updated_at": "2026-11-17T03:28:07Z",
       "body_sha256": "30826a3e03a46956103a417754bacce6d8c19782faaa21b5f5b813139af6b97b",
       "disposition": "platform-gap",
-      "reason": "Reproduce the stuck setup window and preserve the actual failing stage, startup state and WebView diagnostics.",
+      "reason": "No root cause is known and upstream has no fix (Kiri #424 is open). Asagiri's window is a standard overlapped window with a native title bar; showing it restores, shows and foregrounds it, and a resize refits the WebView. Recorded in Asagiri #206: on hosted Windows Server 2025 the published dev.212 MSI kept its bounds and WebView after Alt+Tab, and a title-bar drag moved it (run 45241977232; the workflow is on branch qualification/windows-setup-focus-206, not in main). Not verified: a Windows 10 x64 desktop (the reporter's OS), non-100% DPI and multiple monitors. Native check in tests/native-window-regressions.md and docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 206,
         "url": "https://github.com/AndreKurait/asagiri/issues/206"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 425,
@@ -2326,16 +2368,18 @@
     {
       "number": 426,
       "title": "Windows: Docker Desktop fails to start (\"Access is denied\" on \\.\\pipe\\docker_engine) while Kiri serves the pipe",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-17T03:44:07Z",
       "body_sha256": "4349fe326d3d2db612ae679ef0b1d179aed2a31ad2ae7a3d025ae74e3df82e35",
       "disposition": "platform-gap",
-      "reason": "Verify Docker Desktop pipe handoff with long-lived clients and racing bridge instances without taking over unrelated engine connections; review #430.",
+      "reason": "Adapted Kiri #430 in Asagiri PR #543 (merge 04d27fec, commit 1bdfc4b6): when a Docker engine process appears, Asagiri releases every docker_engine pipe instance, the listener and connected clients alike, so Docker Desktop can create the pipe. Disposable-pipe tests in serve.rs and pipe.rs run in the windows-2025 CI job, which passed on main 41b547ca (run 49367871789). No release tag in the team's clone contains 04d27fec. Not verified: Docker Desktop starting on a Windows 11 desktop while Asagiri serves the pipe with a long-lived client connected, idle repeats, and client reconnect. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 208,
         "url": "https://github.com/AndreKurait/asagiri/issues/208"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18",
+      "closed_at": "2026-11-22T18:56:11Z"
     },
     {
       "number": 427,
@@ -2396,16 +2440,18 @@
     {
       "number": 435,
       "title": "Containers have no internet: VM never gets IPv4/uplink lease when another app binds UDP 67",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-17T06:19:13Z",
       "body_sha256": "49877e9df62cdcb505c8e5820b5a8a8d3f5cb872e3d5bdbe4e6ef22ab96caba9",
       "disposition": "platform-gap",
-      "reason": "Reproduce UDP/67 ownership conflict and review #503's DHCP fallback, address ownership, routing and shutdown on native Mac.",
+      "reason": "Ported Kiri #815 (commit 602bd4e8, PR #431) with follow-ups including selecting the bridge from the guest MAC (c9803c26): when DHCP does not answer within 2 s, the daemon hands the VM an unleased address and route, records the UDP/67 holder, and reports the uplink mode in /info and diagnostics. Recorded in Asagiri #213: on Apple silicon the fallback installed a working address and default route with TCP to the Mac gateway, and two concurrent daemons got distinct addresses. Not verified: the original trigger, a third-party process holding UDP/67 on an Intel Mac with macOS 15. Off-host TCP that also fails with a real DHCP lease on the owner's Mac is not caused by the lease and is tracked in Asagiri #149 (Kiri #822 and #943). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 213,
         "url": "https://github.com/AndreKurait/asagiri/issues/213"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18",
+      "closed_at": "2026-11-23T22:42:39Z"
     },
     {
       "number": 436,
@@ -2413,13 +2459,14 @@
       "state": "closed",
       "updated_at": "2026-11-18T04:54:57Z",
       "body_sha256": "4186619b562b35a7186c82277ef7755de9f4ada6701966f7d20cb39004f0d231",
-      "disposition": "deferred-feature",
-      "reason": "A user-selected share hostname needs collision, ownership, lifecycle and UI behavior defined; upstream #437 is a proposal.",
+      "disposition": "partial",
+      "reason": "Implemented in Asagiri PR #362 (merge cc3b4e84, first tagged v0.1.14-dev.264); upstream's proposal Kiri #437 was closed unmerged. The container menu offers 'Share with a name', the name survives sign-in, and both native handlers reserve the name before the share starts. tests/ui/share-name.js runs in the UI test job, and Asagiri #214 records native WebKitGTK and WebView2 runs with simulated server responses. Not verified: a live reservation against a compatible Share server (Asagiri hosts none; the team has no server or account). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 214,
         "url": "https://github.com/AndreKurait/asagiri/issues/214"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 438,
@@ -2596,16 +2643,18 @@
     {
       "number": 463,
       "title": "A big `docker top` or Files-tab listing restarts the whole VM",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-17T11:09:33Z",
       "body_sha256": "936cf6140ba548b518e281d4dcf8f7ad29ec8932ee6182a62911d6e124101eea",
-      "disposition": "known-limitation",
-      "reason": "Tracked in Asagiri #89: variable-size replies can exceed the 1 MiB frame limit. Require explicit bounded error/pagination semantics and continued agent responsiveness; review #464 without silently dropping records.",
+      "disposition": "automated",
+      "reason": "Fixed in Asagiri PR #488 (merge ec44e38b): a guest directory listing, top or usage reply above the 1 MiB frame budget is rejected whole with an explicit error (protocol 16) instead of losing the agent link, and no record is silently dropped. The socket-pair test oversized_guest_replies_preserve_reply_order_and_connection (daemon/vmlink.rs) covers the production host reader. This pull request adds the live regression tests/top-oversized-reply.py to the Linux core live suite (oversized docker top fails with the 1 MiB message while a sibling container, exec, a new container and /system/df keep working). It has not run yet: its first result is this pull request's Linux runtime conformance job. Not exercised live: Files-tab listings and /system/df usage (encoder and socket-pair tests only), the macOS VM and WSL 2.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 89,
         "url": "https://github.com/AndreKurait/asagiri/issues/89"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18",
+      "closed_at": "2026-11-23T12:38:41Z"
     },
     {
       "number": 465,
@@ -2641,27 +2690,30 @@
       "state": "closed",
       "updated_at": "2026-11-18T04:55:02Z",
       "body_sha256": "c5c6c88cde90fd6df07e0632c93c10ea5bf1897da04d6a91bc7b12f8984a3f76",
-      "disposition": "deferred-feature",
-      "reason": "Full Coolify qualification needs an isolated application fixture and explicit handling of its PID-mode and builder-prune requirements. Existing engine fixes do not establish full application support.",
+      "disposition": "automated",
+      "reason": "Both engine gaps are fixed: --pid host is honored (hostopts.rs; live suite tests/host-pid.py), and docker builder prune succeeds with no managed builder and starts or resumes a stopped or paused builder before pruning (PR #525, merge 38089e62). Recorded in Asagiri #226: dev.325 and v0.1.16 pruned all four records after an idle pause and after a stop. A separately named docker-container Buildx builder is pruned with docker buildx prune --builder <name>. Full Coolify qualification remains the deferred feature recorded under Kiri #333.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 226,
         "url": "https://github.com/AndreKurait/asagiri/issues/226"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 473,
       "title": "macOS: Kubernetes LoadBalancer ports below 1024 are never published unless `--lan on` (binding 127.0.0.1 needs root)",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-17T13:04:20Z",
       "body_sha256": "e8536da6a46b9d20a461bcba1f31fc08bf7d7c25941c126a8a65b683919c42e5",
-      "disposition": "platform-gap",
-      "reason": "Verify low-port loopback publishing on native Mac and DDEV/k8s. Preserve the requested bind address and avoid an implicit wildcard exposure.",
+      "disposition": "known-limitation",
+      "reason": "Kept as a limitation on purpose: macOS lets only root bind 127.0.0.1 or ::1 below port 1024, and Asagiri keeps the exact loopback bind. Upstream's fix (Kiri #904) binds the wildcard and filters peers, which leaves the port open on the LAN, so it is declined. docs/features.md documents the workaround (a Service port of 1024 or higher with targetPort, or --lan on). This pull request explains the denial for docker run -p 127.0.0.1:<port below 1024> ('macOS lets only root bind a localhost port below 1024; publish it on a host port of 1024 or higher') and makes the Kubernetes LoadBalancer publisher warn once per port and error kind instead of every 3 s (commit 'Explain denied low loopback ports on macOS'; unit tests passed on macOS arm64). Not verified: the new message and the single warning in a live native run, DDEV, and macOS 13 and 14. A root socket broker for exact low loopback binds would be a separate feature. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 227,
         "url": "https://github.com/AndreKurait/asagiri/issues/227"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18",
+      "closed_at": "2026-11-24T18:08:39Z"
     },
     {
       "number": 474,
@@ -2695,16 +2747,18 @@
     {
       "number": 477,
       "title": "WSL 2 Linux host: user-defined bridge networks fail at gateway DNS bind (EINVAL)",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-17T15:01:49Z",
       "body_sha256": "6afe444a200e131e52ba1c3600248933c6025ed9733692640d51b9cab1989212",
       "disposition": "platform-gap",
-      "reason": "Reproduce fixed-port EINVAL in the reported WSL/Consomme environment and establish ownership before changing global port/network state.",
+      "reason": "#547 (merge 8a841b9bf, head ae4ee6fd9) ports libracoder/kiri@611e2bba (Kiri-642, which closed Kiri-477): when asagiri-init cannot open its DNS listener on port 53 of a user network's gateway (the reported EINVAL), it logs one warning per network and the container uses Asagiri's resolver at 127.0.0.11 in its own network namespace (serve_or_warn in asagiri-init dns.rs, settle_resolver in container.rs), for a container's first network, its extra networks and docker network connect. linux::container::tests::a_gateway_that_refuses_the_dns_listener_does_not_stop_the_start passed in the full suites at that head: macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not verified: the real EINVAL in a WSL 2 setup with networkingMode=Consomme, a live engine with the gateway's port 53 already in use, and tests/wsl.sh and tests/linux-host.sh.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 229,
         "url": "https://github.com/AndreKurait/asagiri/issues/229"
-      }
+      },
+      "closed_at": "2026-11-23T11:45:04Z",
+      "incremental_reviewed_at": "2026-12-20"
     },
     {
       "number": 478,
@@ -2713,12 +2767,13 @@
       "updated_at": "2026-11-17T20:41:50Z",
       "body_sha256": "9a06fb2184138e9000a8fa8d70e05848d631efd85e629647ab0d63934229fba9",
       "disposition": "deferred-feature",
-      "reason": "WASI/WASM execution needs a runtime and isolation design, resource accounting, networking and lifecycle tests; upstream fork prototypes are not qualified Asagiri implementations.",
+      "reason": "Not planned, as upstream decided (Kiri #478 closed as not planned): Asagiri runs Linux containers only, and running WASI would need a separate runtime with its own isolation, networking, accounting and lifecycle design. WASI/Wasm images can still be pulled and inspected. This pull request refuses them at create with HTTP 400 ('<image> is a WASI/Wasm image (wasi/wasm); Asagiri runs Linux containers only and does not run WebAssembly workloads') instead of a late exec format error (commit 'Refuse WASI/Wasm images at container create'; unit test passed on macOS arm64; no live run). On an Intel Mac the existing Intel platform refusal answers first. Kiri #1327, a plugin platform, is unrelated and not ported. Asagiri #230 is closed as not planned.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 230,
         "url": "https://github.com/AndreKurait/asagiri/issues/230"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 479,
@@ -2740,14 +2795,15 @@
       "state": "closed",
       "updated_at": "2026-11-17T17:02:30Z",
       "body_sha256": "54230383c6c944542cc9d4e1d9d8643dd805621dc4888d8208bb232beab240c8",
-      "disposition": "platform-gap",
-      "reason": "Duplicate of #473's native Mac low-port loopback case; retain DDEV-specific qualification.",
+      "disposition": "known-limitation",
+      "reason": "Duplicate of Kiri #473's native Mac low-port loopback case; the same decision and evidence apply (Asagiri #227). DDEV was not tested.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 227,
         "url": "https://github.com/AndreKurait/asagiri/issues/227"
       },
-      "duplicate_of": 473
+      "duplicate_of": 473,
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 485,
@@ -2784,12 +2840,13 @@
       "updated_at": "2026-11-18T04:54:55Z",
       "body_sha256": "d0afa56ca15409a8b212128a6dd995868615a4fa617e1a0df7896a3428f6b2d4",
       "disposition": "deferred-feature",
-      "reason": "Cloudflare sharing is a separate optional integration requiring credential, routing, ownership and shutdown design; upstream #486 remains unqualified.",
+      "reason": "Not planned: Asagiri has no built-in tunnel provider and hosts no sharing service; sharing needs a user-configured compatible server (docs/sharing.md). Upstream rejected the built-in provider (Kiri #486, closed unmerged), and its only Cloudflare path is a closed-beta signed plugin platform (Kiri #1327, #1345, #1356) that Asagiri does not port. A tunnel client such as cloudflared can run as an ordinary container on the engine; the project has not tested that against a real Cloudflare account. Asagiri #233 is closed as not planned.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 233,
         "url": "https://github.com/AndreKurait/asagiri/issues/233"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 489,
@@ -2849,12 +2906,13 @@
       "updated_at": "2026-11-18T01:26:09Z",
       "body_sha256": "3b7b567610b656b2ff777301337dcbf5218d7d32a676dbda046e05c5e86db2b1",
       "disposition": "deferred-feature",
-      "reason": "Windows Server production use needs an explicit supported-environment and operational lifecycle design; desktop/WSL smoke tests do not establish that support.",
+      "reason": "Not planned: production or unattended use on Windows Server (a service identity, start before sign-in, running after sign-out or reboot). Asagiri on Windows is a per-user desktop app (per-user MSI, start at sign-in) that runs Linux containers in WSL 2; it does not run Windows containers. Interactive use on Windows Server 2022 and 2025 is recorded in docs/windows-wsl-setup.md (dev.247 pulled and ran alpine:3.21 under the signed-in runner account). Asagiri #237 is closed as not planned.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 237,
         "url": "https://github.com/AndreKurait/asagiri/issues/237"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 500,
@@ -2868,16 +2926,18 @@
     {
       "number": 509,
       "title": "Containers on a user network get TCP resets under sustained load (Supabase local stack: Kong → PostgREST)",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-18T06:12:21Z",
       "body_sha256": "965af883585294af88029bd4e36c10fd271def0eba15003dea45b4d42e8505ea",
       "disposition": "partial",
-      "reason": "Reproduce the mixed Supabase/Kong/PostgREST workload with resets, timer and agent traces. Its root cause is unconfirmed; avoid attributing it solely to the TCP idle or FIFO fixes.",
+      "reason": "#547 (merge 8a841b9bf, head ae4ee6fd9) brings the VM-side part of libracoder/kiri@db96fcc4 (Kiri-919, the change that closed Kiri-509): uplink() in asagiri-init net.rs sets bridge-nf-call-iptables and bridge-nf-call-ip6tables to 0, so traffic between containers on the same user network skips bridge netfilter and conntrack, and raises nf_conntrack_max to at least 262,144 (raise_sysctl_min in sys.rs); host clock corrections between 250 ms and 1 s are applied gradually with adjtimex (agent.rs). Upstream's forward-chain reordering is not taken, so enable_icc=false networks stay isolated. sys::tests::raise_sysctl_min_raises_only_below_threshold passed in the full suites at that head: macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not verified: the new sysctl values on a running engine, and the mixed Supabase/Kong/PostgREST workload with resets, timer and agent traces. Its root cause is unconfirmed; do not attribute the resets solely to these changes or to the TCP idle or FIFO fixes.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 238,
         "url": "https://github.com/AndreKurait/asagiri/issues/238"
-      }
+      },
+      "closed_at": "2026-11-24T20:51:23Z",
+      "incremental_reviewed_at": "2026-12-20"
     },
     {
       "number": 510,
@@ -2886,26 +2946,29 @@
       "updated_at": "2026-11-18T07:46:03Z",
       "body_sha256": "d002bdc690631fe78302c2119fae30b40ff02b1a98650fa3219475fd03267997",
       "disposition": "platform-gap",
-      "reason": "Verify the exact Asagiri release artifact, signature and current Defender result. The report names a Kiri binary; no malware/false-positive conclusion or exclusion is established.",
+      "reason": "Asagiri's Windows installers and launcher are not Authenticode signed (README.md). Recorded in Asagiri #239: the v0.1.14 x64 MSI and asagiri-win.exe had no Defender detection in an on-demand scan on Windows Server 2025 (signatures 1.463.418.0, run 45058235058) and in a real-time install on Windows 11 Arm (runs 45241837457 and 45368417016). This pull request scans every release MSI, zip and bundled file with Microsoft Defender in the existing Windows package jobs of release.yml and fails the build on a detection, a failed scan or an unavailable Defender, keeping engine and signature versions and file hashes as the defender-scan-<arch> artifact (scripts/ci/windows-defender-scan.ps1). Its 6 stub-Defender test cases passed locally under PowerShell 7.7.1 on macOS; the step has not run on a real windows-2025 runner; release.yml runs on pushes to main and on tags, not on pull requests, so its first result is the first Release run after this pull request merges. Not verified: a native Windows 11 x64 install with real-time and cloud protection (the report's scenario), and Authenticode signing (needs an owner signing enrolment such as SignPath Foundation). Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 239,
         "url": "https://github.com/AndreKurait/asagiri/issues/239"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 516,
       "title": "Apache Iggy can't start: the host-boundary filter blocks io_uring, and `seccomp=unconfined` / `--privileged` can't lift it",
-      "state": "open",
+      "state": "closed",
       "updated_at": "2026-11-18T08:42:07Z",
       "body_sha256": "b2ebca5a4ba4219cb5027c69f6b42f1f155af4b33262d6a703a8b6f5b4d1ef0f",
       "disposition": "partial",
-      "reason": "Document and verify inherited native-host io_uring restrictions separately from container seccomp profiles and explicit unconfined requests; preserve the host boundary.",
+      "reason": "The host boundary is unchanged: io_uring and vsock sockets stay blocked even with seccomp=unconfined or --privileged. From upstream libracoder/kiri@4dec2193 (\"Merge Kiri upstream through 2026-11-24\"), a create that asks for an unconfined seccomp profile now gets a warning that says so (daemon/engine.rs seccomp_option, daemon/api.rs, unit test seccomp_unconfined_warns_that_the_host_boundary_stays). The unit test passed in the full suites at the #547 head ae4ee6fd9 (merged as 8a841b9bf): macOS arm64 2,599 passed and 1 failed (an unrelated storage test that fails only under the local verify script); Linux aarch64 musl in a QEMU VM 2,603 passed, 0 failed, 8 ignored; hosted CI passed every required check and the Linux runtime conformance and Linux clients and integrations jobs. Not run: the tests/e2e.sh and tests/linux-host.sh cases against a live engine.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 240,
         "url": "https://github.com/AndreKurait/asagiri/issues/240"
-      }
+      },
+      "closed_at": "2026-11-23T13:06:00Z",
+      "incremental_reviewed_at": "2026-12-20"
     },
     {
       "number": 517,
@@ -2914,12 +2977,13 @@
       "updated_at": "2026-11-18T10:19:05Z",
       "body_sha256": "41ad542bc3c0e7482b0b194afad9806fe5d0c51d21c082fcf91d3fbab21b0bcc",
       "disposition": "deferred-feature",
-      "reason": "Existing managed WSL distributions and rootless operation need ownership, install, upgrade, socket and resource-isolation design and native tests.",
+      "reason": "Choosing an existing registered WSL distribution in Setup is implemented (PR #473, merge c4c60bff; tests/ui/setup-existing-distro.js; a native Windows Server 2025 wizard run is recorded in Asagiri #241). Not planned: running the engine without root in that distribution (the Linux backend requires root; a rootless runtime would be a separate design) and switching to another distribution after setup. Not verified: the picker on a Windows 11 desktop with a corporate-managed distribution. Asagiri #241 is closed with rootless operation declined. Native check in docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 241,
         "url": "https://github.com/AndreKurait/asagiri/issues/241"
-      }
+      },
+      "incremental_reviewed_at": "2026-12-18"
     },
     {
       "number": 518,
@@ -2994,5 +3058,98 @@
       "updated-public-discussion-comments.json": "8d9573a199ed857ebd5029e6cc7001ca3b9346e4a0425de636f53c5c505b86fa"
     }
   },
-  "previous_qualification_note": "Public review through the frozen 2026-11-16T13:52:12Z snapshot: 161 issues and 221 PRs. Runtime integration source 8064a186 includes the cgroup, seccomp, DNS, working-directory, GNU NSS and Armenian changes. The cgroup candidate passed 15 real guest tests after two baseline failures; the integrated source passed 17 DNS and 4 working-directory tests, and the locale passed 54 browser checks plus five language and one assembly test. Final platform/API, same-host performance and release qualification remain pending. Main last observed at 14:44 UTC is aa6c803; installed/published preview is dev.100 and stable is v0.1.5. These are dated evidence records, not complete feature or formal-verification claims."
+  "previous_qualification_note": "Public review through the frozen 2026-11-16T13:52:12Z snapshot: 161 issues and 221 PRs. Runtime integration source 8064a186 includes the cgroup, seccomp, DNS, working-directory, GNU NSS and Armenian changes. The cgroup candidate passed 15 real guest tests after two baseline failures; the integrated source passed 17 DNS and 4 working-directory tests, and the locale passed 54 browser checks plus five language and one assembly test. Final platform/API, same-host performance and release qualification remain pending. Main last observed at 14:44 UTC is aa6c803; installed/published preview is dev.100 and stable is v0.1.5. These are dated evidence records, not complete feature or formal-verification claims.",
+  "closure_update": {
+    "updated_at": "2026-12-18",
+    "closed_by_this_pull_request": [
+      78,
+      89,
+      93,
+      98,
+      99,
+      100,
+      101,
+      114,
+      115,
+      120,
+      121,
+      132,
+      137,
+      143,
+      148,
+      151,
+      155,
+      160,
+      163,
+      168,
+      175,
+      188,
+      191,
+      194,
+      206,
+      208,
+      213,
+      214,
+      226,
+      227,
+      230,
+      233,
+      237,
+      239,
+      241,
+      252,
+      267
+    ],
+    "pending_upstream_sync": [
+      111,
+      123,
+      141,
+      147,
+      149,
+      164,
+      173,
+      180,
+      184,
+      201,
+      229,
+      238,
+      240
+    ],
+    "open_owner_decision": [
+      506
+    ],
+    "native_acceptance_checklist": "docs/native-acceptance-checklist.md",
+    "tracker": {
+      "issue": 78,
+      "url": "https://github.com/AndreKurait/asagiri/issues/78",
+      "state": "Closed as a tracker by this pull request. Its last recorded gap, layer directory times through docker import on a Windows WSL 2 engine, gets the live check tests/import-directory-times.py in the Linux core live suite and the Windows Server 2025 WSL 2 job; it has not run yet, so its first result is this pull request's CI. The fix itself is in main (commit 728d57e7, adapted from Kiri #677 and #709). The 13 issues in pending_upstream_sync stay open until the upstream sync pull request lands; #506 stays open for an owner decision."
+    }
+  },
+  "sync_update": {
+    "updated_at": "2026-12-19",
+    "note": "Sync update 2026-12-19: the full synchronization with Kiri through 2026-12-19 (see UPSTREAM.md) brings upstream's changes for Kiri-209, Kiri-288, Kiri-315, Kiri-319, Kiri-350, Kiri-367, Kiri-378, Kiri-383 and Kiri-516, and the rest of Kiri-1415 for Kiri-251. Those rows are updated as of that date; upstream states and close times are as read from the public issues on 2026-12-18, and each reason says what has not run. The linked Asagiri tasks stay open-verification."
+  },
+  "merge_update": {
+    "updated_at": "2026-12-20",
+    "merge_commit": "8a841b9bf",
+    "pull_request_head": "ae4ee6fd9",
+    "closed_by_the_sync_pull_request": [
+      111,
+      123,
+      141,
+      147,
+      149,
+      164,
+      173,
+      180,
+      184,
+      229,
+      238,
+      240
+    ],
+    "still_open": [
+      201
+    ],
+    "note": "Merge update 2026-12-20: #547 merged the synchronization as 8a841b9bf (head ae4ee6fd9). It closed Asagiri #111, #123, #141, #147, #149, #164, #173, #180, #184, #229, #238 and #240, whose rows now carry status resolved-documented-gap; each reason says what has not run. The unit test suites ran at that head (macOS arm64: 2,599 passed, 1 failed, an unrelated storage test that fails only under the local verify script; Linux aarch64 musl in a QEMU VM: 2,603 passed, 0 failed, 8 ignored) and hosted CI passed every required check. No live Mac, Windows, VPN or WARP run was made. #201 (Kiri-415) stays open-verification: its kernel and daemon changes landed, but its small-file measurement on a Mac has not been made. Upstream states and close times of Kiri-93, Kiri-415, Kiri-477 and Kiri-509 are as read from the public issues on 2026-12-20."
+  }
 }

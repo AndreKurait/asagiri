@@ -1,0 +1,21 @@
+{
+  "summary": "A UsernsMap entry is refused at create exactly when its length is 0 or its container or host range would end past u32::MAX, so an accepted range never wraps, for every u32 triple.",
+  "source": "crates/asagiri/src/daemon/hostopts/userns_range_invalid.rs",
+  "signature": "pub(super) fn userns_range_invalid(c: u32, h: u32, l: u32) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "empty-extent-accepted", "before": "l == 0 || ", "after": ""},
+    {"name": "container-range-wraps", "before": "c.checked_add(l).is_none() || ", "after": ""},
+    {"name": "host-range-wraps", "before": "h.checked_add(l).is_none()", "after": "h.checked_add(l - l).is_none()"},
+    {"name": "both-ranges-must-wrap", "before": "is_none() || h.checked_add", "after": "is_none() && h.checked_add"},
+    {"name": "length-one-refused", "before": "l == 0 || ", "after": "l <= 1 || "},
+    {"name": "container-check-inverted", "before": "c.checked_add(l).is_none()", "after": "c.checked_add(l).is_some()"},
+    {"name": "empty-extent-needs-wrap", "before": "l == 0 || ", "after": "l == 0 && "}
+  ],
+  "retired_tests": []
+}

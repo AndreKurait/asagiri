@@ -1,0 +1,19 @@
+    loop
+        invariant
+            path@ == vstd::utf8::encode_utf8(path_text@),
+            root@ == vstd::utf8::encode_utf8(automount_root@),
+            root_ok(root@),
+            no_control(path@),
+            under(path@, root@),
+            drive == root@.len(),
+            path@.len() >= drive + 2,
+            letter(path@[drive as int]),
+            path@[drive + 1] == b'/',
+            drive + 2 <= start <= index <= path@.len(),
+            start == drive + 2 || path@[start - 1] == b'/',
+            forall|k: int| start <= k < index ==> #[trigger] path@[k] != b'/',
+            forall|k: int| drive + 2 <= k < start ==> !#[trigger] dot_at(path@, drive + 2, k),
+            has_component ==> has_part(path@, drive + 2),
+            !has_component ==> forall|k: int| drive + 2 <= k < start ==> #[trigger] path@[k] == b'/',
+        decreases path@.len() - index,
+    {

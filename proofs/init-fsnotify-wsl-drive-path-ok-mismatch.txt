@@ -1,0 +1,6 @@
+        if bytes[at] != root[at] {
+            proof {
+                if bytes@.subrange(0, n as int) == root@ {
+                    assert(bytes@.subrange(0, n as int)[at as int] == bytes@[at as int]);
+                }
+            }

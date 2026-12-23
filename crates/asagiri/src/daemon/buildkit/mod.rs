@@ -5,7 +5,9 @@
 //! RPC. Proxy its context/auth/secret/SSH services unchanged; only a Moby
 //! local-image export is received here and streamed into the image store.
 
+mod escaped_bytes;
 mod transport;
+mod valid_session_id;
 mod wire;
 
 use std::collections::HashMap;
@@ -25,7 +27,9 @@ use tokio::sync::{Semaphore, mpsc};
 use super::api::Next;
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
+use escaped_bytes::escaped_bytes;
 use transport::{MAX_DATA_MESSAGE, Prefixed, error};
+use valid_session_id::valid_session_id;
 
 const SOLVE: &str = "/moby.buildkit.v1.Control/Solve";
 const WORKERS: &str = "/moby.buildkit.v1.Control/ListWorkers";
@@ -59,7 +63,7 @@ impl Drop for SessionConnection {
 fn register(metadata: &HeaderMap) -> io::Result<SessionConnection> {
     let mut ids = metadata.get_all(SESSION_ID).iter();
     let id = ids.next().and_then(|id| id.to_str().ok()).unwrap_or_default();
-    if ids.next().is_some() || id.is_empty() || id.len() > 256 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) {
+    if ids.next().is_some() || !valid_session_id(id) {
         return Err(error("invalid BuildKit session ID"));
     }
     let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -153,7 +157,18 @@ pub(super) fn upgrade(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r
         }
         Some(registration)
     } else { None };
-    let Some((backend, _busy)) = admitted(req, super::builder::connection(engine), w, r)? else {
+    let Some(session) = session else {
+        // /grpc answers 101 at once and does the HTTP/2 handshake before the
+        // backend exists: the h2 server sends its SETTINGS straight away, and
+        // grpc-go drops a connection that has none within ~20s, which a first
+        // run's BuildKit pull and start can take (Kiri-1307). A probe that
+        // closes before the preface never wakes or pulls BuildKit.
+        let engine = engine.clone();
+        let gateway_engine = engine.clone();
+        native_upgrade(w, r, start_backend(engine), move || super::builder::host_gateway(&gateway_engine))?;
+        return Ok(Next::Close);
+    };
+    let Some((backend, _busy)) = admitted(super::builder::connection(engine), w)? else {
         return Ok(Next::Close);
     };
     let runtime = RUNTIME.as_ref().map_err(|e| error(e.to_string()))?;
@@ -161,7 +176,7 @@ pub(super) fn upgrade(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r
     let guest = UnixStream::from(backend.fd.try_clone()?);
     guest.set_nonblocking(true)?;
     // Write the upgrade before changing the shared socket's blocking mode.
-    w.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n")?;
+    w.write_all(SWITCHING)?;
     w.flush()?;
     client.set_nonblocking(true)?;
     let prefix = Bytes::copy_from_slice(r.buffer());
@@ -169,10 +184,7 @@ pub(super) fn upgrade(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r
     let result = runtime.block_on(async move {
         let client = Prefixed { io: tokio::net::UnixStream::from_std(client)?, prefix };
         let guest = transport::Framed::new(tokio::net::UnixStream::from_std(guest)?, backend);
-        match session {
-            Some(session) => session_proxy(client, guest, metadata, engine, session).await,
-            None => control_proxy(client, guest, engine).await,
-        }
+        session_proxy(client, guest, metadata, engine, session).await
     });
     // Disconnects cancel the affected RPCs and drop all relay ownership.
     if let Err(error) = result {
@@ -181,56 +193,110 @@ pub(super) fn upgrade(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r
     Ok(Next::Close)
 }
 
-type Backend = (asagiri_vmm::VsockStream, super::builder::Busy);
+const SWITCHING: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n";
+/// Bounds the HTTP/2 handshake and, after a backend failure, the whole
+/// rejected connection.
+const NATIVE_LIMIT: Duration = Duration::from_secs(15);
 
-fn admitted(req: &Request, result: Result<Backend, Error>, w: &mut UnixStream, r: &BufReader<UnixStream>) -> io::Result<Option<Backend>> {
-    let failure = match result {
-        Ok(backend) => return Ok(Some(backend)),
-        Err(failure) => failure,
-    };
-    // Buildx probes /grpc with only an HTTP upgrade when choosing its driver.
-    // A backend failure before 101 makes it create a different, unmanaged
-    // BuildKit container. Keep the native protocol available and reject its
-    // actual RPCs with the original admission error. /session has the opposite
-    // HTTP/2 direction (the client is the server), so keep its HTTP error.
-    if req.path != "/grpc" || matches!(&failure, Error::Unauthorized(_)) {
-        super::api::error_with(w, failure, "Connection: close\r\n")?;
-        return Ok(None);
-    }
-    let (code, message) = match failure {
-        Error::NotFound(message) => (5, message),
-        Error::BadRequest(message) | Error::Conflict(message) => (9, message),
-        Error::Io(error) => (14, error.to_string()),
-        Error::Unauthorized(_) => unreachable!(),
-    };
+type Backend = (asagiri_vmm::VsockStream, super::builder::Busy);
+type Upstream = (h2::client::SendRequest<Bytes>, transport::Task<Result<(), h2::Error>>);
+
+/// The managed backend, started on a thread of its own once polled: a
+/// first run pulls and starts BuildKit, which must not hold up the client's
+/// HTTP/2 connection or the runtime's threads. The Busy guard lives with
+/// the relay stream until the proxy ends.
+async fn start_backend(engine: Arc<Engine>) -> Result<Upstream, Error> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().name("asa-buildkit-start".into())
+        .spawn(move || { let _ = send.send(super::builder::connection(&engine)); })?;
+    let (stream, busy) = receive.await.map_err(|_| error("BuildKit start stopped"))??;
+    let guest = UnixStream::from(stream.fd.try_clone()?);
+    guest.set_nonblocking(true)?;
+    let guest = transport::Framed::new(tokio::net::UnixStream::from_std(guest)?, (stream, busy));
+    Ok(transport::client(guest).await?)
+}
+
+/// Answers a /grpc upgrade with 101 whatever the backend's fate. Buildx
+/// probes /grpc with only an HTTP upgrade when choosing its driver, and a
+/// failure before 101 makes it create a different, unmanaged BuildKit
+/// container. A backend failure is returned on the actual RPCs instead.
+fn native_upgrade<F>(w: &mut UnixStream, r: &BufReader<UnixStream>, backend: F, gateway: impl FnOnce() -> String) -> io::Result<()>
+where F: Future<Output = Result<Upstream, Error>> {
     let runtime = RUNTIME.as_ref().map_err(|e| error(e.to_string()))?;
     let client = w.try_clone()?;
     let prefix = Bytes::copy_from_slice(r.buffer());
-    w.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n")?;
+    // Write the upgrade before changing the shared socket's blocking mode.
+    w.write_all(SWITCHING)?;
     w.flush()?;
     client.set_nonblocking(true)?;
     let result = runtime.block_on(async {
         let client = Prefixed { io: tokio::net::UnixStream::from_std(client)?, prefix };
-        control_admission_error(client, code, &message, Duration::from_secs(15)).await
+        control(client, backend, gateway, NATIVE_LIMIT).await
     });
+    // Disconnects cancel the affected RPCs and drop all relay ownership.
     if let Err(error) = result {
-        crate::diag::debug!("Rejected BuildKit connection ended", error = error);
+        crate::diag::debug!("BuildKit connection ended", error = error);
     }
-    Ok(None)
+    Ok(())
 }
 
-async fn control_admission_error<T>(io: T, code: u8, message: &str, timeout: Duration) -> io::Result<()>
-where T: AsyncRead + AsyncWrite + Unpin {
-    // Bound the entire rejected connection, including a peer that upgrades
-    // but never sends the HTTP/2 preface, an RPC, or a disconnect.
-    tokio::time::timeout(timeout, async {
-        let mut connection = transport::server(io).await?;
-        while let Some(request) = connection.accept().await {
-            let (_, mut respond) = request.map_err(error)?;
-            status(&mut respond, code, message)?;
+/// /session has the opposite HTTP/2 direction (the client is the server),
+/// so its backend comes first and a failure stays an HTTP error.
+fn admitted(result: Result<Backend, Error>, w: &mut UnixStream) -> io::Result<Option<Backend>> {
+    match result {
+        Ok(backend) => Ok(Some(backend)),
+        Err(failure) => {
+            super::api::error_with(w, failure, "Connection: close\r\n")?;
+            Ok(None)
         }
-        Ok(())
-    }).await.map_err(error)?
+    }
+}
+
+fn grpc_failure(failure: Error) -> (u8, String) {
+    match failure {
+        Error::NotFound(message) => (5, message),
+        Error::BadRequest(message) | Error::Conflict(message) => (9, message),
+        Error::Forbidden(message) => (7, message),
+        // After 101 an HTTP 401 is no longer possible; gRPC's own code.
+        Error::Unauthorized(message) => (16, message),
+        Error::Io(error) => (14, error.to_string()),
+    }
+}
+
+/// The client's HTTP/2 connection for /grpc. The handshake sends SETTINGS
+/// and reads the preface first; only then is `backend` polled. Until it
+/// resolves, the connection keeps answering (SETTINGS ACK, PING) and h2
+/// queues the RPCs that arrive, bounded by max_concurrent_streams.
+async fn control<T, F>(io: T, backend: F, gateway: impl FnOnce() -> String, limit: Duration) -> io::Result<()>
+where T: AsyncRead + AsyncWrite + Unpin,
+      F: Future<Output = Result<Upstream, Error>> {
+    let mut connection = tokio::time::timeout(limit, transport::server(io)).await.map_err(error)??;
+    let mut backend = std::pin::pin!(backend);
+    let ready = tokio::select! {
+        ready = &mut backend => ready,
+        closed = std::future::poll_fn(|cx| connection.poll_closed(cx)) => return closed.map_err(error),
+    };
+    match ready {
+        Ok((upstream, mut driver)) => {
+            let context = Context::Control { gateway: gateway() };
+            tokio::select! {
+                result = serve_on(connection, upstream, context) => result,
+                _ = &mut driver.0 => Err(error("BuildKit backend connection ended")),
+            }
+        }
+        Err(failure) => {
+            let (code, message) = grpc_failure(failure);
+            // Bound the rejected connection: a peer may never send an RPC
+            // or disconnect.
+            tokio::time::timeout(limit, async {
+                while let Some(request) = connection.accept().await {
+                    let (_, mut respond) = request.map_err(error)?;
+                    status(&mut respond, code, &message)?;
+                }
+                Ok(())
+            }).await.map_err(error)?
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -241,7 +307,11 @@ enum Context {
 
 async fn serve<T>(io: T, upstream: h2::client::SendRequest<Bytes>, context: Context) -> io::Result<()>
 where T: AsyncRead + AsyncWrite + Unpin {
-    let mut connection = transport::server(io).await?;
+    serve_on(transport::server(io).await?, upstream, context).await
+}
+
+async fn serve_on<T>(mut connection: h2::server::Connection<T, Bytes>, upstream: h2::client::SendRequest<Bytes>, context: Context) -> io::Result<()>
+where T: AsyncRead + AsyncWrite + Unpin {
     let mut calls = tokio::task::JoinSet::new();
     while let Some(next) = connection.accept().await {
         let (request, mut respond) = next.map_err(error)?;
@@ -276,17 +346,6 @@ where T: AsyncRead + AsyncWrite + Unpin {
     // JoinSet aborts pending calls on a disconnect, propagating HTTP/2 resets
     // to the backend and removing their export registrations.
     Ok(())
-}
-
-async fn control_proxy<C, B>(client: C, backend: B, engine: Arc<Engine>) -> io::Result<()>
-where C: AsyncRead + AsyncWrite + Unpin,
-      B: AsyncRead + AsyncWrite + Unpin + Send + 'static {
-    let (upstream, mut driver) = transport::client(backend).await?;
-    let gateway = super::mirror::host_addr(&engine);
-    tokio::select! {
-        result = serve(client, upstream, Context::Control { gateway }) => result,
-        _ = &mut driver.0 => Err(error("BuildKit backend connection ended")),
-    }
 }
 
 async fn session_proxy<C, B>(client: C, backend: B, metadata: HeaderMap, engine: Arc<Engine>, session: SessionConnection) -> io::Result<()>
@@ -330,16 +389,7 @@ where C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 }
 
 fn escaped(message: &str) -> String {
-    let mut output = String::new();
-    for byte in message.bytes().take(1024) {
-        if (32..127).contains(&byte) && byte != b'%' {
-            output.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut output, "%{byte:02X}");
-        }
-    }
-    output
+    escaped_bytes(message).into_iter().map(char::from).collect()
 }
 
 fn status(respond: &mut SendResponse<Bytes>, code: u8, message: &str) -> io::Result<()> {
@@ -508,8 +558,12 @@ mod tests {
             let mut output = server.try_clone()?;
             let mut input = BufReader::new(server);
             let req = http::read_request(&mut input, |_, _| false)?.expect("upgrade request");
-            assert!(admitted(&req, Err(failure), &mut output, &input)?.is_none());
-            Ok(())
+            if req.path == "/grpc" {
+                native_upgrade(&mut output, &input, async move { Err(failure) }, || unreachable!("no backend"))
+            } else {
+                assert!(admitted(Err(failure), &mut output)?.is_none());
+                Ok(())
+            }
         });
         write!(client, "POST {path} HTTP/1.1\r\nHost: asagiri\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n").unwrap();
         (BufReader::new(client), handler)
@@ -538,7 +592,14 @@ mod tests {
     #[test]
     fn native_admission_failure_preserves_upgrade_and_original_grpc_error() {
         let message = "extraction point is not a directory: /etc";
-        let (mut input, handler) = failed_admission("/grpc", Error::BadRequest(message.into()));
+        native_admission_failure(Error::BadRequest(message.into()), "9", message);
+        // 101 is written before the backend is asked for, so even an
+        // authorization failure is an RPC error now, with gRPC's own code.
+        native_admission_failure(Error::Unauthorized("denied".into()), "16", "denied");
+    }
+
+    fn native_admission_failure(failure: Error, code: &str, message: &str) {
+        let (mut input, handler) = failed_admission("/grpc", failure);
         assert_eq!(upgrade_head(&mut input),
             "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n");
         let prefix = Bytes::copy_from_slice(input.buffer());
@@ -560,7 +621,7 @@ mod tests {
                     body.send_data(transport::frame(b"\x0a\x07blocked"), end_stream).unwrap();
                     let response = response.await.unwrap();
                     assert_eq!(response.status(), 200);
-                    assert_eq!(response.headers()["grpc-status"], "9");
+                    assert_eq!(response.headers()["grpc-status"], code);
                     assert_eq!(response.headers()["grpc-message"], message);
                     assert!(response.body().is_end_stream(), "admission error must end in response headers");
                     assert!(response.into_body().data().await.is_none(), "rejected RPC must return no solve output");
@@ -583,10 +644,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_session_and_unauthorized_admissions_keep_http_errors() {
+    fn failed_session_admissions_keep_http_errors() {
         for (path, failure, status) in [
             ("/session", Error::BadRequest("uninstalled trust policy".into()), 400),
-            ("/grpc", Error::Unauthorized("denied".into()), 401),
+            ("/session", Error::Unauthorized("denied".into()), 401),
         ] {
             let (mut input, handler) = failed_admission(path, failure);
             let head = upgrade_head(&mut input);
@@ -594,7 +655,7 @@ mod tests {
             assert!(head.contains("Connection: close\r\n"));
             let mut body = String::new();
             input.read_to_string(&mut body).unwrap();
-            assert!(body.contains(if path == "/session" { "uninstalled trust policy" } else { "denied" }));
+            assert!(body.contains(if status == 400 { "uninstalled trust policy" } else { "denied" }));
             admission_finished(handler);
         }
     }
@@ -604,14 +665,138 @@ mod tests {
         for handshake in [false, true] {
             let (client_io, server_io) = tokio::io::duplex(4096);
             let mut peer = Some(client_io);
-            let mut server = transport::spawn(control_admission_error(
-                server_io, 9, "uninstalled trust policy", Duration::from_millis(50)));
+            let mut server = transport::spawn(control(server_io,
+                async { Err(Error::BadRequest("uninstalled trust policy".into())) },
+                || unreachable!("no backend"), Duration::from_millis(50)));
             let _client = if handshake {
                 Some(transport::client(peer.take().unwrap()).await.unwrap())
             } else { None };
             let failure = tokio::time::timeout(Duration::from_secs(2), &mut server.0).await
                 .expect("rejected connection outlived its deadline").unwrap().unwrap_err();
             assert!(failure.to_string().contains("deadline"), "{failure}");
+        }
+    }
+
+    /// One raw HTTP/2 frame: (type, flags, stream, payload).
+    async fn frame_from<T: AsyncRead + Unpin>(io: &mut T) -> (u8, u8, u32, Vec<u8>) {
+        let mut head = [0; 9];
+        io.read_exact(&mut head).await.unwrap();
+        let len = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
+        let mut payload = vec![0; len];
+        io.read_exact(&mut payload).await.unwrap();
+        (head[3], head[4], u32::from_be_bytes(head[5..9].try_into().unwrap()) & 0x7fff_ffff, payload)
+    }
+
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+
+    #[tokio::test]
+    async fn first_run_sends_settings_and_answers_ping_before_the_backend_is_ready() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let started = Arc::new(AtomicBool::new(false));
+            let (release, gate) = tokio::sync::oneshot::channel::<()>();
+            let (mut client, server_io) = tokio::io::duplex(1 << 16);
+            let flag = started.clone();
+            let backend = async move {
+                flag.store(true, Ordering::Release);
+                // A BuildKit image pull and container start that has not
+                // finished; it fails once released.
+                let _ = gate.await;
+                Err(Error::Io(error("BuildKit start failed")))
+            };
+            let mut server = transport::spawn(control(server_io, backend, || unreachable!("no backend"), Duration::from_secs(5)));
+            // The server's SETTINGS comes without the client's preface or
+            // the backend: grpc-go waits for it with a deadline.
+            let (kind, flags, stream, _) = frame_from(&mut client).await;
+            assert_eq!((kind, flags & 1, stream), (4, 0, 0), "first frame must be the server's SETTINGS");
+            assert!(!started.load(Ordering::Acquire), "the backend started before the client's preface");
+            client.write_all(PREFACE).await.unwrap();
+            client.write_all(b"\0\0\x08\x06\0\0\0\0\0pingpong").await.unwrap();
+            let (mut settings_ack, mut pong) = (false, false);
+            while !(settings_ack && pong) {
+                let (kind, flags, _, payload) = frame_from(&mut client).await;
+                match (kind, flags & 1) {
+                    (4, 1) => settings_ack = true,
+                    (6, 1) => { assert_eq!(payload, b"pingpong"); pong = true; }
+                    (4, 0) | (8, _) => {}
+                    other => panic!("unexpected frame before the backend is ready: {other:?}"),
+                }
+            }
+            assert!(started.load(Ordering::Acquire), "the backend is started once the preface is in");
+            assert!(!server.0.is_finished(), "the connection must wait for the backend");
+            drop(release);
+            drop(client);
+            (&mut server.0).await.unwrap().unwrap();
+        }).await.expect("early SETTINGS test timed out");
+    }
+
+    #[tokio::test]
+    async fn rpcs_sent_while_the_backend_starts_are_answered_once_it_is_ready() {
+        for works in [true, false] {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (backend_io, proxy_backend) = tokio::io::duplex(4096);
+                let _buildkit = transport::spawn(async move {
+                    let mut connection = transport::server(backend_io).await?;
+                    while let Some(request) = connection.accept().await {
+                        let (request, mut respond) = request.map_err(error)?;
+                        assert_eq!(request.uri().path(), WORKERS);
+                        let mut output = respond.send_response(Response::builder()
+                            .header("content-type", "application/grpc").body(()).map_err(error)?, false).map_err(error)?;
+                        // ListWorkersResponse { record { ID: "w" } }
+                        transport::send(&mut output, transport::frame(b"\x0a\x03\x0a\x01w")).await?;
+                        transport::finish(&mut output, Some(trailers(0, "")))?;
+                    }
+                    Ok::<(), io::Error>(())
+                });
+                let (release, gate) = tokio::sync::oneshot::channel::<()>();
+                let backend = async move {
+                    gate.await.map_err(|_| error("released"))?;
+                    if !works { return Err(Error::Conflict("BuildKit image pull failed".into())); }
+                    Ok(transport::client(proxy_backend).await?)
+                };
+                let (client_io, proxy_io) = tokio::io::duplex(1 << 16);
+                let _proxy = transport::spawn(control(proxy_io, backend, || "192.0.2.7".into(), Duration::from_secs(5)));
+                let (client, _client_connection) = transport::client(client_io).await.unwrap();
+                let request = H2Request::builder().method("POST").uri(format!("http://asagiri{WORKERS}"))
+                    .header("content-type", "application/grpc").body(()).unwrap();
+                let (response, mut body) = client.ready().await.unwrap().send_request(request, false).unwrap();
+                body.send_data(transport::frame(b""), true).unwrap();
+                let mut response = std::pin::pin!(response);
+                assert!(tokio::time::timeout(Duration::from_millis(100), &mut response).await.is_err(),
+                    "an RPC was answered before the backend was ready");
+                release.send(()).unwrap();
+                let response = response.await.unwrap();
+                assert_eq!(response.status(), 200);
+                if works {
+                    let (data, trailers) = transport::unary(response.into_body()).await.unwrap();
+                    let data = data.expect("ListWorkers reply");
+                    assert!(data.windows(9).any(|w| w == b"192.0.2.7"), "missing host-gateway label: {data:?}");
+                    assert_eq!(trailers.expect("trailers")["grpc-status"], "0");
+                } else {
+                    assert_eq!(response.headers()["grpc-status"], "9");
+                    assert_eq!(response.headers()["grpc-message"], "BuildKit image pull failed");
+                    assert!(response.body().is_end_stream());
+                }
+            }).await.expect("parked RPC test timed out");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_probe_without_an_http2_preface_never_starts_the_backend() {
+        for silent in [false, true] {
+            let started = Arc::new(AtomicBool::new(false));
+            let flag = started.clone();
+            let backend = async move {
+                flag.store(true, Ordering::Release);
+                Err(Error::Io(error("unexpected start")))
+            };
+            let (client, server_io) = tokio::io::duplex(4096);
+            let server = control(server_io, backend, || unreachable!("no backend"), Duration::from_millis(50));
+            // Buildx's driver probe closes after 101; a silent peer is cut
+            // off by the handshake bound.
+            let _client = if silent { Some(client) } else { drop(client); None };
+            let result = tokio::time::timeout(Duration::from_secs(2), server).await.expect("probe outlived its bound");
+            assert!(result.is_err(), "a connection without a preface is not a clean HTTP/2 session");
+            assert!(!started.load(Ordering::Acquire), "a probe started BuildKit");
         }
     }
 

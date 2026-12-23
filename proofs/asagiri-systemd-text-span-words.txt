@@ -1,0 +1,12 @@
+        proof {
+            lemma_words(buf[at as int], buf[at + 1], buf[at + 2], buf[at + 3]);
+            assert(at as int == aligned4(pos as int));
+            assert(text_size(buf@, pos as int, le, true) == if le {
+                le_value(buf@[at as int], buf@[at + 1], buf@[at + 2], buf@[at + 3])
+            } else {
+                le_value(buf@[at + 3], buf@[at + 2], buf@[at + 1], buf@[at as int])
+            }) by {
+                reveal(wide_length);
+            }
+        }
+        let word = if le {

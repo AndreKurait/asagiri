@@ -1,0 +1,9 @@
+    while index < head.len()
+        invariant
+            bytes@ == utf8(name),
+            head@ == utf8(prefix),
+            bytes@.len() >= head@.len(),
+            0 <= index <= head@.len(),
+            forall|k: int| 0 <= k < index ==> bytes@[k] == head@[k],
+        decreases head@.len() - index,
+    {

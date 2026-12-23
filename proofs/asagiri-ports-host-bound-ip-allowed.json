@@ -1,0 +1,16 @@
+{
+  "summary": "A host-bound session is relayed only for the exact address 127.0.0.1 and only when the router predicate answered false for its port; for that address a refusal means the router answered true.",
+  "source": "crates/asagiri/src/daemon/ports/host_bound_ip_allowed.rs",
+  "signature": "pub(super) fn host_bound_ip_allowed(ip: [u8; 4], port: u16, router: impl Fn(u16) -> bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed"],
+  "mutants": [
+    {"name": "any-127-address", "before": "ip == [127, 0, 0, 1]", "after": "ip[0] == 127"},
+    {"name": "router-ignored", "before": "&& !router(port)", "after": "&& !router(0)"},
+    {"name": "router-inverted", "before": "&& !router(port)", "after": "&& router(port)"},
+    {"name": "wildcard-allowed", "before": "[127, 0, 0, 1]", "after": "[0, 0, 0, 0]"},
+    {"name": "or-instead-of-and", "before": "ip == [127, 0, 0, 1] && !router(port)", "after": "ip == [127, 0, 0, 1] || !router(port)"},
+    {"name": "octets-reversed", "before": "[127, 0, 0, 1]", "after": "[1, 0, 0, 127]"}
+  ],
+  "retired_tests": []
+}

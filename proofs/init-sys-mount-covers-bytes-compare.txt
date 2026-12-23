@@ -1,0 +1,10 @@
+    while i < m
+        invariant
+            1 <= m <= mp@.len(),
+            m == strip_len(mp@),
+            m <= t <= target@.len(),
+            t == strip_len(target@),
+            i <= m,
+            forall|j: int| 0 <= j < i ==> mp@[j] == target@[j],
+        decreases m - i,
+    {

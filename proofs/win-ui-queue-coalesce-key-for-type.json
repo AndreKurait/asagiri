@@ -1,0 +1,63 @@
+{
+  "summary": "An event type is coalesced exactly when it is one of the fifteen replaceable latest-state types (lists, vm, state, status, dockersock, docker_state, usage, storage, domains, prefs, k8s, builds, volumesizes, diskusage, updatestate), and its slot key is the type itself.",
+  "source": "crates/asagiri-win/src/ui_queue/coalesce_key_for_type.rs",
+  "signature": "pub fn coalesce_key_for_type(ty: &str) -> Option<&'static str> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < COALESCED.len() {",
+      "file": "proofs/win-ui-queue-coalesce-key-for-type-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "logs-coalesced",
+      "before": "\"diskusage\", \"updatestate\"]",
+      "after": "\"diskusage\", \"logs\"]"
+    },
+    {
+      "name": "vm-streams",
+      "before": "[\"lists\", \"vm\",",
+      "after": "[\"lists\", \"vms\","
+    },
+    {
+      "name": "last-type-unread",
+      "before": "    while index < COALESCED.len() {\n        if",
+      "after": "    while index < COALESCED.len() {\n        if index + 1 < COALESCED.len() &&"
+    },
+    {
+      "name": "first-type-skipped",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "wrong-slot",
+      "before": "return Some(COALESCED[index]);",
+      "after": "return Some(COALESCED[0]);"
+    },
+    {
+      "name": "unknown-is-lists",
+      "before": "    }\n    None\n}",
+      "after": "    }\n    Some(COALESCED[0])\n}"
+    },
+    {
+      "name": "review-length-only-match",
+      "before": "if COALESCED[index] == ty {",
+      "after": "if COALESCED[index].len() == ty.len() {"
+    },
+    {
+      "name": "review-stride-two",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    }
+  ],
+  "retired_tests": []
+}

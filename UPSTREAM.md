@@ -10,7 +10,10 @@ all 231 reports to checked-in checks or explicit remaining gaps. The records
 retain upstream state, source identities, patch hashes and previous reviews.
 All 70 new issue bodies and 134 changed discussion comments were read.
 PR rows distinguish completed source review from implementation review that
-remains open.
+remains open. The inventory describes upstream as of that snapshot. The code
+has since been synchronized with upstream through 2026-12-19 (see
+[below](#full-synchronization-through-2026-12-19)); only the rows that name a
+later date were updated after it.
 
 The [linked verification work](docs/upstream-audit-tasks.md) contains 176
 cases published in this fork, plus the rustix advisory found during source
@@ -18,7 +21,7 @@ review. Related reports share a task where recorded. Source and execution
 evidence are required before closing a task; native-platform and design
 gaps stay open.
 
-The current integration adds production-bound health, HTTP parser and layer
+An earlier integration added production-bound health, HTTP parser and layer
 admission proofs, cancellable layer waiters, fail-safe container metadata,
 TCP/file-read fixes and five Docker API compatibility ports. Local baseline
 failures and candidate checks are preserved; complete platform, live API and
@@ -31,6 +34,162 @@ cleanup p95 that motivated the removed-cgroup regression checks.
 search, with further [runtime contracts](docs/verified-runtime.md). These
 function proofs do not certify the complete engine. Prior release and
 component evidence remain in `docs/verification/` and the audit JSON records.
+
+## Full synchronization through 2026-12-19
+
+The tree contains upstream `main` through libracoder/kiri@f9c62f27
+(2026-12-23), except for the parts listed under [Not taken](#not-taken). The
+full synchronization ended at e4f744ee (2026-12-19); the later merges in the
+table below follow the same method.
+
+### Method
+
+`refs/lineage/kiri` is a renamed copy of upstream history. Its first commit is
+the tree of upstream libracoder/kiri@baa2d41 with `scripts/rebrand.py` applied
+and nothing else. Each of the 550 later upstream commits is re-created the same
+way, with its original author and date and an `Upstream-Commit` trailer. The
+commit "upstream: adopt the rebranded Kiri baseline as the merge base" joined
+that first commit with `git merge -s ours`, so every later step is an ordinary
+three-way merge whose base is upstream's own history. Conflicts were resolved
+file by file. Each left-out part was written down with its reason, and the
+tables below summarize those lists.
+
+These merges are in the first-parent history, oldest first:
+
+| Merge | Last upstream commit | Notes |
+| --- | --- | --- |
+| Merge Kiri upstream through v0.2.2 | `686bffa5` | |
+| Merge Kiri upstream through 2026-11-24 | `20ecd5ca` | followed by "Merge the slice 1 build fixes" |
+| Merge Kiri upstream through v0.3.0 | `dbaa28c4` | host egress relay; followed by "Merge the slice 2a build fixes" |
+| Merge Kiri upstream through v0.3.1 | `48cda3c8` | |
+| Merge Kiri upstream through 2026-12-18 | `0d49886b` | macOS 12.3 minimum; containerd and CRI messages |
+| Merge Kiri upstream through 2026-12-19 | `e4f744ee` | |
+| Merge the guest and wire ports of open Kiri pull requests | | [ports](#ports-of-open-upstream-work), group a |
+| Merge the daemon and engine ports of open Kiri pull requests | | group b |
+| Merge the setup, Windows and window ports of open Kiri pull requests | | group c |
+| Merge main and the follow-ups to pull request 545 | | Asagiri `main` |
+| Merge Kiri upstream through 2026-12-23 | `f9c62f27` | the HVF backend series (Kiri-1547, 1548, 1582, 1583, 1585 to 1587), Settings, General (Kiri-1571) |
+
+### Deliberate differences
+
+| Area | Asagiri | Upstream |
+| --- | --- | --- |
+| Hosts, feeds and keys | No default update feed, no Kiri host, no Kiri key | `runkiri.com` feeds, directory, forum, share and SSO hosts |
+| Wire protocol | Asagiri's own numbers: `PROTOCOL` 23; kinds 78, 79, 81 and 84 exist only in Asagiri, `FS_EVENTS` is 80, and upstream's later kinds sit at 85-107 | upstream's numbers |
+| Vsock ports | build SSH 1043, containerd API 1044, UDP host relay 1045, GPU bridge 1046 | 1041, 1037, 1042, 1043 |
+| Published ports | loopback only on Windows when no address is given; no implicit wildcard listener | wildcard fallback for macOS low ports |
+| HTTPS trust | the platform trust store (rustls-platform-verifier) | its own merged root store |
+| Custom seccomp | compiled in the guest | compiled by the daemon |
+| Container start | `clone3` with `CLONE_INTO_CGROUP` is required, with no `clone(2)` fallback; the guest keeps a synchronous start, with no `AwaitStart` | `clone(2)` fallback; asynchronous start |
+| Host boundary | `io_uring` is denied across the host boundary | |
+| cgroups | hybrid trees and `--cgroupns=host` refused; the device filter fails closed; cgroups removed through a pinned descriptor | hybrid trees run; `--cgroupns=host` |
+| containerd and CRI | one gate, `ASAGIRI_CONTAINERD_API=1` (or node mode) | socket bound at every daemon start |
+| Plugins | off by default (Settings, "Closed beta"); no built-in directory (`ASAGIRI_PLUGIN_DIRECTORY_URL` and `_KEYS` are empty) | on, with Kiri's directory |
+| Forge | off by default, not bundled, no download address, no `kfg` alias | bundled, on by default |
+| GPU (Kiri-1546) | off by default (`asagiri gpu enable`, Settings, GPU): until then the Docker API refuses every `--gpus`, DeviceRequest and CDI `--device` name, and the CRI runtime (itself off unless `ASAGIRI_CONTAINERD_API=1`) refuses GPU CDI names (`gpu.asagiri.dev/*` and kinds ending in `/gpu`), and on Apple silicon no Metal bridge socket is served and nothing is relayed on vsock 1046; the inference proxy and the bridge's `/v1/info` probe take the host-loopback rules (`ASAGIRI_HOST_LOOPBACK`, router ports), and the bridge reads a request body only on the routes that take one (compute 16 MiB, inference 4 MiB); the built-in CDI vendor is `gpu.asagiri.dev`; the DRA plugin's API client trusts the platform when the kubeconfig names no CA | on by default; `gpu.runkiri.com` |
+| Outbound relay | the host egress relay refuses loopback, link-local, multicast, `host.docker.internal` and the VM's subnet (`egress_allowed`) | |
+| Userspace NAT and HVF networking | the VM's DNS queries go only to a nameserver the Mac is configured with, and are dropped when it has none; a loopback nameserver is used only while `ASAGIRI_HOST_LOOPBACK` is on and the daemon does not refuse port 53; destinations and gateway ports pass the proved `remote_for` and `remote_refused` checks | falls back to 1.1.1.1 |
+| BuildKit | Asagiri's HTTP/2 bridge for `/grpc` and `/session` | a gRPC relay |
+| Registries | settings in Asagiri's own files; no `asagiri registry` command | `daemon.json` mirrors and insecure registries, `registry` command |
+| Windows launch | opening the window revives the daemon and never wakes a stopped engine | launch wakes the engine |
+| Linux packages | an upgrade does not restart the engine; one package, no separate window package | `try-restart` on upgrade; headless engine plus a window package |
+| AppImage | no zsync update information; Asagiri builds its own runtime | zsync; prebuilt runtime |
+| Tray | the existing ksni tray | a new StatusNotifierItem module |
+| Linux import | `asagiri import` works on Linux | refused on Linux (Kiri-1488) |
+| Guest kernel patches | Asagiri's numbering kept | upstream numbering |
+| Overlay | `metacopy` and `redirect_dir` off | `index=off,redirect_dir=nofollow` |
+| Linux engine | GNU-linked, using NSS for user and group lookups | static, with a `getent` fallback |
+| Socket group | `asagiri` | `docker` when it exists |
+| Linux host firewall | never edits the host's filter table (`FORWARD`, `DOCKER-USER`, `INPUT`) or firewalld; a host `DROP` policy blocks bridge traffic until the operator adds the scoped rules in `docs/linux-firewall.md` | adds its own accept rules there and a firewalld zone and policy (Kiri-705, Kiri-696) |
+| Image labels | an image without labels lists `Labels: null`, in the image list and in `system df` | `{}` |
+| `docker load` | a layer that fails verification is an error row in the 200 stream | 400 |
+| `NanoCpus` | any value above 0 is accepted at create | below 0.01 CPU is refused (Kiri-1178) |
+| Exec with an unknown user | created, then refused when it starts: the message on its stream, exit code 126 | refused when it is created (Kiri-1122) |
+| AppArmor without `apparmor_parser` | on a host whose kernel has AppArmor but no `apparmor_parser` (a Docker-in-Docker image, a minimal install), AppArmor counts as not usable, as it does for Docker Engine: containers run without a profile and the engine warns once when it starts. A parser that is there and fails still refuses the container | refuses every container that would get the default profile |
+
+### Not taken
+
+| Group | Upstream parts | Why |
+| --- | --- | --- |
+| Kiri services | update feeds and their hint texts, the plugin directory and developer pages, the forum and Community links, `runkiri.cloud` share names and the hosted SSO fallback, the Forge download and its pins, release-note hosts | no Kiri hosts or keys |
+| Prompts | the GitHub star prompt and its confetti, the "Kiri Forge is out" card, "Asagiri Cloud" wording | not Asagiri features |
+| Container start | the `clone(2)` fallback, hybrid cgroup trees, `--cgroupns=host`, user-namespace pods, the guest `AwaitStart` and `CancelStart` gating, pre-start command emulation, the daemon-side seccomp compiler | the start and isolation rules above |
+| Registries | `daemon.json` registry settings and their routes, the `asagiri registry` command, plain-HTTP mirrors without an opt-in, scheme caches and hand-followed redirects | registry settings stay in Asagiri's files, with explicit HTTP opt-in |
+| Image store | salvage of a damaged `images.json`, the in-process index lock with its fallback, digest-pinned `RepoTags` in saves | Asagiri leaves an index it cannot recover exactly unchanged, keeps cross-process locking, and keeps digests out of `RepoTags` |
+| Import | the `retar` rewriter, helper images picked from official repositories, automatic import of missing named volumes, the Linux refusal | Asagiri's journaled import with one pinned helper digest stays |
+| Networking and memory | reordering the forward chain ahead of the MSS clamp, the macOS wildcard fallback for low ports, `dial_loopback` without a deadline, upstream's `DnsRename` layout, the `Uplink` model, upstream's memory balloon policy | Asagiri's tested equivalents stay |
+| Windows | launch that wakes the engine, a 3 s cache of the other-engine check, the `Handover` shape of the pipe server, `dockerctx` writes of the current context, silent updates of unsigned builds | Asagiri's launch, context and update rules |
+| Packaging | the separate window package, restart on upgrade, zsync, the prebuilt AppImage runtime, the Arch `PKGBUILD`, Homebrew and Nix text for Kiri, SignPath wording, `test-version.sh` stamping from the feed | the package rules above |
+| Linux host firewall | the automatic `FORWARD`, `DOCKER-USER` and `INPUT` rules, the nf_tables writer for hosts without iptables, the firewalld zone and policy, the build mirror's `INPUT` rule and its port file, the package scripts that removed the firewalld objects | Asagiri does not override an operator's firewall; `tests/linux-firewall.py` and `docs/linux-firewall.md` hold that. Kept: rebuilding Asagiri's own table after a flush, the rules in that table that keep its bridges apart from another engine's, and the read-only warning for an nftables chain that drops |
+| Tests | tests that hold only for left-out behavior, and raising the stalled-window commit-leak bound from 128 MiB to 256 MiB | tests are not loosened |
+
+### Ports of open upstream work
+
+These upstream pull requests and issue fixes were open when they were ported.
+No test run of these ports is recorded here.
+
+| Upstream | In Asagiri |
+| --- | --- |
+| Kiri-1329 | UDP host relay, off by default (`ASAGIRI_HOST_UDP=on`), vsock 1045 |
+| Kiri-1288 (issue) | the four `net.core` buffer keys apply VM-wide, raised only and capped at 64 MiB; refused on a Linux host, in WSL and with `--network host` |
+| Kiri-1005 | PAX bounds, an IPC sysctl allowlist, hub repository name checks, a pinned kernel tarball hash (not compared with kernel.org) |
+| Kiri-1028 | IRQ and RPS placement, with its kernel config lines (`CONFIG_RPS`, `CONFIG_TRANSPARENT_HUGEPAGE_MADVISE`) |
+| Kiri-1308 | the e2e cross-memory-attach check, with `CONFIG_CROSS_MEMORY_ATTACH` |
+| Kiri-731 | single-node Swarm: host-mode ports, and ingress-mode ports on a one-replica service, published on 127.0.0.1; ingress-mode ports with more than one replica refused; no routing mesh |
+| Kiri-920 | `/metrics`, prune with `keep=N`, checkpoints; sealed secrets left out |
+| Kiri-1337 | `docker save --platform` and API 1.48; `load` unchanged |
+| Kiri-1310 | standalone Compose |
+| Kiri-1364 | HTML template output |
+| Kiri-1382 | the Verified badge |
+| Kiri-1385 | guided plugin setup |
+| Kiri-1395 | a cap on log followers |
+| Kiri-1396 | the share link number |
+| Kiri-213 (issue) | a test only |
+| Kiri-638 (issue) | the run button |
+| Kiri-976 (issue) | `machine --home` for a local home |
+| Kiri-1286 (issue) | Rosetta for every Buildx builder |
+| Kiri-1478 (issue) | host blobs kept |
+| Kiri-1318 | the prompt to start at login |
+| Kiri-1157 | Compose projects in the tray, with a Linux ksni submenu written for Asagiri |
+| Kiri-1497 | scrolling in the Ports dialog |
+| Kiri-1493 | the host relay change inside Asagiri's structure; when the dial thread cannot start, the refusal goes through the non-blocking control queue |
+| Kiri-1336 | Uzbek (Latin); its 120 strings have not been read by a native speaker |
+
+### Guest kernel patches
+
+Upstream's later guest kernel patches are carried as Asagiri patches 0017-0025,
+regenerated on top of Asagiri's 0001-0016; this tree has patches 0001-0025.
+The guest kernel configuration also gains CONFIG_TRANSPARENT_HUGEPAGE_MADVISE,
+CONFIG_RPS and CONFIG_CROSS_MEMORY_ATTACH for the ports of Kiri PR 1028 and 1308.
+
+| Asagiri | Upstream |
+| --- | --- |
+| 0017 no atomic `O_TRUNC` | 0012 |
+| 0018 cached walk | 0006, revised (Kiri-399) |
+| 0019 close-to-open cache | 0009 without `EOPENSTALE` and `invalidate_inode_pages2` |
+| 0020 | 0013 |
+| 0021 | 0015 |
+| 0022 readdir snapshot | 0016 with the `readdir.c` part of 0014 |
+| 0023 | 0017, with `invalidate_clean_folios` |
+| 0024 owner attribute `trusted.asagiri.owner` | 0019 |
+| 0025 lease | 0020 (Kiri-1449) |
+| not carried | 0014's READDIRPLUS for every batch; upstream has no 0018 file |
+
+### Repeating the synchronization
+
+[`scripts/upstream-lineage/README.md`](scripts/upstream-lineage/README.md)
+describes the tools. To take later upstream work:
+
+1. Fetch upstream `main`.
+2. Extend `refs/lineage/kiri` with `extend_lineage.py`, which appends one
+   renamed commit per new upstream commit and records each in the map file.
+3. Merge the new lineage tip with `git merge -S --signoff --no-ff --no-commit`.
+   Resolve each conflict against the differences above, write down every part
+   left out with its reason, and commit.
+4. Build and run the tests on the merged tree before merging it into `main`.
+
+Nothing in the tools pushes. For a single upstream commit, use
+[Porting a commit](#porting-a-commit) instead.
 
 ## Integration policy
 

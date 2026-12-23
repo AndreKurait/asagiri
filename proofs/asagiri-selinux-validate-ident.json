@@ -1,0 +1,32 @@
+{
+  "summary": "An SELinux user, role, type or filetype is accepted exactly when its UTF-8 bytes number 1 to 128 and each is an ASCII letter, digit, '.', '_' or '-', so an accepted value never holds a colon, comma, quote, slash, backslash, space, '=', control or non-ASCII byte.",
+  "source": "crates/asagiri/src/daemon/selinux/validate_ident.rs",
+  "signature": "pub(crate) fn validate_ident(what: &str, val: &str) -> Result<(), String> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-selinux-validate-ident-loop.txt"
+    }
+  ],
+  "mutants": [
+    {"name": "accept-129-bytes", "before": "bytes.len() > 128", "after": "bytes.len() > 129"},
+    {"name": "refuse-128-bytes", "before": "bytes.len() > 128", "after": "bytes.len() > 127"},
+    {"name": "accept-empty", "before": "bytes.is_empty() || ", "after": "false || "},
+    {"name": "accept-colon", "before": "b'.' | b'_' | b'-' =>", "after": "b'.' | b'_' | b'-' | b':' =>"},
+    {"name": "drop-hyphen", "before": "b'.' | b'_' | b'-' =>", "after": "b'.' | b'_' =>"},
+    {"name": "accept-backtick", "before": "b'a'..=b'z'", "after": "b'`'..=b'z'"},
+    {"name": "accept-any-byte", "before": "_ => return Err(format!(\"invalid SELinux {what} {val:?}\")),", "after": "_ => index += 1,"},
+    {"name": "skip-a-byte", "before": "=> index += 1,", "after": "=> index += 2,"},
+    {"name": "skip-first-byte", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "accept-after-first-good-byte", "before": "=> index += 1,", "after": "=> return Ok(()),"},
+    {"name": "accept-non-ascii", "before": "b'.' | b'_' | b'-' =>", "after": "b'.' | b'_' | b'-' | 0x80..=0xff =>"}
+  ],
+  "retired_tests": []
+}

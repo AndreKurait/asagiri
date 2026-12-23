@@ -1,0 +1,67 @@
+{
+  "summary": "An address is in the cluster's ranges exactly when it is in 10.42.0.0/16 or 10.43.0.0/16.",
+  "source": "crates/asagiri/src/daemon/engine/in_k8s_ranges.rs",
+  "signature": "pub fn in_k8s_ranges(ip: [u8; 4]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while i < K8S_RANGES.len() {",
+      "file": "proofs/asagiri-engine-in-k8s-ranges-loop.txt"
+    },
+    {
+      "anchor": "        // The address's leading `bits` bits are the network's.",
+      "file": "proofs/asagiri-engine-in-k8s-ranges-match.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "only-the-pod-range",
+      "before": "([10, 43, 0, 0], 16)]",
+      "after": "([10, 42, 0, 0], 16)]"
+    },
+    {
+      "name": "wider-pod-range",
+      "before": "[([10, 42, 0, 0], 16)",
+      "after": "[([10, 42, 0, 0], 15)"
+    },
+    {
+      "name": "skip-a-range",
+      "before": "        i += 1;",
+      "after": "        i += 2;"
+    },
+    {
+      "name": "always-in-range",
+      "before": "    false\n}",
+      "after": "    true\n}"
+    },
+    {
+      "name": "second-byte-misread",
+      "before": "((ip[1] as u32) << 16)",
+      "after": "((ip[2] as u32) << 16)"
+    },
+    {
+      "name": "match-negated",
+      "before": "if addr & mask == network {",
+      "after": "if addr & mask != network {"
+    },
+    {
+      "name": "only-first-range-answers",
+      "before": "return true;",
+      "after": "return i == 0;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::daemon::engine::k8s_range_tests::only_the_clusters_pod_and_service_ranges_can_be_forwarded",
+      "covered_by": "ensures result == (ip[0] == 10 && (ip[1] == 42 || ip[1] == 43)): 10.43.42.10 and 10.42.0.17 in; 10.44.0.1, 172.17.0.4, 127.0.0.1 and 192.168.64.1 out"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "name": "asagiri-plugin-sdk",
+  "private": true,
+  "version": "0.1.0-alpha.1",
+  "description": "TypeScript and JavaScript SDK for building Asagiri plugins",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "asagiri",
+    "plugin",
+    "docker",
+    "containers"
+  ],
+  "homepage": "https://github.com/AndreKurait/asagiri",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AndreKurait/asagiri.git",
+    "directory": "sdk/ts"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/index.test.mjs"
+  }
+}

@@ -1,0 +1,8 @@
+    while i < 71
+        invariant
+            7 <= i <= 71,
+            s@.len() == 71,
+            has_sha256_prefix(s@),
+            forall|j: int| 7 <= j < i ==> is_lower_hex(#[trigger] s@[j]),
+        decreases 71 - i,
+    {

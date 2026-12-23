@@ -1,0 +1,9 @@
+    }
+    proof {
+        assert forall|i: int| !#[trigger] mac_at(bytes@, i) by {
+            if i >= index {
+                assert(bytes@.len() - index < 9);
+            }
+        }
+    }
+    Admit::

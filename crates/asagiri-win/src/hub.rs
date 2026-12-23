@@ -21,11 +21,23 @@ use serde_json::{json, Map, Value};
 // Following a tag list's pages and putting it newest first: asagiri-image's own file.
 #[path = "../../asagiri-image/src/tags.rs"]
 mod tagorder;
+// The rows as the page gets them, typed: the Mac and Linux window's own file.
+#[path = "../../asagiri/src/ui/hubrows.rs"]
+mod hubrows;
+// The checks on a name the page sends, each proved for every input.
+mod hub_repo_ok;
+use hub_repo_ok::hub_repo_ok;
+mod on_registry_bytes;
+use on_registry_bytes::on_registry_bytes;
+mod registry_name_ok;
+use registry_name_ok::registry_name_ok;
 
 /// How long an answer is used without asking Docker Hub again.
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// Maximum age before cached entries are evicted during writes (7 days).
+const MAX_CACHE_AGE: u64 = 7 * 24 * 60 * 60;
 /// Entries kept per kind; the oldest go first.
-const KEEP: usize = 300;
+const KEEP: usize = 256;
 /// curl's whole-request limit, so a Hub that does not answer cannot pin a thread.
 const TIMEOUT_SECS: &str = "20";
 
@@ -63,18 +75,20 @@ fn load() -> Value {
 fn cached(kind: Kind, key: &str) -> Option<(u64, Value)> {
     let _guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let entry = load()[kind.key()][key].clone();
-    Some((entry["at"].as_u64()?, entry["items"].clone()))
+    // The file is anyone's to edit: read back as Docker Hub's answer is.
+    let items = match kind {
+        Kind::Search => hubrows::search_rows(&entry["items"], crate::engine::brand),
+        Kind::Tags => hubrows::tags(&entry["items"]),
+    };
+    Some((entry["at"].as_u64()?, items))
 }
 
-fn store(kind: Kind, key: &str, items: &Value) {
-    let Some(path) = path() else { return };
-    let _guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all = load();
-    if !all[kind.key()].is_object() {
-        all[kind.key()] = Value::Object(Map::new());
-    }
-    let Some(entries) = all[kind.key()].as_object_mut() else { return };
-    entries.insert(key.to_owned(), json!({"at": now(), "items": items}));
+fn prune_entries(entries: &mut Map<String, Value>, now_secs: u64) {
+    entries.retain(|_, v| {
+        v["at"]
+            .as_u64()
+            .is_some_and(|at| now_secs.saturating_sub(at) <= MAX_CACHE_AGE)
+    });
     if entries.len() > KEEP {
         let mut ages: Vec<(u64, String)> = entries.iter().map(|(k, v)| (v["at"].as_u64().unwrap_or(0), k.clone())).collect();
         ages.sort();
@@ -82,6 +96,24 @@ fn store(kind: Kind, key: &str, items: &Value) {
             entries.remove(&k);
         }
     }
+}
+
+fn store(kind: Kind, key: &str, items: &Value) {
+    let Some(path) = path() else { return };
+    let _guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = load();
+    let now_secs = now();
+    for section in ["search", "tags"] {
+        if let Some(entries) = all[section].as_object_mut() {
+            prune_entries(entries, now_secs);
+        }
+    }
+    if !all[kind.key()].is_object() {
+        all[kind.key()] = Value::Object(Map::new());
+    }
+    let Some(entries) = all[kind.key()].as_object_mut() else { return };
+    entries.insert(key.to_owned(), json!({"at": now_secs, "items": items}));
+    prune_entries(entries, now_secs);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -102,19 +134,7 @@ fn search(term: &str) -> Result<Value, String> {
     // Hub's own order puts empty namesakes first: official images lead,
     // then the most starred.
     rows.sort_by_key(|r| (!r["is_official"].as_bool().unwrap_or(false), std::cmp::Reverse(r["star_count"].as_u64().unwrap_or(0))));
-    Ok(rows
-        .iter()
-        .map(|r| {
-            let name = r["name"].as_str().unwrap_or_default();
-            json!({
-                "name": name,
-                "description": r["description"],
-                "stars": r["star_count"],
-                "official": r["is_official"],
-                "icon": crate::engine::brand(name),
-            })
-        })
-        .collect())
+    Ok(hubrows::search_rows(&Value::Array(rows), crate::engine::brand))
 }
 
 /// A Hub repository's tags, most recently pushed first (`postgres` gives
@@ -122,7 +142,7 @@ fn search(term: &str) -> Result<Value, String> {
 fn tags(repo: &str) -> Result<Vec<String>, String> {
     // A repository name as the page sends it: no way to smuggle a different
     // URL, or a curl option, in.
-    if repo.is_empty() || repo.starts_with('-') || repo.contains("..") || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b)) {
+    if !hub_repo_ok(repo.as_bytes()) {
         return Err("not a Docker Hub repository name".to_owned());
     }
     let repo = if repo.contains('/') { repo.to_owned() } else { format!("library/{repo}") };
@@ -153,19 +173,17 @@ fn order_tags(mut tags: Vec<String>) -> Vec<String> {
 /// A name with a registry host first (`ghcr.io/o/r`, `public.ecr.aws/o/r`),
 /// as the Mac's hub.rs tells them from Hub names.
 fn on_registry(name: &str) -> bool {
-    name.split_once('/').is_some_and(|(first, _)| first.contains('.') || first.contains(':') || first == "localhost")
+    on_registry_bytes(name.as_bytes())
 }
 
 /// A registry's tags, newest version first, as the distribution API lists
 /// them: asked anonymously; a Bearer challenge is answered with the token
 /// its realm gives; the list is read a page at a time (up to 20).
 fn registry_tags(name: &str) -> Result<Vec<String>, String> {
-    let (host, repo) = name.split_once('/').ok_or("not a registry image name")?;
-    let host_ok = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b));
-    let repo_ok = !repo.is_empty() && !repo.contains("..") && !repo.starts_with(['-', '/']) && repo.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/".contains(&b));
-    if !host_ok || !repo_ok {
+    if !registry_name_ok(name.as_bytes()) {
         return Err("not a registry image name".to_owned());
     }
+    let (host, repo) = name.split_once('/').ok_or("not a registry image name")?;
     let base = format!("https://{host}");
     let mut url = format!("{base}/v2/{repo}/tags/list?n=1000");
     let mut token: Option<String> = None;
@@ -260,7 +278,7 @@ fn fetch(kind: Kind, key: &str) -> Result<Value, String> {
 /// Answers the page with the cached answer, if any, then with a fresh one
 /// when the cached one is missing or stale. Runs on its own thread.
 pub fn ask(kind: Kind, key: String, emit: fn(String)) {
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("asagiri-hub", move || {
         let reply = |items: &Value, error: Option<&str>| json!({"type": "hub", "kind": kind.key(), "key": key, "items": items, "error": error}).to_string();
         let old = cached(kind, &key);
         if let Some((_, items)) = &old {
@@ -284,15 +302,6 @@ pub fn ask(kind: Kind, key: String, emit: fn(String)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_name_with_a_host_is_asked_of_that_registry() {
-        assert!(on_registry("ghcr.io/home-assistant/home-assistant"));
-        assert!(on_registry("public.ecr.aws/nginx/nginx"));
-        assert!(on_registry("localhost:5000/app"));
-        assert!(!on_registry("library/postgres"));
-        assert!(!on_registry("postgres"));
-    }
 
     #[test]
     fn curls_answer_is_split_after_any_continue() {
@@ -333,5 +342,25 @@ mod tests {
         for bad in ["", "-o", "a b", "x?y=1", "../z", "a&b"] {
             assert!(super::tags(bad).is_err(), "{bad:?} was accepted");
         }
+    }
+
+    #[test]
+    fn prune_entries_evicts_expired_and_caps_at_256() {
+        let now_secs = 10_000_000u64;
+        let mut entries = Map::new();
+        // 50 expired entries (> 7 days old)
+        for i in 0..50 {
+            entries.insert(format!("old-{i}"), json!({"at": now_secs - MAX_CACHE_AGE - 10, "items": []}));
+        }
+        // 300 fresh entries
+        for i in 0..300 {
+            entries.insert(format!("fresh-{i:03}"), json!({"at": now_secs - 300 + i, "items": []}));
+        }
+        prune_entries(&mut entries, now_secs);
+        assert_eq!(entries.len(), KEEP);
+        assert_eq!(KEEP, 256);
+        assert!(!entries.contains_key("old-0"));
+        assert!(!entries.contains_key("fresh-000"));
+        assert!(entries.contains_key("fresh-299"));
     }
 }

@@ -1,0 +1,15 @@
+            while j < ending.len() && b[start + j] == ending[j]
+                invariant
+                    b@ == encode_utf8(message@),
+                    forall|k: int| 0 <= k < 4 ==> #[trigger] endings@[k]@ == reader_gone(k),
+                    starts_with(b@, print_failure(0)) || starts_with(b@, print_failure(1)),
+                    0 <= e < 4,
+                    forall|k: int| 0 <= k < e ==> !contains(b@, #[trigger] reader_gone(k)),
+                    ending@ == reader_gone(e as int),
+                    0 <= start <= b@.len(),
+                    forall|i: int| 0 <= i < start ==> !occurs_at(b@, i, ending@),
+                    start + ending@.len() <= b@.len() <= usize::MAX,
+                    0 <= j <= ending@.len(),
+                    forall|k: int| 0 <= k < j ==> b@[start + k] == ending@[k],
+                decreases ending@.len() - j,
+            {

@@ -1,0 +1,20 @@
+{
+  "summary": "A list reply item of fixed plus len bytes fits the remaining budget exactly when fixed + len <= remaining, counted without overflow, and then leaves remaining - fixed - len; the fixed part alone exceeding the budget, or a length that would wrap the sum, is refused.",
+  "source": "crates/asagiri-proto/src/budget_left.rs",
+  "signature": "pub(super) fn budget_left(remaining: usize, fixed: usize, len: usize) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "fixed-part-saturates", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.saturating_sub(fixed).checked_sub(len)"},
+    {"name": "one-byte-short", "before": "?.checked_sub(len)", "after": "?.checked_sub(len)?.checked_sub(1)"},
+    {"name": "sum-may-wrap", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.checked_sub(fixed.wrapping_add(len))"},
+    {"name": "fixed-part-ignored", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.checked_sub(len)"},
+    {"name": "unchecked-subtraction", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "Some(remaining - fixed - len)"},
+    {"name": "length-taken-modulo", "before": "remaining.checked_sub(fixed)?.checked_sub(len)", "after": "remaining.checked_sub(fixed)?.checked_sub(len % 4096)"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,7 @@
+            proof {
+                if other@.len() != name@.len() {
+                    assert(other@ != name@);
+                }
+                assert(other == names@[earlier as int]);
+            }
+            earlier += 1;

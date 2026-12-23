@@ -1,0 +1,6 @@
+    while i < b.len()
+        invariant
+            0 <= i <= b@.len(),
+            out@ + spans(b@, i as int) == spans(b@, 0),
+        decreases b@.len() - i,
+    {

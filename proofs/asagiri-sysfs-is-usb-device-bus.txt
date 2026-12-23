@@ -1,0 +1,7 @@
+    while bus < bytes.len() && bytes[bus] != b'-'
+        invariant
+            0 <= bus <= bytes@.len(),
+            bytes@ == vstd::utf8::encode_utf8(name@),
+            forall|i: int| 0 <= i < bus ==> digit(#[trigger] bytes@[i]),
+        decreases bytes@.len() - bus,
+    {

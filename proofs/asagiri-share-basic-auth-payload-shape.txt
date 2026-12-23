@@ -1,0 +1,6 @@
+    proof {
+        assert forall|k: int, a: int, b: int| framed(h@, k, a, b) implies k == start && b == end && split == k + 5 by {
+            lemma_framing_unique(h@, start as int, end as int, split as int, k, a, b);
+        }
+    }
+    if split

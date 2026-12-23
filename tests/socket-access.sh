@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${ASAGIRI_BIN_DIR:-"$ROOT/target/linux/release"}
 RUN="asagiri-socket-$(date +%s)-$$"
-VARIANTS="docker-group fallback fallback-gid managed custom-path"
+VARIANTS="docker-group fallback fallback-gid managed custom-path custom-shared"
 # A group the daemon runs with in fallback-gid, and nobody is let in by.
 DAEMON_GID=4242
 cleanup() {
@@ -41,7 +41,7 @@ docker run --rm --privileged --name "$RUN-refused" -v "$BIN:/opt/asagiri:ro" -v 
 '
 for variant in $VARIANTS; do
   socket=/run/asagiri/docker.sock
-  if [ "$variant" = custom-path ]; then socket=/run/asagiri-custom/docker.sock; fi
+  if [[ "$variant" == custom-* ]]; then socket=/run/asagiri-custom/docker.sock; fi
   docker volume create "$RUN-$variant-state" >/dev/null
   docker run -d --privileged --name "$RUN-$variant" \
     -e "SOCKET_TEST_VARIANT=$variant" -e "DAEMON_GID=$DAEMON_GID" \
@@ -56,20 +56,28 @@ for variant in $VARIANTS; do
           sed -i "/^docker:/d" /etc/group
           exec python3 -c "import os; os.setgid($DAEMON_GID); os.execv(\"/opt/asagiri/asagiri\", [\"asagiri\", \"daemon\"])" ;;
         managed) export ASAGIRI_SOCKET_GROUP=root ;;
-        custom-path)
-          mkdir -m 755 /run/asagiri-custom
+        custom-*)
+          mkdir -p -m 755 /run/asagiri-custom
+          if [ "$SOCKET_TEST_VARIANT" = custom-shared ]; then
+            export ASAGIRI_CONTAINER_SOCKET_GROUP=docker
+          fi
           export ASAGIRI_SOCKET=/run/asagiri-custom/docker.sock ;;
       esac
       exec /opt/asagiri/asagiri daemon
     ' >/dev/null
-  ready=0
-  for _ in $(seq 60); do
-    if docker exec "$RUN-$variant" docker -H "unix://$socket" version >/dev/null 2>&1; then
-      ready=1
-      break
-    fi
-    sleep 1
+  attempts=1
+  if [ "$variant" = custom-shared ]; then attempts=2; fi
+  for boot in $(seq "$attempts"); do
+    if [ "$boot" = 2 ]; then docker restart "$RUN-$variant" >/dev/null; fi
+    ready=0
+    for _ in $(seq 60); do
+      if docker exec "$RUN-$variant" docker -H "unix://$socket" version >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$ready" != 1 ]; then docker logs "$RUN-$variant"; exit 1; fi
+    docker exec "$RUN-$variant" python3 /tests/socket-access.py "$variant" "$socket" "$DAEMON_GID"
   done
-  if [ "$ready" != 1 ]; then docker logs "$RUN-$variant"; exit 1; fi
-  docker exec "$RUN-$variant" python3 /tests/socket-access.py "$variant" "$socket" "$DAEMON_GID"
 done

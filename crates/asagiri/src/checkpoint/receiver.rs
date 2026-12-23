@@ -1,4 +1,5 @@
 //! Recreate the source endpoint settings on a stopped destination container.
+use super::transfer::valid_component;
 use super::networks::{Inventory, prepare_definitions, read_inventory};
 use crate::client;
 use serde::Deserialize;
@@ -40,7 +41,7 @@ fn set_field(map: &mut Map<String, Value>, key: &str, value: Value) -> io::Resul
 
 fn receiver(config: Value, inventory: &Inventory) -> io::Result<(String, Value)> {
     let saved: NetworkConfig = serde_json::from_value(Value::Object(inventory.settings.clone()))?;
-    if !client::valid_checkpoint_component(&saved.container_name) {
+    if !valid_component(&saved.container_name) {
         return Err(invalid("invalid captured container name"));
     }
     let Value::Object(mut body) = config else { return Err(invalid("expected a Docker container-create JSON object")); };
@@ -114,7 +115,7 @@ fn receiver(config: Value, inventory: &Inventory) -> io::Result<(String, Value)>
     Ok((saved.container_name, Value::Object(body)))
 }
 
-pub(crate) fn create_receiver(args: &[String]) -> io::Result<()> {
+pub(super) fn create_receiver(args: &[String]) -> io::Result<()> {
     let (wait, args) = match args {
         [flag, rest @ ..] if flag == "--wait-for-restore" => (true, rest),
         _ => (false, args),

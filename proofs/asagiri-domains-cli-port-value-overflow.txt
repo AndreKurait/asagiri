@@ -1,0 +1,8 @@
+            // More digits cannot bring the value back under u16::MAX.
+            proof {
+                assert(digits(bytes@, digits_start(bytes@), index as int + 1));
+                assert(number(bytes@, digits_start(bytes@), index as int + 1) > 65535);
+                if digits(bytes@, digits_start(bytes@), bytes@.len() as int) {
+                    number_grows(bytes@, digits_start(bytes@), index as int + 1, bytes@.len() as int);
+                }
+            }

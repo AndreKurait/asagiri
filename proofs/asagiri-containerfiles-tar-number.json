@@ -1,0 +1,110 @@
+{
+  "summary": "A tar header number is the exact base-256 value when the first byte's top bit is set, otherwise the exact octal value of the field between its NUL or space padding (0 when empty), and None for any other byte, a sign, or a value past u64.",
+  "source": "crates/asagiri/src/ui/containerfiles/tar_number.rs",
+  "signature": "pub(super) fn tar_number(f: &[u8]) -> Option<u64> {",
+  "minimum_verified": 19,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "        while i < f.len() {",
+      "file": "proofs/asagiri-containerfiles-tar-number-base-loop.txt"
+    },
+    {
+      "anchor": "            // A base-256 value past u64 is no number.",
+      "file": "proofs/asagiri-containerfiles-tar-number-base-overflow.txt"
+    },
+    {
+      "anchor": ") {\n        start += 1;",
+      "file": "proofs/asagiri-containerfiles-tar-number-start-loop.txt"
+    },
+    {
+      "anchor": ") {\n        end -= 1;",
+      "file": "proofs/asagiri-containerfiles-tar-number-end-loop.txt"
+    },
+    {
+      "anchor": "    let mut n: u64 = 0;",
+      "file": "proofs/asagiri-containerfiles-tar-number-trimmed.txt"
+    },
+    {
+      "anchor": "    while i < end {",
+      "file": "proofs/asagiri-containerfiles-tar-number-octal-loop.txt"
+    },
+    {
+      "anchor": "            // Only octal digits: no sign, no padding inside the number.",
+      "file": "proofs/asagiri-containerfiles-tar-number-not-octal.txt"
+    },
+    {
+      "anchor": "        // An octal value past u64 is no number.",
+      "file": "proofs/asagiri-containerfiles-tar-number-octal-overflow.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "wrong-top-bit",
+      "before": "f[0] & 0x80 != 0",
+      "after": "f[0] & 0x40 != 0"
+    },
+    {
+      "name": "top-bit-kept",
+      "before": "(f[0] & 0x7f)",
+      "after": "(f[0] & 0xff)"
+    },
+    {
+      "name": "base-255",
+      "before": "checked_mul(256)",
+      "after": "checked_mul(255)"
+    },
+    {
+      "name": "accept-digit-eight",
+      "before": "b'0'..=b'7'",
+      "after": "b'0'..=b'8'"
+    },
+    {
+      "name": "decimal-not-octal",
+      "before": "checked_mul(8)",
+      "after": "checked_mul(10)"
+    },
+    {
+      "name": "trailing-nul-kept",
+      "before": "(f[end - 1] == 0 || f[end - 1] == b' ')",
+      "after": "(f[end - 1] == b' ')"
+    },
+    {
+      "name": "leading-plus-accepted",
+      "before": "(f[start] == 0 || f[start] == b' ')",
+      "after": "(f[start] == 0 || f[start] == b' ' || f[start] == b'+')"
+    },
+    {
+      "name": "empty-is-none",
+      "before": "        i += 1;\n    }\n    Some(n)\n}",
+      "after": "        i += 1;\n    }\n    if start == end { None } else { Some(n) }\n}"
+    },
+    {
+      "name": "base-256-rereads-first-byte",
+      "before": "let mut i = 1;",
+      "after": "let mut i = 0;"
+    },
+    {
+      "name": "stop-at-first-non-digit",
+      "before": "return None;",
+      "after": "return Some(n);"
+    },
+    {
+      "name": "octal-multiply-wraps",
+      "before": "n = n.checked_mul(8)?",
+      "after": "n = n.wrapping_mul(8)"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::containerfiles::tests::header_numbers_are_octal_or_base_256",
+      "covered_by": "ensures !high(f) ==> forall trimmed(f, s, e): same(result, octal(f, s, e)) (NUL-padded 3, space-padded 17 = 15, all NUL = 0, '9' is None) and high(f) ==> same(result, base256(f, len)) (0x80 .. 0x04 .. = 16 GiB); the same inputs are fn main witnesses"
+    }
+  ]
+}

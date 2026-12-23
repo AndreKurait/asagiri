@@ -14,6 +14,12 @@ use serde_json::{Value, json};
 
 use crate::client;
 
+// The path is spelled out: asagiri-win includes this file with #[path], and
+// its children are then looked for beside it.
+#[path = "needs/esc_bytes.rs"]
+mod esc_bytes;
+use esc_bytes::esc_bytes;
+
 /// One variable the script stops without, or one of `alts` instead, and
 /// what the script says when it does.
 #[derive(Debug, PartialEq)]
@@ -144,8 +150,11 @@ pub(super) fn first_entry(tar: &[u8]) -> Option<Entry> {
 
 /// For a URL path or query; `:` and `@` stay as they are, since Asagiri's engine
 /// matches an image name without decoding them.
+///
+/// Every byte of [`esc_bytes`]'s result is ASCII (proved by
+/// proofs/asagiri-needs-esc.rs), so each one is its own char.
 pub(super) fn esc(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-._:@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    esc_bytes(s.as_bytes()).into_iter().map(char::from).collect()
 }
 
 /// One line of the script as the shell reads it: continuations joined, and

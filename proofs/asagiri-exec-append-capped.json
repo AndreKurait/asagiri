@@ -1,0 +1,50 @@
+{
+  "summary": "Each chunk of a CNI plugin's stdout or stderr appends, for every buffer, cap and chunk, exactly its first min(length, room) bytes where room is what the cap leaves (none once the buffer is at or past it), so a stream never grows past its cap, and the truncation mark is set exactly when the chunk did not fit whole and is never cleared.",
+  "source": "crates/asagiri/src/daemon/cni/exec/append_capped.rs",
+  "signature": "pub(super) fn append_capped(dst: &mut Vec<u8>, cap: usize, chunk: &[u8], trunc: &mut bool) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "precondition not satisfied"
+  ],
+  "mutants": [
+    {
+      "name": "fit-marked-truncated",
+      "before": "if chunk.len() > room {",
+      "after": "if chunk.len() >= room {"
+    },
+    {
+      "name": "overflow-kept",
+      "before": "&chunk[..chunk.len().min(room)]",
+      "after": "&chunk[..chunk.len()]"
+    },
+    {
+      "name": "mark-cleared",
+      "before": "if chunk.len() > room { *trunc = true; }",
+      "after": "*trunc = chunk.len() > room;"
+    },
+    {
+      "name": "room-ignores-kept",
+      "before": "let room = cap.saturating_sub(dst.len());",
+      "after": "let room = cap;"
+    },
+    {
+      "name": "one-byte-less",
+      "before": "&chunk[..chunk.len().min(room)]",
+      "after": "&chunk[..chunk.len().min(room - 1)]"
+    },
+    {
+      "name": "review-one-byte-room-ignored",
+      "before": "if room > 0 {",
+      "after": "if room > 1 {"
+    },
+    {
+      "name": "review-full-buffer-always-truncated",
+      "before": "if chunk.len() > room {",
+      "after": "if chunk.len() > room || room == 0 {"
+    }
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,14 @@
+    proof {
+        word();
+    }
+    let mut i = 0;
+    while i < bytes.len()
+        invariant
+            bytes@ == encode_utf8(name@),
+            PREFIX.len() < bytes@.len() < 16,
+            0 <= i <= bytes@.len(),
+            forall|k: int| 0 <= k < i && k < 7 ==> #[trigger] bytes@[k] == PREFIX@[k],
+            forall|k: int| 7 <= k < i ==> digit(#[trigger] bytes@[k]),
+            encode_utf8("asagiri"@) =~= PREFIX@,
+        decreases bytes@.len() - i,
+    {

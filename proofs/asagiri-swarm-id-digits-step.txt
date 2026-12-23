@@ -1,0 +1,25 @@
+        i += 1;
+        proof {
+            let k = (i - 1) as nat;
+            let p = pow36(k);
+            assert(pow36(i as nat) == 36 * p);
+            lemma_value_prefix(before, out@, k);
+            assert(digit_value(out@[k as int]) == old_rest % 36);
+            assert(value(out@, i as nat) == value(before, k) + (old_rest % 36) * p);
+            assert(old_rest == 36 * (old_rest / 36) + old_rest % 36);
+            assert(rest as int == old_rest / 36);
+            assert(old_rest * p == (rest as int) * (36 * p) + (old_rest % 36) * p) by (nonlinear_arith)
+                requires old_rest == 36 * (rest as int) + old_rest % 36;
+            assert(0 <= (old_rest % 36) * p <= 35 * p) by (nonlinear_arith)
+                requires 0 <= old_rest % 36 < 36, p > 0;
+            lemma_div_denominator(n as int, p, 36);
+            assert(p * 36 == 36 * p);
+        }
+    }
+    proof {
+        lemma_pow36_25();
+        if rest > 0 {
+            assert(rest as int * pow36(25) >= pow36(25)) by (nonlinear_arith)
+                requires rest as int >= 1, pow36(25) > 0;
+        }
+    }

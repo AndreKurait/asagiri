@@ -26,12 +26,17 @@ use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 
-/// Where the Mac's filesystem is mounted in the VM (mod.rs).
-const MAC: &str = "/mnt/mac/";
+mod line_accepted;
+mod pending_admit;
+mod wsl_drive_path_ok;
+
+use line_accepted::line_accepted;
+#[cfg(test)]
+use pending_admit::MAX_PENDING;
+use pending_admit::{Admit, pending_admit};
+use wsl_drive_path_ok::wsl_drive_path_ok;
+
 const PROC: &str = "/proc/asagiri-fsnotify";
-/// Lines waiting to be raised; past this, new ones are dropped (a watcher
-/// that missed a change in a storm hears of the next one).
-const MAX_PENDING: usize = 8192;
 /// Lines raised per turn of the agent's loop, so a storm of changes on the
 /// host doesn't hold up its other messages.
 const PER_TURN: usize = 64;
@@ -50,6 +55,10 @@ const SKIP_DIRS: [&str; 2] = ["node_modules", ".git"];
 pub struct Pending {
     lines: VecDeque<String>,
     pins: Pins,
+    /// Set when a `/mnt/mac` line is dropped because `lines` hit `MAX_PENDING`:
+    /// revokes the guest FSEvents lease and bumps `fc->epoch` so dropped events
+    /// can never leave cached entries stale for 15 s (#1441).
+    overflow_expire: bool,
 }
 
 impl Pending {
@@ -59,14 +68,40 @@ impl Pending {
     /// sender merges each batch.
     pub fn add<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
         for line in valid(lines) {
-            if self.lines.len() < MAX_PENDING {
-                self.lines.push_back(line);
+            match pending_admit(self.lines.len(), &line) {
+                Admit::Queue => self.lines.push_back(line),
+                Admit::Expire => self.overflow_expire = true,
+                Admit::Discard => {}
             }
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.pins.walk.is_empty()
+        !self.overflow_expire && self.lines.is_empty() && self.pins.walk.is_empty()
+    }
+
+    fn flush_to_proc(&mut self, f: &mut impl Write) {
+        let count = PER_TURN.min(self.lines.len());
+        let expired = self.overflow_expire;
+        if expired {
+            // Revoke the lease immediately so paths dropped past MAX_PENDING
+            // cannot stay cached while the backlog drains.
+            let _ = f.write_all(b"E\t/mnt/mac\n");
+        }
+        // One write per line: the kernel answers each with its own result,
+        // and a file gone again by now (ENOENT) must not drop the rest.
+        for line in self.lines.drain(..count) {
+            // Do not re-arm the lease from a stale queued L while an
+            // overflow revocation is pending.
+            if expired && line == "L\t/mnt/mac\n" {
+                continue;
+            }
+            let _ = f.write_all(line.as_bytes());
+        }
+        if expired && self.lines.is_empty() {
+            self.overflow_expire = false;
+            let _ = f.write_all(b"E\t/mnt/mac\n");
+        }
     }
 
     /// Raises up to PER_TURN lines. Uses `/proc/asagiri-fsnotify` when present
@@ -74,15 +109,12 @@ impl Pending {
     /// WSL automount paths (`/mnt/<drive>/...`) and pins up to PINS_PER_TURN
     /// directories of watched roots.
     pub fn raise_some(&mut self) {
-        let count = PER_TURN.min(self.lines.len());
         if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(PROC) {
-            // One write per line: the kernel answers each with its own result,
-            // and a file gone again by now (ENOENT) must not drop the rest.
-            for line in self.lines.drain(..count) {
-                let _ = f.write_all(line.as_bytes());
-            }
+            self.flush_to_proc(&mut f);
             return;
         }
+        let count = PER_TURN.min(self.lines.len());
+        self.overflow_expire = false;
         let root = wsl_automount_root();
         for line in self.lines.drain(..count) {
             raise_vfs_line(&line, root, &mut self.pins);
@@ -124,34 +156,14 @@ fn wsl_automount_root() -> &'static str {
 /// Splits a validated WSL automount path (`/mnt/c/Users/a/app.js`) into
 /// `(drive_root, rel_path)` (`("/mnt/c", "Users/a/app.js")`).
 /// Rejects paths outside `<automount_root><drive>/...`, empty relative paths,
-/// control characters (`\n`, `\r`, `\0`), and `.` or `..` traversal components.
+/// control characters (`\n`, `\r`, `\0`), and `.` or `..` traversal components
+/// (`wsl_drive_path_ok`, proved for every input). An accepted path has an
+/// ASCII letter and `/` after the root, so both slices are at char boundaries.
 fn split_wsl_drive_path<'a>(path: &'a str, automount_root: &str) -> Option<(&'a str, &'a str)> {
-    if !automount_root.starts_with('/') || !automount_root.ends_with('/') {
+    if !wsl_drive_path_ok(path, automount_root) {
         return None;
     }
-    if path.contains(['\n', '\r', '\0']) {
-        return None;
-    }
-    let rest = path.strip_prefix(automount_root)?;
-    let bytes = rest.as_bytes();
-    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b'/' {
-        return None;
-    }
-    let rel = &rest[2..];
-    let mut has_component = false;
-    for part in rel.split('/') {
-        if part.is_empty() {
-            continue;
-        }
-        if part == "." || part == ".." {
-            return None;
-        }
-        has_component = true;
-    }
-    if !has_component {
-        return None;
-    }
-    Some((&path[..automount_root.len() + 1], rel))
+    Some((&path[..automount_root.len() + 1], &path[automount_root.len() + 2..]))
 }
 
 /// The lines the raiser accepts, each ending in a newline: `C`, `M`, `A` or
@@ -165,15 +177,8 @@ fn valid<'a>(lines: impl Iterator<Item = &'a str>) -> impl Iterator<Item = Strin
 fn valid_for<'a>(lines: impl Iterator<Item = &'a str>, automount_root: &'a str) -> impl Iterator<Item = String> {
     lines.filter_map(move |line| {
         let (op, path) = line.split_once('\t')?;
-        let no_bad_chars = path.len() < 4096 && !path.contains(['\n', '\r', '\0']) && !path.split('/').any(|part| part == "..");
-        let is_mac = path.starts_with(MAC) && path.len() > MAC.len();
         let is_wsl = split_wsl_drive_path(path, automount_root).is_some();
-        let ok = no_bad_chars && match op {
-            "C" | "M" | "A" | "D" => is_mac || is_wsl,
-            "P" | "U" => is_wsl,
-            _ => false,
-        };
-        ok.then(|| format!("{op}\t{path}\n"))
+        line_accepted(op.as_bytes(), path.as_bytes(), is_wsl).then(|| format!("{op}\t{path}\n"))
     })
 }
 
@@ -586,6 +591,15 @@ mod tests {
 
         let lines = [format!("P\t{}", p("")), "P\t/mnt/mac/Users/a".to_owned(), format!("U\t{}", p(""))];
         assert_eq!(valid_for(lines.iter().map(String::as_str), &root).count(), 2);
+        let lease_lines = [
+            "L\t/mnt/mac",
+            "E\t/mnt/mac",
+            "L\t/mnt/mac/Users/a",
+            "E\t/mnt/c/proj",
+            "L\t/etc",
+        ];
+        let accepted: Vec<String> = valid_for(lease_lines.into_iter(), &root).collect();
+        assert_eq!(accepted, vec!["L\t/mnt/mac\n", "E\t/mnt/mac\n"]);
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&outside);
     }
@@ -597,5 +611,35 @@ mod tests {
         assert_eq!(p.lines.len(), super::MAX_PENDING);
         let invalid = ["M\t/mnt/mac/a\0other".to_owned(), format!("M\t/mnt/mac/{}", "a".repeat(4096))];
         assert!(valid(invalid.iter().map(String::as_str)).next().is_none());
+    }
+
+    #[test]
+    fn pending_overflow_triggers_epoch_expire_instead_of_dropping_silently() {
+        let mut p = Pending::default();
+        let mut batch: Vec<String> = (0..super::MAX_PENDING - 1).map(|i| format!("A\t/mnt/mac/tmp/f{i}")).collect();
+        batch.push("L\t/mnt/mac".to_owned());
+        for i in 0..5 {
+            batch.push(format!("A\t/mnt/mac/tmp/overflow{i}"));
+        }
+        p.add(batch.iter().map(String::as_str));
+        assert_eq!(p.lines.len(), super::MAX_PENDING);
+        assert!(p.overflow_expire, "dropping /mnt/mac lines past MAX_PENDING must arm overflow_expire");
+
+        let mut written = Vec::new();
+        while !p.is_empty() {
+            p.flush_to_proc(&mut written);
+        }
+        let text = String::from_utf8(written).unwrap();
+        assert!(text.starts_with("E\t/mnt/mac\n"), "first flush must revoke lease immediately");
+        assert!(text.ends_with("E\t/mnt/mac\n"), "final flush must emit epoch expire");
+        assert!(!text.contains("L\t/mnt/mac\n"), "stale queued lease must be suppressed during overflow drain");
+
+        // An explicit E arriving when full must also arm overflow_expire.
+        let mut p2 = Pending::default();
+        let fill: Vec<String> = (0..super::MAX_PENDING).map(|i| format!("M\t/mnt/mac/tmp/g{i}")).collect();
+        p2.add(fill.iter().map(String::as_str));
+        assert!(!p2.overflow_expire);
+        p2.add(["E\t/mnt/mac"].into_iter());
+        assert!(p2.overflow_expire, "E\\t/mnt/mac dropped on full queue must arm overflow_expire");
     }
 }

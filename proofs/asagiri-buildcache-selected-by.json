@@ -1,0 +1,21 @@
+{
+  "summary": "A build cache prune never takes a record in use, a shared record without all, or anything under an inuse or parent filter; otherwise it takes a record exactly when the shared and private filters allow it (both together take nothing) and its type, id, description and age filters hold.",
+  "source": "crates/asagiri/src/daemon/buildcache/selected_by.rs",
+  "signature": "pub(super) fn selected_by(in_use: bool, shared: bool, all: bool, inuse: bool, parent: bool, want_shared: bool, want_private: bool, matches: bool) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "in-use-pruned", "before": "if in_use || inuse", "after": "if inuse"},
+    {"name": "shared-without-all", "before": " || (!all && shared) {", "after": " {"},
+    {"name": "inuse-filter-ignored", "before": "in_use || inuse || parent", "after": "in_use || parent"},
+    {"name": "parent-filter-ignored", "before": "inuse || parent ||", "after": "inuse ||"},
+    {"name": "private-takes-shared", "before": "(!want_private || !shared)", "after": "(!want_private || shared)"},
+    {"name": "filters-ignored", "before": "(!want_private || !shared) && matches", "after": "(!want_private || !shared)"},
+    {"name": "review-private-needs-all", "before": "(!all && shared)", "after": "(!all && !shared)"},
+    {"name": "review-matches-overrides", "before": "(!want_private || !shared) && matches", "after": "(!want_private || !shared) || matches"}
+  ],
+  "retired_tests": []
+}

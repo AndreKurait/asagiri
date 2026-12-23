@@ -1,0 +1,11 @@
+    while index < 64
+        invariant
+            from <= to <= s@.len(),
+            len == to - from,
+            len == 64 || len == 78,
+            len == 64 ==> hex_from == from,
+            len == 78 ==> hex_from == from + 8 && s@.subrange(from as int, to as int).subrange(0, 8) == SCOPE_PREFIX@ && s@.subrange(from as int, to as int).subrange(72, 78) == SCOPE_SUFFIX@,
+            index <= 64,
+            forall|i: int| 0 <= i < index ==> is_hex(#[trigger] s@[hex_from + i]),
+        decreases 64 - index,
+    {

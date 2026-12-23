@@ -1,0 +1,5 @@
+                // A non-digit rejects the whole value.
+                proof {
+                    assert(decimal(bytes@, 0, index as int + 1) == None::<int>);
+                    rejected_prefix_stays_rejected(bytes@, 0, index as int + 1, bytes@.len() as int);
+                }

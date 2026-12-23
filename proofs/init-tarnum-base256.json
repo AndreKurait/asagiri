@@ -1,0 +1,58 @@
+{
+  "summary": "A base-256 tar number of at least 8 bytes whose first byte carries the marker bit reads, with no lost bits, as the big-endian value of its last eight bytes, the marker bit cleared for an 8-byte field (below 2^63 there).",
+  "source": "crates/asagiri-init/src/linux/tarnum/base256.rs",
+  "signature": "pub(super) fn base256(field: &[u8]) -> u64 {",
+  "minimum_verified": 3,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "        n = (field[0] ^ 0x80) as u64;",
+      "file": "proofs/init-tarnum-base256-seed.txt"
+    },
+    {
+      "anchor": "    while index < field.len() {",
+      "file": "proofs/init-tarnum-base256-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "marker-byte-counted",
+      "before": "index = 1;",
+      "after": "index = 0;"
+    },
+    {
+      "name": "nine-bytes-read",
+      "before": "let mut index = field.len() - 8;",
+      "after": "let mut index = field.len() - 9;"
+    },
+    {
+      "name": "seven-bit-digits",
+      "before": "(n << 8)",
+      "after": "(n << 7)"
+    },
+    {
+      "name": "marker-kept",
+      "before": "if field.len() == 8 {",
+      "after": "if field.len() == 0 {"
+    },
+    {
+      "name": "low-bit-of-each-digit-dropped",
+      "before": "| field[index] as u64",
+      "after": "| (field[index] & 0xfe) as u64"
+    },
+    {
+      "name": "marker-cleared-only-before-a-zero",
+      "before": "if field.len() == 8 {",
+      "after": "if field.len() == 8 && field[1] == 0 {"
+    }
+  ],
+  "retired_tests": []
+}

@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 
 use crate::engine::{emit, notice};
 
+mod bus_id;
+
+use bus_id::valid_bus_id;
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn usbipd_path() -> Option<PathBuf> {
@@ -123,7 +127,7 @@ pub fn list() -> Value {
 }
 
 fn valid(bus: &str) -> bool {
-    bus.len() <= 16 && bus.split('-').count() == 2 && bus.split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    valid_bus_id(bus.as_bytes())
 }
 
 fn attach(bus: &str) -> io::Result<String> {
@@ -173,7 +177,7 @@ fn install() -> io::Result<()> {
 
 /// The page's USB commands.
 pub fn handle(cmd: &'static str, key: String) {
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("asagiri-usb", move || {
         match cmd {
             "usbattach" | "usbdetach" => {
                 let r = if cmd == "usbattach" { attach(&key) } else { detach(&key) };
@@ -225,11 +229,5 @@ mod tests {
         // Two alike with no serial number to tell them apart: none rather than the wrong one.
         assert_eq!(p("10c4:ea60", ""), None);
         assert_eq!(p("1111:2222", ""), None);
-    }
-
-    #[test]
-    fn bus_ids_are_checked() {
-        assert!(valid("1-3") && valid("12-10"));
-        assert!(!valid("") && !valid("1-3 & calc") && !valid("--busid"));
     }
 }

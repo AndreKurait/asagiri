@@ -1,0 +1,25 @@
+{
+  "summary": "Growing the data disk is refused for a zero block size or a block count that is 0 or beyond the device's whole blocks, a no-op when it equals them, offline for sparse_super2, and otherwise an online resize to exactly bytes / block_size, which is more than now and the most whole blocks that fit.",
+  "source": "crates/asagiri-init/src/linux/disk/grow_plan.rs",
+  "signature": "pub(super) fn grow_plan(bytes: u64, current: u64, block_size: u64, sparse_super2: bool) -> GrowPlan {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    let blocks = bytes / block_size;", "file": "proofs/init-disk-grow-plan-blocks.txt"}
+  ],
+  "mutants": [
+    {"name": "shrink-allowed", "before": "current == 0 || current > blocks", "after": "current == 0"},
+    {"name": "empty-file-system-grown", "before": "current == 0 || current > blocks", "after": "current > blocks"},
+    {"name": "beyond-by-one", "before": "current > blocks {", "after": "current > blocks + 1 {"},
+    {"name": "sparse-super2-online", "before": "if sparse_super2 {", "after": "if !sparse_super2 {"},
+    {"name": "resize-one-block-too-far", "before": "GrowPlan::Resize(blocks)\n", "after": "GrowPlan::Resize(blocks + 1)\n"},
+    {"name": "full-disk-resized", "before": "if blocks == current {", "after": "if blocks == current && sparse_super2 {"},
+    {"name": "zero-block-size-unchanged", "before": "if block_size == 0 {\n        return GrowPlan::InvalidBlockCount;", "after": "if block_size == 0 {\n        return GrowPlan::Unchanged;"},
+    {"name": "offline-becomes-no-op-resize", "before": "return GrowPlan::NeedsOffline;", "after": "return GrowPlan::Resize(current);"}
+  ],
+  "retired_tests": []
+}

@@ -1,0 +1,5 @@
+    let mut i = 0;
+    proof {
+        assert(v@.subrange(0, v@.len() as int) =~= v@);
+        lemma_trimmed_step(v@);
+    }

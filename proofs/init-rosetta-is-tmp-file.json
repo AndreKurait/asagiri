@@ -1,0 +1,89 @@
+{
+  "summary": "A layer path is the Rosetta runtime's /tmp file exactly when it is tmp/rosetta. followed by two nonempty runs of ASCII digits split by the only dot after the prefix; a missing or empty part, a non-digit, a third part or another directory is not.",
+  "source": "crates/asagiri-init/src/linux/rosetta/is_tmp_file.rs",
+  "signature": "pub fn is_tmp_file(rel: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < 12 {",
+      "file": "proofs/init-rosetta-is-tmp-file-prefix.txt"
+    },
+    {
+      "anchor": "        if rel[index] != PREFIX[index] {",
+      "file": "proofs/init-rosetta-is-tmp-file-prefix-differ.txt"
+    },
+    {
+      "anchor": "    while index < rel.len() {",
+      "file": "proofs/init-rosetta-is-tmp-file-scan.txt"
+    },
+    {
+      "anchor": "                return false;\n            }\n            dot = index;",
+      "file": "proofs/init-rosetta-is-tmp-file-second-dot.txt"
+    },
+    {
+      "anchor": "            return false;\n        }\n        index += 1;\n    }\n    dot",
+      "file": "proofs/init-rosetta-is-tmp-file-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "other-directory",
+      "before": "[b't', b'm', b'p', b'/'",
+      "after": "[b'v', b'm', b'p', b'/'"
+    },
+    {
+      "name": "prefix-dot-unchecked",
+      "before": "b't', b'a', b'.'];",
+      "after": "b't', b'a', b'_'];"
+    },
+    {
+      "name": "empty-uid",
+      "before": "dot + 1 < rel.len()",
+      "after": "dot < rel.len()"
+    },
+    {
+      "name": "empty-pid",
+      "before": "|| index == 12",
+      "after": "|| index == 11"
+    },
+    {
+      "name": "third-part",
+      "before": "if dot != 0 ||",
+      "after": "if dot == 1 ||"
+    },
+    {
+      "name": "colon-is-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'0'..=b':'"
+    },
+    {
+      "name": "comma-splits",
+      "before": "if rel[index] == b'.' {",
+      "after": "if rel[index] == b',' {"
+    },
+    {
+      "name": "review-no-dot-accepted",
+      "before": "dot != 0 && dot + 1",
+      "after": "dot + 1"
+    },
+    {
+      "name": "review-zero-not-digit",
+      "before": "b'0'..=b'9'",
+      "after": "b'1'..=b'9'"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri_init::linux::rosetta::tests::rosettas_names",
+      "covered_by": "result == tmp_file(rel@) here for the six is_tmp_file paths (all are fn main witnesses), with result == names(rel@, folder()) of init-rosetta-is-cache-folder and init-rosetta-is-cache-parent for the five cache-folder and three cache-parent paths and result == flu_file(name@) of init-rosetta-is-flu for the three names"
+    }
+  ]
+}

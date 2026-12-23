@@ -66,13 +66,13 @@ pub(super) fn capture(root: BorrowedFd<'_>, images: &Path) -> io::Result<()> {
     for (name, _) in FILES {
         let expected = std::fs::symlink_metadata(source.join(name))?;
         let target = inroot::lookup(root, &Path::new("/etc").join(name))?;
-        let actual = File::from(target.fd).metadata()?;
+        let actual = File::from(target).metadata()?;
         if !expected.is_file() || (expected.dev(), expected.ino()) != (actual.dev(), actual.ino()) {
             return Err(io::Error::other(format!("/etc/{name} does not expose the engine-managed network file")));
         }
         tar.arg(name);
     }
-    let status = tar.stdin(Stdio::null()).stdout(File::create_new(images.join(ARCHIVE))?).status()?;
+    let status = tar.stdin(Stdio::null()).stdout(super::create_private(&images.join(ARCHIVE))?).status()?;
     if !status.success() { return Err(io::Error::other(format!("tar of network files exited with {status}"))); }
     Ok(())
 }

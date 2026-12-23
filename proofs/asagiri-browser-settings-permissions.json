@@ -1,0 +1,43 @@
+{
+  "summary": "Browser access is enabled exactly when the setting is on and a password hash is stored, and container changes are allowed only when both hold and the change flag is set.",
+  "source": "crates/asagiri/src/browser_settings/browser_permissions.rs",
+  "signature": "pub(super) fn browser_permissions(enabled: bool, allow_container_changes: bool, password_configured: bool) -> (bool, bool) {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {
+      "name": "enabled-without-password",
+      "before": "(enabled && password_configured, enabled",
+      "after": "(enabled, enabled"
+    },
+    {
+      "name": "changes-while-disabled",
+      "before": "enabled && allow_container_changes && password_configured)",
+      "after": "allow_container_changes && password_configured)"
+    },
+    {
+      "name": "changes-without-password",
+      "before": "enabled && allow_container_changes && password_configured)",
+      "after": "enabled && allow_container_changes)"
+    },
+    {
+      "name": "changes-flag-ignored",
+      "before": "enabled && allow_container_changes && password_configured)",
+      "after": "enabled && password_configured)"
+    },
+    {
+      "name": "either-flag-enables",
+      "before": "(enabled && password_configured, enabled",
+      "after": "(enabled || password_configured, enabled"
+    },
+    {
+      "name": "changes-flag-negated",
+      "before": "enabled && allow_container_changes && password_configured)",
+      "after": "enabled && !allow_container_changes && password_configured)"
+    }
+  ],
+  "retired_tests": []
+}

@@ -100,13 +100,13 @@ mod linux {
             std::fs::write(root.join("cgroup.subtree_control"), format!("-{controller}")).unwrap();
         }
 
-        let group = host_cgroup().unwrap();
+        let group = host_cgroup(false).unwrap();
         assert_eq!(group, root.join("asagiri"));
         assert_eq!(std::fs::read_to_string("/proc/self/cgroup").unwrap().trim(), "0::/asagiri-host");
         assert!(std::fs::read_to_string(root.join("cgroup.procs")).unwrap().trim().is_empty());
         required(root);
         required(&group);
-        assert_eq!(host_cgroup().unwrap(), group, "agent restart must reuse the delegated parent");
+        assert_eq!(host_cgroup(false).unwrap(), group, "agent restart must reuse the delegated parent");
         assert_eq!(std::fs::read_to_string("/proc/self/cgroup").unwrap().trim(), "0::/asagiri-host");
 
         // Exercise the same aggregate parent, live limits and freezer that

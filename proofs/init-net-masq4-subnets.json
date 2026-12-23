@@ -1,0 +1,58 @@
+{
+  "summary": "The IPv4 subnets Asagiri masquerades, for every list of bridge records: exactly the subnets of the records that are not internal and have one, in record order, so an internal bridge's subnet is never masqueraded.",
+  "source": "crates/asagiri-init/src/linux/net/masq4_subnets.rs",
+  "signature": "pub(super) fn masq4_subnets(records: &[BridgeRecord]) -> Vec<([u8; 4], u8)> {",
+  "minimum_verified": 4,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "decreases not satisfied at end of loop"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < records.len() {",
+      "file": "proofs/init-net-masq4-subnets-loop.txt"
+    },
+    {
+      "anchor": "        index += 1;\n    }\n",
+      "file": "proofs/init-net-masq4-subnets-end.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "masquerade-internal",
+      "before": "if let (false, Some(subnet))",
+      "after": "if let (_, Some(subnet))"
+    },
+    {
+      "name": "only-internal",
+      "before": "if let (false, Some(subnet))",
+      "after": "if let (true, Some(subnet))"
+    },
+    {
+      "name": "skip-first-record",
+      "before": "let mut index = 0;",
+      "after": "let mut index = 1;"
+    },
+    {
+      "name": "wrong-subnet",
+      "before": "out.push(subnet);",
+      "after": "out.push((subnet.0, 0));"
+    },
+    {
+      "name": "review-keep-first-only",
+      "before": "out.push(subnet);",
+      "after": "if out.len() < 1 { out.push(subnet); }"
+    },
+    {
+      "name": "review-require-gateway",
+      "before": "(records[index].internal, records[index].subnet4)",
+      "after": "(records[index].internal || records[index].gw4.is_none(), records[index].subnet4)"
+    }
+  ],
+  "retired_tests": []
+}

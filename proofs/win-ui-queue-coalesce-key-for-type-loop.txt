@@ -1,0 +1,7 @@
+    while index < COALESCED.len()
+        invariant
+            0 <= index <= 15,
+            COALESCED@ == coalesced(),
+            forall|k: int| 0 <= k < index ==> (#[trigger] coalesced()[k])@ != ty@,
+        decreases 15 - index,
+    {

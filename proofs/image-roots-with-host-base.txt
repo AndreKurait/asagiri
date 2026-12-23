@@ -1,0 +1,8 @@
+    while index < base.len()
+        invariant
+            0 <= index <= base@.len(),
+            roots@.len() == old(roots)@.len() + index,
+            forall|i: int| 0 <= i < old(roots)@.len() ==> #[trigger] roots@[i] == old(roots)@[i],
+            forall|i: int| 0 <= i < index ==> *roots@[old(roots)@.len() + i] == base@[i],
+        decreases base@.len() - index,
+    {

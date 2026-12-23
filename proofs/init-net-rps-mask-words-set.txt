@@ -1,0 +1,19 @@
+    index = start;
+    proof {
+        assert forall|k: int, b: int| 0 <= k < chunks@.len() && 0 <= b < 32 implies !#[trigger] bit_set(chunks@[k], b) by {
+            lemma_zero_bit(b as u32);
+        }
+    }
+    while index < online_cpus.len()
+        invariant
+            start == first(online_cpus@.len() as int),
+            online_cpus@.len() >= 2,
+            start <= index <= online_cpus@.len(),
+            words == max_cpu / 32 + 1,
+            chunks@.len() == words,
+            forall|i: int| start <= i < online_cpus@.len() ==> (#[trigger] online_cpus@[i]) <= max_cpu,
+            exists|i: int| start <= i < online_cpus@.len() && (#[trigger] online_cpus@[i]) == max_cpu,
+            forall|k: int, b: int| 0 <= k < chunks@.len() && 0 <= b < 32 ==> (#[trigger] bit_set(chunks@[k], b) <==>
+                exists|i: int| start <= i < index && #[trigger] online_cpus@[i] as int == 32 * k + b),
+        decreases online_cpus@.len() - index,
+    {

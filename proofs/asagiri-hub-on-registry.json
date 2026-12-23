@@ -1,0 +1,82 @@
+{
+  "summary": "An image name is asked of its own registry exactly when the bytes before its first slash hold a dot or a colon or are localhost; a name with no slash never is.",
+  "source": "crates/asagiri/src/ui/hub/on_registry.rs",
+  "signature": "pub(super) fn on_registry(name: &str) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < bytes.len() {",
+      "file": "proofs/asagiri-hub-on-registry-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "drop-colon",
+      "before": " || byte == b':';",
+      "after": ";"
+    },
+    {
+      "name": "drop-dot",
+      "before": "host_mark || byte == b'.' ||",
+      "after": "host_mark ||"
+    },
+    {
+      "name": "drop-localhost",
+      "before": "return host_mark || (localhost && index == LOCALHOST.len());",
+      "after": "return host_mark;"
+    },
+    {
+      "name": "localhost-any-length",
+      "before": "(localhost && index == LOCALHOST.len())",
+      "after": "localhost"
+    },
+    {
+      "name": "localhost-prefix",
+      "before": "index == LOCALHOST.len())",
+      "after": "index + 1 == LOCALHOST.len())"
+    },
+    {
+      "name": "no-slash-counts",
+      "before": "    }\n    false\n}",
+      "after": "    }\n    host_mark\n}"
+    },
+    {
+      "name": "skip-a-byte",
+      "before": "        index += 1;",
+      "after": "        index += 2;"
+    },
+    {
+      "name": "after-slash-counts",
+      "before": "        if byte == b'/' {\n            return",
+      "after": "        if byte == b'/' && index > 0 {\n            return"
+    },
+    {
+      "name": "wrong-letter",
+      "before": "b'h', b'o', b's', b't'",
+      "after": "b'h', b'o', b's', b's'"
+    },
+    {
+      "name": "forget-earlier-mismatch",
+      "before": "localhost = localhost && index < LOCALHOST.len()",
+      "after": "localhost = index < LOCALHOST.len()"
+    },
+    {
+      "name": "start-marked",
+      "before": "let mut host_mark = false;",
+      "after": "let mut host_mark = true;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::ui::hub::tests::a_name_with_a_host_is_asked_of_that_registry",
+      "covered_by": "ensures forall p first_slash(utf8(name), p) ==> result == host_first(utf8(name), p) (ghcr.io/..., public.ecr.aws/... and localhost:5000/app hold a dot or colon before their first slash: true; bitnami/nginx holds neither and is not localhost: false) and ensures no_slash_before(utf8(name), len) ==> !result (nginx: false)"
+    }
+  ]
+}

@@ -36,6 +36,13 @@ use super::redact::Redactor;
 use super::Part;
 use crate::daemon::time;
 
+// Proved by Verus (proofs/asagiri-report-first-cut.json).
+mod first_cut;
+// Proved by Verus (proofs/asagiri-report-last-start.json).
+mod last_start;
+use first_cut::first_cut;
+use last_start::last_start;
+
 const USAGE: &str = "\
 usage: asagiri diag logs [-f] [--ui|--engine|--cli] [--errors] [--op ID] [-n N]
        asagiri diag report [--out PATH] [--send]
@@ -63,11 +70,17 @@ const CRASHES: usize = 5;
 /// Log lines a crash upload carries: its part's last ones before it.
 const CRASH_LOG_LINES: usize = 200;
 const CRASH_BUDGET: usize = 48 << 10;
+#[cfg(any(target_os = "macos", test))]
 const MAC_REPORTS: usize = 3;
+#[cfg(any(target_os = "macos", test))]
 const MAC_REPORT_BUDGET: usize = 24 << 10;
 
 pub fn run(args: &[String]) -> io::Result<()> {
     match args.first().map(String::as_str) {
+        Some("-h" | "--help" | "help") => {
+            println!("{USAGE}");
+            Ok(())
+        }
         Some("logs") => logs_cli(&args[1..]),
         Some("report") => report_cli(&args[1..]),
         #[cfg(target_os = "linux")]
@@ -87,11 +100,14 @@ fn tail(path: &Path, max: u64) -> String {
     let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let from = len.saturating_sub(max);
-    if f.seek(SeekFrom::Start(from)).is_err() {
+    // From the byte before the window too: when it ends a line, the window
+    // starts a whole one, and the cut below keeps it.
+    let start = from.saturating_sub(1);
+    if f.seek(SeekFrom::Start(start)).is_err() {
         return String::new();
     }
     let mut buf = Vec::new();
-    let _ = f.take(max).read_to_end(&mut buf);
+    let _ = f.take(max + (from - start)).read_to_end(&mut buf);
     let text = String::from_utf8_lossy(&buf).into_owned();
     match (from > 0, text.find('\n')) {
         (true, Some(i)) => text[i + 1..].to_owned(),
@@ -176,6 +192,10 @@ pub fn render(v: &Value, utc: bool, color: bool) -> String {
 }
 
 fn logs_cli(args: &[String]) -> io::Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let (mut parts, mut follow, mut errors, mut n, mut op) = (Vec::new(), false, false, 50usize, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -256,8 +276,69 @@ pub struct Facts {
     pub created: SystemTime,
     /// The container list, when the person ticked it in the window.
     pub containers: Option<String>,
+    /// VM memory ceiling, balloon target, current size and reason (macOS).
+    pub vm_memory: Option<String>,
     /// VM uplink / DHCP status and (on macOS) bridge & UDP port 67 summary.
     pub vm_network: Option<String>,
+    /// Read-only / `emergency_ro` storage warning when detected (#768).
+    pub storage_warning: Option<String>,
+}
+
+/// Formats VM memory and balloon target/size/reason telemetry from `/info` when
+/// the VM is awake on a host with dynamic ballooning.
+pub fn vm_memory_summary(info: Option<&Value>) -> Option<String> {
+    let info = info?;
+    if info["AsagiriVmAwake"] != true {
+        return None;
+    }
+    let reason = info["AsagiriMemoryReason"].as_str().filter(|s| !s.is_empty());
+    let balloon = info["AsagiriMemoryBalloon"].as_u64();
+    if reason.is_none() && balloon.is_none() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if let Some(c) = info["AsagiriMemoryCeiling"].as_u64().filter(|&n| n > 0) {
+        parts.push(format!("ceiling {} MiB", c >> 20));
+    }
+    if let Some(t) = info["AsagiriMemoryTarget"].as_u64() {
+        parts.push(format!("target {} MiB", t >> 20));
+    }
+    if let Some(b) = balloon {
+        parts.push(format!("balloon {} MiB", b >> 20));
+    }
+    if let Some(u) = info["AsagiriMemoryUsed"].as_u64() {
+        parts.push(format!("used {} MiB", u >> 20));
+    }
+    if let Some(a) = info["AsagiriMemoryAvailable"].as_u64() {
+        parts.push(format!("available {} MiB", a >> 20));
+    }
+    if let Some(c) = info["AsagiriMemoryCommitted"].as_u64() {
+        parts.push(format!("committed {} MiB", c >> 20));
+    }
+    if let Some(stall) = info["AsagiriMemoryStall"].as_f64() {
+        parts.push(format!("stall {stall:.2}%"));
+    }
+    if let Some(oom) = info["AsagiriOomKills"].as_u64() {
+        parts.push(format!("oom {oom}"));
+    }
+    let mut line = parts.join(", ");
+    if let Some(r) = reason {
+        if line.is_empty() {
+            line = format!("reason: {r}");
+        } else {
+            line.push_str(&format!(" (reason: {r})"));
+        }
+    }
+    Some(line)
+}
+
+fn format_vm_state(info: &Value) -> String {
+    match (info["AsagiriVmAwake"] == true, info["AsagiriVmBackend"].as_str()) {
+        (true, Some(b)) if !b.is_empty() => format!("awake ({b})"),
+        (false, Some(b)) if !b.is_empty() => format!("asleep ({b})"),
+        (true, _) => "awake".into(),
+        (false, _) => "asleep".into(),
+    }
 }
 
 /// The engine as the report describes it (plus its `/info` payload), asked
@@ -268,10 +349,11 @@ fn engine_facts() -> (String, Option<Value>) {
     }
     let version = crate::client::get_background("/version").unwrap_or_default();
     let info = crate::client::get_background("/info").unwrap_or_default();
+    let vm_state = format_vm_state(&info);
     let line = format!(
         "running (engine {}, VM {}, {} of {} containers running, {} images)",
         crate::client::engine_version(&version).unwrap_or("?"),
-        if info["AsagiriVmAwake"] == true { "awake" } else { "asleep" },
+        vm_state,
         info["ContainersRunning"].as_u64().unwrap_or(0),
         info["Containers"].as_u64().unwrap_or(0),
         info["Images"].as_u64().unwrap_or(0),
@@ -288,6 +370,7 @@ pub fn vm_network_summary(info: Option<&Value>, bridge: Option<&crate::daemon::v
         let (ip, gw) = (u["ip"].as_str().unwrap_or("?"), u["gateway"].as_str().unwrap_or("?"));
         match u["mode"].as_str().unwrap_or("") {
             "dhcp" => lines.push(format!("VM uplink: DHCP ({ip} via {gw})")),
+            "host-egress" => lines.push("VM uplink: host egress over vsock (shared NAT disabled)".into()),
             "static-fallback" => {
                 dhcp_failed = true;
                 let (br, dns) = (u["bridge"].as_str().unwrap_or("bridge100"), u["dns"].as_str().unwrap_or("?"));
@@ -335,27 +418,15 @@ fn container_lines() -> String {
 
 /// At most `max` bytes of `text`, from its end, starting at a whole line.
 fn last_bytes(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut from = text.len() - max;
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-    let cut = &text[from..];
-    cut.find('\n').map_or(cut, |i| &cut[i + 1..])
+    &text[last_start(text.as_bytes(), max)..]
 }
 
 /// At most `max` bytes of `text`, from its start, marked when cut.
 fn first_bytes(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
+    match first_cut(text.as_bytes(), max) {
+        None => text.to_owned(),
+        Some(to) => format!("{}\n[… {} more bytes]\n", &text[..to], text.len() - to),
     }
-    let mut to = max;
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    format!("{}\n[… {} more bytes]\n", &text[..to], text.len() - to)
 }
 
 /// Files in `dir` whose names pass `want`, newest first by modification time.
@@ -384,26 +455,65 @@ fn crash_files(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The last second a crash file's name may carry, 9999-12-31T23:59:59Z:
+/// a later one would overflow `UNIX_EPOCH + Duration::from_secs(secs)`.
+const LAST_CRASH_SECS: u64 = 253_402_300_799;
+
 /// `1792800000-daemon.txt` (or `-1.txt`, `.sent.txt`, `.txt.sending`):
 /// its time and part.
 fn crash_name(name: &str) -> Option<(u64, Part)> {
     let stem = name.strip_suffix(".sending").unwrap_or(name).strip_suffix(".txt")?;
     let stem = stem.strip_suffix(".sent").unwrap_or(stem);
     let mut bits = stem.split('-');
-    let secs = bits.next()?.parse().ok()?;
+    let secs: u64 = bits.next()?.parse().ok()?;
+    if secs > LAST_CRASH_SECS {
+        return None;
+    }
     let part = Part::parse(bits.next()?)?;
     Some((secs, part))
 }
 
-/// The report's text, redacted. `home` holds `Library/Logs/DiagnosticReports`;
-/// `state` is `~/.asagiri`.
+#[cfg(any(target_os = "macos", test))]
+fn append_macos_crash_reports(s: &mut String, home: &Path) {
+    // What macOS wrote down itself: crashes our hook can't see (a signal, a
+    // hang the system killed, an abort inside a framework).
+    let reports = home.join("Library/Logs/DiagnosticReports");
+    let month = SystemTime::now() - Duration::from_secs(30 * 86_400);
+    let ips: Vec<_> = newest(&reports, |n| n.to_ascii_lowercase().starts_with("asagiri") && n.ends_with(".ips")).into_iter().filter(|(_, t)| *t >= month).collect();
+    let _ = writeln!(s, "\n==== macOS crash reports ({}, last 30 days: {}) ====", reports.display(), ips.len());
+    for (path, _) in ips.iter().take(MAC_REPORTS) {
+        let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+        let _ = writeln!(s, "--- {} ---", path.file_name().unwrap_or_default().to_string_lossy());
+        s.push_str(&first_bytes(&text, MAC_REPORT_BUDGET));
+        s.push('\n');
+    }
+}
+
+/// The report's text, redacted. `home` holds `Library/Logs/DiagnosticReports`
+/// on macOS; `state` is `~/.asagiri`.
 pub fn assemble(home: &Path, state: &Path, facts: &Facts, redactor: &Redactor) -> String {
+    #[cfg(target_os = "macos")]
+    return assemble_inner(home, state, facts, redactor, true);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = home;
+        assemble_inner(home, state, facts, redactor, false)
+    }
+}
+
+fn assemble_inner(home: &Path, state: &Path, facts: &Facts, redactor: &Redactor, include_macos_reports: bool) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "Asagiri diagnostics report");
     let _ = writeln!(s, "Created:  {}", time::rfc3339(facts.created));
     let _ = writeln!(s, "App:      {} {} ({}), made by the {}", crate::flavor::APP, env!("CARGO_PKG_VERSION"), crate::flavor::CONTEXT, super::part().name());
     let _ = writeln!(s, "System:   {}", super::system().line());
     let _ = writeln!(s, "Engine:   {}", facts.engine);
+    if let Some(mem) = &facts.vm_memory {
+        let _ = writeln!(s, "Memory:   {mem}");
+    }
+    if let Some(ro) = &facts.storage_warning {
+        let _ = writeln!(s, "Storage:  {ro}");
+    }
     let _ = writeln!(s, "Crash reports: {}", if facts.crash_reports { "sent automatically" } else { "not sent automatically" });
     if let Some(net) = &facts.vm_network {
         for line in net.lines() {
@@ -452,18 +562,12 @@ pub fn assemble(home: &Path, state: &Path, facts: &Facts, redactor: &Redactor) -
         s.push_str(&first_bytes(&text, CRASH_BUDGET));
     }
 
-    // What macOS wrote down itself: crashes our hook can't see (a signal, a
-    // hang the system killed, an abort inside a framework).
-    let reports = home.join("Library/Logs/DiagnosticReports");
-    let month = SystemTime::now() - Duration::from_secs(30 * 86_400);
-    let ips: Vec<_> = newest(&reports, |n| n.to_ascii_lowercase().starts_with("asagiri") && n.ends_with(".ips")).into_iter().filter(|(_, t)| *t >= month).collect();
-    let _ = writeln!(s, "\n==== macOS crash reports ({}, last 30 days: {}) ====", reports.display(), ips.len());
-    for (path, _) in ips.iter().take(MAC_REPORTS) {
-        let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
-        let _ = writeln!(s, "--- {} ---", path.file_name().unwrap_or_default().to_string_lossy());
-        s.push_str(&first_bytes(&text, MAC_REPORT_BUDGET));
-        s.push('\n');
+    #[cfg(any(target_os = "macos", test))]
+    if include_macos_reports {
+        append_macos_crash_reports(&mut s, home);
     }
+    #[cfg(not(any(target_os = "macos", test)))]
+    let _ = (home, include_macos_reports);
     redactor.apply(&s)
 }
 
@@ -475,13 +579,20 @@ pub fn report_text(containers: bool) -> io::Result<String> {
     let (engine, info) = engine_facts();
     let bridge = crate::daemon::vmnet::current_bridge();
     let udp67 = crate::daemon::vmnet::udp67_holder();
+    let vm_memory = vm_memory_summary(info.as_ref());
     let vm_network = vm_network_summary(info.as_ref(), bridge.as_ref(), udp67.as_deref());
+    let storage_warning = info
+        .as_ref()
+        .and_then(|i| i["AsagiriStorageReadOnly"].as_str().map(str::to_owned))
+        .or_else(|| crate::daemon::rofs::check_daemon_storage(None));
     let facts = Facts {
         engine,
         crash_reports: crash_reports_on(),
         created: SystemTime::now(),
         containers: containers.then(container_lines),
+        vm_memory,
         vm_network,
+        storage_warning,
     };
     Ok(assemble(&home, &state, &facts, &Redactor::for_user()))
 }
@@ -495,12 +606,28 @@ fn default_out() -> io::Result<PathBuf> {
     Ok(if desktop.is_dir() { desktop } else { home }.join(format!("asagiri-report-{stamp}.txt")))
 }
 
+/// Resolves an explicit `--out` path (translating a Windows drive path like
+/// `C:\Temp\report.txt` to `/mnt/c/Temp/report.txt` when running inside WSL 2)
+/// or falls back to `default_out()`.
+fn resolve_out_path(out: Option<PathBuf>, wsl: Option<&crate::daemon::binds::Wsl>) -> io::Result<PathBuf> {
+    let Some(p) = out else {
+        return default_out();
+    };
+    if let (Some(w), Some(s)) = (wsl, p.to_str())
+        && (s.contains('\\') || s.as_bytes().get(1) == Some(&b':'))
+        && let Ok(mapped) = crate::daemon::binds::source(s, w)
+    {
+        return Ok(PathBuf::from(mapped));
+    }
+    Ok(p)
+}
+
 /// Writes the report, readable only by this user. Returns where.
 pub fn save_report(text: &str, out: Option<PathBuf>) -> io::Result<PathBuf> {
-    let path = match out {
-        Some(p) => p,
-        None => default_out()?,
-    };
+    let path = resolve_out_path(out, crate::daemon::binds::wsl())?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path)?;
     f.write_all(text.as_bytes())?;
     Ok(path)
@@ -514,6 +641,10 @@ pub fn reveal(path: &Path) {
 }
 
 fn report_cli(args: &[String]) -> io::Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let (mut out, mut send_it) = (None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -749,8 +880,14 @@ fn replace_whole(s: &str, name: &str, with: &str) -> String {
             out.push_str(&s[last..i]);
             out.push_str(with);
             last = end;
+            from = end;
+        } else {
+            // A later, overlapping occurrence may stand alone.
+            match s[i..].chars().next() {
+                Some(c) => from = i + c.len_utf8(),
+                None => break,
+            }
         }
-        from = end;
     }
     out.push_str(&s[last..]);
     out
@@ -915,6 +1052,11 @@ mod tests {
     }
 
     #[test]
+    fn a_name_overlapping_a_joined_occurrence_is_still_taken_out() {
+        assert_eq!(replace_whole("xfoo.foo.foo", "foo.foo", "[name]"), "xfoo.[name]");
+    }
+
+    #[test]
     fn renders_lines_for_people() {
         let v: Value = serde_json::from_str(&super::super::json_line("2026-10-28T09:41:07.123Z", Level::Warn, Part::Daemon, "container exited", &[("id", "3f2a".into()), ("error", "no such file".into())])).unwrap();
         assert_eq!(render(&v, true, false), r#"2026-10-28T09:41:07.123Z WARN  daemon container exited error="no such file" id=3f2a"#);
@@ -929,6 +1071,13 @@ mod tests {
         assert_eq!(crash_name("1792800000-cli.txt.sending"), Some((1_792_800_000, Part::Cli)));
         assert_eq!(crash_name(".window-opened"), None);
         assert_eq!(crash_name("notes.txt"), None);
+    }
+
+    #[test]
+    fn a_crash_time_past_the_year_9999_is_not_a_crash_file() {
+        assert_eq!(crash_name("253402300799-ui.txt"), Some((253_402_300_799, Part::Ui)));
+        assert_eq!(crash_name("253402300800-ui.txt"), None);
+        assert_eq!(crash_name("18446744073709551615-ui.txt"), None);
     }
 
     #[test]
@@ -951,8 +1100,9 @@ mod tests {
         std::fs::write(state.join("crashes/1792700000-ui.sent.txt"), "Asagiri crash report\nMessage:  older\n").unwrap();
         std::fs::write(reports.join("asagiri-2026-10-28-094107.ips"), format!("{{\"app_name\":\"asagiri\",\"crashReporterKey\":\"ABCD-1234\"}}\n{{\"procPath\":\"{h}/Applications/Asagiri.app\"}}")).unwrap();
         std::fs::write(reports.join("Safari-2026-10-28-094107.ips"), "not ours").unwrap();
-        let facts = Facts { engine: "not running".into(), crash_reports: false, created: UNIX_EPOCH + Duration::from_secs(1_792_800_000), containers: Some("web  nginx:alpine  Up 2 hours\n".into()), vm_network: None };
-        let text = assemble(&home, &state, &facts, &Redactor::new(Some(h.clone()), Vec::new()));
+        let facts = Facts { engine: "not running".into(), crash_reports: false, created: UNIX_EPOCH + Duration::from_secs(1_792_800_000), containers: Some("web  nginx:alpine  Up 2 hours\n".into()), vm_memory: None, vm_network: None, storage_warning: None };
+        let redactor = Redactor::new(Some(h.clone()), Vec::new());
+        let text = assemble(&home, &state, &facts, &redactor);
 
         assert!(text.starts_with("Asagiri diagnostics report\nCreated:  2026-10-24T00:00:00"), "{text}");
         assert!(text.contains("Engine:   not running") && text.contains("Crash reports: not sent automatically"));
@@ -964,7 +1114,16 @@ mod tests {
         assert!(text.contains("==== Containers (names, images and status only) ====\nweb  nginx:alpine  Up 2 hours\n"));
         assert!(text.contains("2 in all") && text.contains("--- 1792800000-daemon.txt ---") && text.contains("boom with Bearer [redacted]"));
         assert!(text.find("1792800000-daemon").unwrap() < text.find("1792700000-ui").unwrap(), "newest crash first");
-        assert!(text.contains("--- asagiri-2026-10-28-094107.ips ---") && text.contains("~/Applications/Asagiri.app") && !text.contains("Safari"));
+        let mac_text = assemble_inner(&home, &state, &facts, &redactor, true);
+        assert!(mac_text.contains("--- asagiri-2026-10-28-094107.ips ---") && mac_text.contains("~/Applications/Asagiri.app") && !mac_text.contains("Safari"));
+        assert!(!mac_text.contains("ABCD-1234") && !mac_text.contains(&h), "{mac_text}");
+        let non_mac_text = assemble_inner(&home, &state, &facts, &redactor, false);
+        assert!(!non_mac_text.contains("macOS crash reports") && !non_mac_text.contains("DiagnosticReports") && !non_mac_text.contains(".ips"), "{non_mac_text}");
+        if cfg!(target_os = "macos") {
+            assert!(text.contains("==== macOS crash reports") && text.contains("--- asagiri-2026-10-28-094107.ips ---"), "{text}");
+        } else {
+            assert!(!text.contains("macOS crash reports") && !text.contains("DiagnosticReports") && !text.contains(".ips"), "{text}");
+        }
         assert!(!text.contains("ABCD-1234") && !text.contains(&h), "{text}");
         assert!(text.len() < MAX_BODY);
         let _ = std::fs::remove_dir_all(&home);
@@ -1047,6 +1206,9 @@ mod tests {
         let ok = vm_network_summary(Some(&json!({"AsagiriVmUplink": {"mode": "dhcp", "ip": "192.168.64.28", "gateway": "192.168.64.1"}})), Some(&bridge), None).unwrap();
         assert!(ok.contains("VM uplink: DHCP (192.168.64.28 via 192.168.64.1)") && !ok.contains("UDP port 67"), "{ok}");
 
+        let host_egress = vm_network_summary(Some(&json!({"AsagiriVmUplink": {"mode": "host-egress"}})), None, None).unwrap();
+        assert!(host_egress.contains("VM uplink: host egress over vsock (shared NAT disabled)") && !host_egress.contains("UDP port 67"), "{host_egress}");
+
         let fail = vm_network_summary(Some(&json!({"AsagiriVmUplink": {"mode": "fallback-failed", "reason": "no bridge100"}})), None, None).unwrap();
         assert!(fail.contains("DHCP did not answer and fallback failed (no bridge100)") && fail.contains("Host UDP port 67: none visible"), "{fail}");
         let unknown = vm_network_summary(Some(&json!({"AsagiriVmUplink": {"mode": "fallback-unconfirmed", "warning": "guest reply timed out", "udp67": "bootpd"}})), None, None).unwrap();
@@ -1057,10 +1219,105 @@ mod tests {
         let state = home.join(".asagiri");
         std::fs::create_dir_all(state.join("logs")).unwrap();
         std::fs::write(state.join("logs/guest-console.log"), "asagiri-init: DHCP did not answer; configured eth0 statically as 192.168.64.2/24 via 192.168.64.1 from host\n").unwrap();
-        let facts = Facts { engine: "running".into(), crash_reports: false, created: UNIX_EPOCH + Duration::from_secs(1_792_800_000), containers: None, vm_network: Some(summary) };
+        let facts = Facts { engine: "running".into(), crash_reports: false, created: UNIX_EPOCH + Duration::from_secs(1_792_800_000), containers: None, vm_memory: None, vm_network: Some(summary), storage_warning: Some("Asagiri's WSL2 disk (ext4.vhdx) was remounted read-only by Linux (emergency_ro)".into()) };
         let text = assemble(&home, &state, &facts, &Redactor::new(Some(home.display().to_string()), Vec::new()));
+        assert!(text.contains("Storage:  Asagiri's WSL2 disk (ext4.vhdx) was remounted read-only by Linux (emergency_ro)"), "{text}");
         assert!(text.contains("VM uplink: static fallback on bridge100") && text.contains("Host UDP port 67: kavd (pid 412)"), "{text}");
         assert!(text.contains("==== Guest console (~/.asagiri/logs/guest-console.log) ====") && text.contains("configured eth0 statically as 192.168.64.2/24"), "{text}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn resolves_windows_out_path_in_wsl() {
+        let wsl = crate::daemon::binds::Wsl { root: "/mnt/".into(), distro: Some("asagiri".into()) };
+        assert_eq!(
+            resolve_out_path(Some(PathBuf::from(r"C:\Temp\asagiri-test-report.txt")), Some(&wsl)).unwrap(),
+            PathBuf::from("/mnt/c/Temp/asagiri-test-report.txt")
+        );
+        assert_eq!(
+            resolve_out_path(Some(PathBuf::from("D:/reports/out.txt")), Some(&wsl)).unwrap(),
+            PathBuf::from("/mnt/d/reports/out.txt")
+        );
+        assert_eq!(
+            resolve_out_path(Some(PathBuf::from("/tmp/asagiri-report.txt")), Some(&wsl)).unwrap(),
+            PathBuf::from("/tmp/asagiri-report.txt")
+        );
+    }
+
+    #[test]
+    fn report_includes_vm_memory_and_balloon_reason_when_awake() {
+        let mib = 1u64 << 20;
+        let awake_info = json!({
+            "AsagiriVmAwake": true,
+            "AsagiriMemoryCeiling": 6144 * mib,
+            "AsagiriMemoryTarget": 4630 * mib,
+            "AsagiriMemoryBalloon": 1514 * mib,
+            "AsagiriMemoryUsed": 2500 * mib,
+            "AsagiriMemoryAvailable": 3050 * mib,
+            "AsagiriMemoryCommitted": 9800 * mib,
+            "AsagiriMemoryStall": 0.0,
+            "AsagiriOomKills": 0,
+            "AsagiriMemoryReason": "live_usage"
+        });
+        let summary = vm_memory_summary(Some(&awake_info)).expect("awake macOS VM produces memory summary");
+        assert!(summary.contains("ceiling 6144 MiB, target 4630 MiB, balloon 1514 MiB"), "{summary}");
+        assert!(summary.contains("used 2500 MiB, available 3050 MiB, committed 9800 MiB"), "{summary}");
+        assert!(summary.contains("stall 0.00%, oom 0 (reason: live_usage)"), "{summary}");
+
+        // Asleep VMs and non-balloon Linux/WSL hosts omit the balloon line.
+        assert_eq!(vm_memory_summary(Some(&json!({"AsagiriVmAwake": false, "AsagiriMemoryReason": "asleep"}))), None);
+        assert_eq!(vm_memory_summary(Some(&json!({"AsagiriVmAwake": true, "AsagiriMemoryCeiling": 8192 * mib}))), None);
+
+        let home = temp_home("vm-mem");
+        let state = home.join(".asagiri");
+        std::fs::create_dir_all(state.join("logs")).unwrap();
+        let facts = Facts {
+            engine: "running".into(),
+            crash_reports: false,
+            created: UNIX_EPOCH + Duration::from_secs(1_792_800_000),
+            containers: None,
+            vm_memory: Some(summary),
+            vm_network: None,
+            storage_warning: None,
+        };
+        let text = assemble(&home, &state, &facts, &Redactor::new(Some(home.display().to_string()), Vec::new()));
+        assert!(text.contains("Memory:   ceiling 6144 MiB, target 4630 MiB, balloon 1514 MiB"), "{text}");
+        assert!(text.contains("(reason: live_usage)"), "{text}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn format_vm_state_includes_backend_when_present() {
+        assert_eq!(format_vm_state(&json!({"AsagiriVmAwake": true, "AsagiriVmBackend": "hvf"})), "awake (hvf)");
+        assert_eq!(format_vm_state(&json!({"AsagiriVmAwake": false, "AsagiriVmBackend": "vz"})), "asleep (vz)");
+        assert_eq!(format_vm_state(&json!({"AsagiriVmAwake": true})), "awake");
+        assert_eq!(format_vm_state(&json!({"AsagiriVmAwake": false, "AsagiriVmBackend": ""})), "asleep");
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    /// The window's first line is kept when the window starts it; cut off
+    /// in the middle, it goes.
+    #[test]
+    fn tail_keeps_a_first_line_the_window_starts_with() {
+        let dir = std::env::temp_dir().join(format!("asagiri-report-tail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("log");
+        for (content, max, want) in [
+            ("first\nsecond\n", 7, "second\n"),
+            ("first\nsecond\n", 9, "second\n"),
+            ("first\nsecond\n", 6, ""),
+            ("first\nsecond\n", 13, "first\nsecond\n"),
+            ("a\nbb\ncc", 5, "bb\ncc"),
+            ("ğ\nok\n", 3, "ok\n"),
+        ] {
+            std::fs::write(&p, content).unwrap();
+            assert_eq!(tail(&p, max), want, "{content:?} {max}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

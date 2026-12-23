@@ -1,0 +1,7 @@
+    // Every byte of dir matched: what follows decides.
+    proof {
+        assert(path@.subrange(0, dir@.len() as int) =~= dir@);
+        if path@.len() == dir@.len() {
+            assert(path@ =~= dir@);
+        }
+    }

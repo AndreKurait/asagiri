@@ -93,8 +93,10 @@ def main():
                     pass
     if moved_paths:
         # Stage all renames in one call instead of spawning git per file.
+        # -f: a tracked file can match a .gitignore (test archives do), and
+        # git add refuses such a path by name without it.
         subprocess.run(
-            ["git", "-C", root, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            ["git", "-C", root, "add", "-A", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
             input=("\0".join(moved_paths) + "\0").encode(), check=True,
         )
     print(f"{changed} files rewritten, {moved} renamed", file=sys.stderr)

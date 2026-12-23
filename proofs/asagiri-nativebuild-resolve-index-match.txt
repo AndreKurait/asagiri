@@ -1,0 +1,8 @@
+                proof {
+                    assert(id@ == utf8(ids@[index as int]));
+                    assert(prefixed(id@));
+                    assert(id@.len() >= 7 + hex@.len());
+                    assert(id@.subrange(7, 7 + hex@.len() as int) == hex@);
+                    assert(id_matches(utf8(ids@[index as int]), hex@));
+                }
+                if found.is_some() {

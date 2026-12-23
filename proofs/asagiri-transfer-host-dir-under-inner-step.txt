@@ -1,0 +1,13 @@
+                    proof {
+                        if de == dir@.len() || dir@[de as int] == 47u8 {
+                            lemma_comp_at(dir@, ds as int, de as int);
+                            lemma_empty_concat(comps_acc(dir@, de + 1, de + 1));
+                            let c = dir@.subrange(ds as int, de as int);
+                            if !(de - ds > 1 || (de - ds == 1 && dir@[ds as int] != 46u8)) {
+                                assert(emit(c) == Seq::<Seq<u8>>::empty());
+                            }
+                        } else if de < dir@.len() {
+                            assert(comps_acc(dir@, ds as int, de as int) == comps_acc(dir@, ds as int, de + 1));
+                        }
+                    }
+                    if de == dir.len() || dir[de] == b'/' {

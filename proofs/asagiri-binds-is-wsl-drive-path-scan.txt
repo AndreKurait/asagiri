@@ -1,0 +1,8 @@
+    while scan < path.len()
+        invariant
+            path@ == vstd::utf8::encode_utf8(path_text@),
+            root@ == vstd::utf8::encode_utf8(automount_root@),
+            0 <= scan <= path@.len(),
+            forall|i: int| 0 <= i < scan ==> #[trigger] path@[i] != b'\n' && path@[i] != b'\r' && path@[i] != 0u8,
+        decreases path@.len() - scan,
+    {

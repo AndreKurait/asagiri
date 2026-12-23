@@ -1,0 +1,21 @@
+{
+  "summary": "An IPv6 CIDR network is the address with exactly its low 128 - bits bits cleared for every prefix length 0 to 128 (0 gives ::, 128 the address itself), and no network for a longer prefix.",
+  "source": "crates/asagiri-image/src/settings/network_v6.rs",
+  "signature": "pub(super) fn network_v6(ip: u128, bits: u8) -> Option<u128> {",
+  "minimum_verified": 6,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "annotations": [
+    {"anchor": "    Some(ip & mask)", "file": "proofs/image-settings-network-v6-mask.txt"}
+  ],
+  "mutants": [
+    {"name": "prefix-129-accepted", "before": "if bits > 128 {", "after": "if bits > 129 {"},
+    {"name": "prefix-128-refused", "before": "if bits > 128 {", "after": "if bits >= 128 {"},
+    {"name": "zero-prefix-keeps-the-address", "before": "if bits == 0 { 0 }", "after": "if bits == 0 { u128::MAX }"},
+    {"name": "one-host-bit-short", "before": "(128 - u32::from(bits))", "after": "(127 - u32::from(bits))"},
+    {"name": "v4-width", "before": "(128 - u32::from(bits))", "after": "(32 - u32::from(bits))"},
+    {"name": "mask-the-wrong-end", "before": "u128::MAX << (128", "after": "u128::MAX >> (128"},
+    {"name": "review-refuse-prefix-64", "before": "if bits > 128 {", "after": "if bits > 128 || bits == 64 {"},
+    {"name": "review-prefix-1-masks-all", "before": "if bits == 0 { 0 }", "after": "if bits <= 1 { 0 }"}
+  ],
+  "retired_tests": []
+}

@@ -18,10 +18,13 @@ SPEC.loader.exec_module(PACKAGE)
 
 def production_plist(version):
     # Exercise xtask's actual XML literal without building another complete app.
-    templates = re.findall(r'r#"(<\?xml[^\n]*\n<!DOCTYPE plist[^\n]*\n<plist.*?</plist>\n)"#',
-                           (ROOT / "xtask/src/main.rs").read_text(), re.DOTALL)
+    source = (ROOT / "xtask/src/main.rs").read_text()
+    templates = re.findall(r'r#"(<\?xml[^\n]*\n<!DOCTYPE plist[^\n]*\n<plist.*?</plist>\n)"#', source, re.DOTALL)
     assert len(templates) == 1
-    return templates[0].format(plain=version.split("-", 1)[0], version=version).encode()
+    # The template names xtask's macOS floor constant, as format! fills it in.
+    floor = re.findall(r'^const MACOS_MIN_VERSION: &str = "([^"]+)";$', source, re.MULTILINE)
+    assert len(floor) == 1
+    return templates[0].format(plain=version.split("-", 1)[0], version=version, MACOS_MIN_VERSION=floor[0]).encode()
 
 
 class PackageTests(unittest.TestCase):
@@ -49,9 +52,9 @@ class PackageTests(unittest.TestCase):
                 for member, data in extra if isinstance(extra, list) else [extra]:
                     tar.addfile(member, io.BytesIO(data))
 
-    def verify(self, arch="arm64", cli=None, initramfs=None):
+    def verify(self, arch="arm64", cli=None):
         with patch.object(PACKAGE, "output", side_effect=[arch, cli or f"Asagiri {self.version}"]):
-            return PACKAGE.verify(self.app, self.archive, self.version, "arm64", initramfs)
+            return PACKAGE.verify(self.app, self.archive, self.version, "arm64")
 
     def test_actual_xtask_template_retains_stable_and_preview_versions(self):
         for version in ("0.1.5", "0.1.6-dev.98"):
@@ -85,24 +88,6 @@ class PackageTests(unittest.TestCase):
     def test_stale_executable_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "different version"):
             self.verify(cli="Asagiri 0.1.6-dev.97")
-
-    def test_initramfs_must_match_the_build_in_both_app_and_archive(self):
-        built = self.root / "built.cpio"
-        built.write_bytes(b"current guest")
-        name = "Asagiri.app/Contents/Resources/guest/initramfs.cpio"
-        packaged = self.root / name
-        packaged.parent.mkdir(parents=True)
-        packaged.write_bytes(built.read_bytes())
-        member = tarfile.TarInfo(name)
-        member.size = built.stat().st_size
-        self.pack(extra=(member, built.read_bytes()))
-        self.assertEqual(self.verify(initramfs=built)["identity_files"][name], PACKAGE.digest(built))
-        built.write_bytes(b"rebuilt guest")
-        with self.assertRaisesRegex(ValueError, "differs from the release build"):
-            self.verify(initramfs=built)
-        packaged.write_bytes(built.read_bytes())
-        with self.assertRaisesRegex(ValueError, "verified app identity"):
-            self.verify(initramfs=built)
 
     def test_wrong_architecture_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "wrong architecture"):

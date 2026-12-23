@@ -5,9 +5,9 @@
 //! ps -a` survives a daemon restart. Every state change notifies one
 //! condition variable, which is what `wait` blocks on.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,14 +17,212 @@ use serde::{Deserialize, Serialize};
 use asagiri_image::{Image, Store};
 use asagiri_proto::{Stream, run_flags};
 
-mod checkpoint_fence;
-pub(super) use checkpoint_fence::SourceAction;
-
 use super::network::Networks;
-use super::vmlink::{Event, VmLink};
+use super::vmlink::{Event, LinkId, VmLink};
 
-/// What a request that needs the VM gets while Asagiri is stopped.
-pub const STOPPED: &str = "Asagiri is stopped: press Start in the Asagiri window to run containers again";
+mod asks_no_new_privileges;
+mod checkpoint;
+mod checkpoint_fence;
+mod container_exec_caps;
+mod copy_op_flags;
+mod cpu_wire;
+mod dns_kept;
+mod drop_ifnum;
+mod exec_caps_within;
+mod first_nonempty_once;
+mod free_ifnum;
+mod hex_lower;
+mod in_k8s_ranges;
+mod is_missing_unpacked_layer_error;
+mod memory_swap_reported;
+mod names_machine;
+mod parse_bool_word;
+mod policy_comes_back;
+mod port_forward_target_for;
+mod pressure_is_shortage;
+mod record_ifnum;
+mod refuse_after_wait;
+mod restart_backoff_ms;
+mod restart_next_count;
+mod stop_wait_secs;
+mod swap_limit_refused;
+mod swap_mib_from;
+mod unpack_matches;
+mod valid_container_name;
+mod vm_end;
+
+use asks_no_new_privileges::asks_no_new_privileges;
+pub use checkpoint::CheckpointHold;
+pub(super) use checkpoint_fence::SourceAction;
+use container_exec_caps::container_exec_caps;
+use copy_op_flags::copy_op_flags;
+use cpu_wire::cpu_wire;
+use dns_kept::dns_kept;
+use drop_ifnum::drop_ifnum;
+use exec_caps_within::exec_caps_within;
+use first_nonempty_once::first_nonempty_once;
+use free_ifnum::free_ifnum;
+use hex_lower::hex_lower;
+pub use in_k8s_ranges::{K8S_RANGES, in_k8s_ranges};
+use is_missing_unpacked_layer_error::is_missing_unpacked_layer_error;
+use memory_swap_reported::memory_swap_reported;
+use names_machine::names_machine;
+use parse_bool_word::parse_bool_word;
+use policy_comes_back::policy_comes_back;
+use port_forward_target_for::port_forward_target_for;
+use pressure_is_shortage::pressure_is_shortage;
+use record_ifnum::record_ifnum;
+use refuse_after_wait::refuse_after_wait;
+use restart_backoff_ms::restart_backoff_ms;
+use restart_next_count::restart_next_count;
+use stop_wait_secs::stop_wait_secs;
+use swap_limit_refused::swap_limit_refused;
+pub use swap_mib_from::MAX_SWAP_MIB;
+use swap_mib_from::swap_mib_from;
+use unpack_matches::unpack_matches;
+pub(super) use valid_container_name::valid_container_name;
+use vm_end::{VmEnd, vm_end};
+
+/// Ignore mild PSI stalls for this long after a shrink step: inflating the
+/// balloon reclaims page cache, and that reclaim can stall a task itself, so a
+/// stall right after a shrink is not evidence the guest needs the memory back.
+/// A critical shortage (see [`pressure_is_shortage::PRESSURE_CRITICAL_AVAIL`]) or a full stall
+/// (`mem_stall > 0`) still grows at once: `Event::Pressure` exists to beat the
+/// 1 s stats loop to the OOM killer.
+const SHRINK_SETTLE: Duration = Duration::from_secs(10);
+/// Balloon target changes of the same reason are logged at most this far
+/// apart in size or in time (growth and new reasons always are).
+const BALLOON_LOG_STEP: u64 = 1 << 30;
+const BALLOON_LOG_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Why the macOS memory balloon target sits at its current value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BalloonReason {
+    Boot,
+    Asleep,
+    Disabled,
+    MemoryKill,
+    PsiStall,
+    DemandGrowth,
+    Ceiling,
+    Reclaim,
+    LiveUsage,
+}
+
+impl BalloonReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BalloonReason::Boot => "boot",
+            BalloonReason::Asleep => "asleep",
+            BalloonReason::Disabled => "disabled",
+            BalloonReason::MemoryKill => "memory_kill",
+            BalloonReason::PsiStall => "psi_stall",
+            BalloonReason::DemandGrowth => "demand_growth",
+            BalloonReason::Ceiling => "ceiling",
+            BalloonReason::Reclaim => "reclaim",
+            BalloonReason::LiveUsage => "live_usage",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryStatus {
+    pub balloon_bytes: Option<u64>,
+    pub committed_bytes: Option<u64>,
+    pub reason: Option<BalloonReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BalloonLogSnapshot {
+    reason: BalloonReason,
+    target: u64,
+    at: std::time::Instant,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BalloonStatusTracker {
+    balloon_bytes: Option<u64>,
+    committed_bytes: Option<u64>,
+    reason: Option<BalloonReason>,
+    last_log: Option<BalloonLogSnapshot>,
+}
+
+impl BalloonStatusTracker {
+    fn for_boot(balloon_enabled: bool) -> Self {
+        Self {
+            balloon_bytes: cfg!(target_os = "macos").then_some(0),
+            committed_bytes: None,
+            reason: cfg!(target_os = "macos").then_some(if balloon_enabled { BalloonReason::Boot } else { BalloonReason::Disabled }),
+            last_log: None,
+        }
+    }
+
+    fn asleep() -> Self {
+        Self {
+            balloon_bytes: None,
+            committed_bytes: None,
+            reason: cfg!(target_os = "macos").then_some(BalloonReason::Asleep),
+            last_log: None,
+        }
+    }
+
+    fn snapshot(self) -> MemoryStatus {
+        MemoryStatus {
+            balloon_bytes: self.balloon_bytes,
+            committed_bytes: self.committed_bytes,
+            reason: self.reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BalloonLogEvent {
+    reason: BalloonReason,
+    prev_target: u64,
+    target: u64,
+    ceiling: u64,
+    balloon: Option<u64>,
+    used: u64,
+    avail: u64,
+    committed: Option<u64>,
+    active_containers: usize,
+}
+
+fn should_log_balloon(prev: Option<BalloonLogSnapshot>, reason: BalloonReason, target: u64, now: std::time::Instant) -> bool {
+    let Some(prev) = prev else {
+        return reason != BalloonReason::Boot && reason != BalloonReason::Asleep;
+    };
+    if reason != prev.reason || target > prev.target {
+        return true;
+    }
+    target != prev.target
+        && (target.abs_diff(prev.target) >= BALLOON_LOG_STEP
+            || now.saturating_duration_since(prev.at) >= BALLOON_LOG_INTERVAL)
+}
+
+fn emit_balloon_log(ev: BalloonLogEvent) {
+    let committed_mib = ev.committed.map_or_else(|| "n/a".to_owned(), |c| (c >> 20).to_string());
+    crate::diag::info!(
+        "balloon target",
+        reason = ev.reason.as_str(),
+        target_mib = ev.target >> 20,
+        prev_target_mib = ev.prev_target >> 20,
+        ceiling_mib = ev.ceiling >> 20,
+        balloon_mib = ev.balloon.unwrap_or(0) >> 20,
+        used_mib = ev.used >> 20,
+        avail_mib = ev.avail >> 20,
+        committed_mib = committed_mib,
+        containers = ev.active_containers,
+    );
+}
+
+/// What a request that needs the VM gets while Asagiri is stopped (Stop in
+/// the window, the tray or the menu bar): only Start ends that.
+pub const STOPPED: &str = "Asagiri is stopped: run `asagiri start`, or press Start in the Asagiri window, to run containers again";
+/// What one gets while the daemon shuts down (WSL or Windows stopping it,
+/// a restart, an update): not a Stop, so nothing to press; the next
+/// command reaches the engine that comes up after it (Kiri-93).
+pub const SHUTTING: &str = "Asagiri's engine is shutting down: run the command again in a moment";
 
 /// The file that keeps "stopped" across engine restarts.
 fn stopped_marker() -> Option<std::path::PathBuf> {
@@ -35,26 +233,46 @@ fn stopped_marker() -> Option<std::path::PathBuf> {
 /// else half the Mac's RAM up to 8 GiB.
 pub fn memory_ceiling() -> u64 {
     if let Some(mib) = std::env::var("ASAGIRI_MEMORY_MIB").ok().and_then(|v| v.parse::<u64>().ok()) {
-        return mib << 20;
+        return mib.saturating_mul(1 << 20);
     }
     if let Some(mib) = resources()["memory_mib"].as_u64() {
-        return (mib << 20).clamp(1 << 30, physical_memory());
+        // A host under 1 GiB (or a failed read, 0) gets the 1 GiB floor
+        // rather than a `clamp` panic with min > max.
+        return mib.saturating_mul(1 << 20).clamp(1 << 30, physical_memory().max(1 << 30));
     }
     (physical_memory() / 2).clamp(2 << 30, 8 << 30)
 }
 
-/// The VM's CPUs: `ASAGIRI_CPUS`, else Settings → Resources, else 2.
+/// The VM's CPUs: `ASAGIRI_CPUS`, else Settings → Resources, else 2. On
+/// Linux there is no VM: containers run on the host's kernel, on every CPU
+/// the engine may use, and that is the count (`docker info` NCPU).
 pub fn vm_cpus() -> usize {
     let max = max_cpus();
+    if cfg!(target_os = "linux") {
+        return max;
+    }
     std::env::var("ASAGIRI_CPUS").ok().and_then(|v| v.parse().ok()).or_else(|| resources()["cpus"].as_u64().map(|c| c as usize)).unwrap_or(2).clamp(1, max)
 }
 
-/// The Mac's CPUs, the most the VM can have.
+/// The Mac's CPUs, the most the VM can have. On Linux the CPUs the engine
+/// may run on, counted as dockerd counts them for NCPU (Go's
+/// runtime.NumCPU: the affinity mask, not a cgroup's CPU quota).
 pub fn max_cpus() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: cpu_set_t is plain data; sched_getaffinity fills it.
+        let n = unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 { libc::CPU_COUNT(&set) } else { 0 }
+        };
+        if n > 0 {
+            return n as usize;
+        }
+    }
     std::thread::available_parallelism().map_or(2, std::num::NonZero::get)
 }
 
-/// What Settings → Resources saved, read at each boot: `{"cpus", "memory_mib"}`.
+/// What Settings → Resources saved, read at each boot: `{"cpus", "memory_mib", "disk_gb"}`.
 pub fn resources_path() -> Option<std::path::PathBuf> {
     super::state_dir().ok().map(|d| d.join("vm.json"))
 }
@@ -63,8 +281,209 @@ pub fn resources() -> serde_json::Value {
     resources_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(serde_json::Value::Null)
 }
 
-pub fn swap_mib() -> u64 {
-    resources()["swap_mib"].as_u64().unwrap_or(0)
+/// Parses a boolean environment flag (`1`/`on`/`true`/`yes` or `0`/`off`/`false`/`no`,
+/// in any ASCII case) after trimming whitespace as `str::trim` does; the
+/// word itself is `parse_bool_word`, proved for every byte string.
+pub fn parse_bool_env(raw: &str) -> Option<bool> {
+    parse_bool_word(raw.trim().as_bytes())
+}
+
+/// Parses a macOS VM backend value (`"auto"`, `"vz"`, or `"hvf"`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn parse_vmm_setting(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some("auto"),
+        "vz" => Some("vz"),
+        "hvf" => Some("hvf"),
+        _ => None,
+    }
+}
+
+/// Configured `"vmm"` backend from `vm.json`, if present.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn vm_vmm_config() -> Option<&'static str> {
+    resources()["vmm"].as_str().and_then(parse_vmm_setting)
+}
+
+/// Explicit `ASAGIRI_VMM` override from the environment, if valid.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn vmm_env() -> Option<&'static str> {
+    std::env::var("ASAGIRI_VMM").ok().as_deref().and_then(parse_vmm_setting)
+}
+
+/// Where the daemon's active VMM backend preference comes from (`"env"`, `"config"`, or `"default"`).
+pub fn vmm_backend_source() -> &'static str {
+    if !cfg!(target_os = "macos") {
+        return "default";
+    }
+    if vmm_env().is_some() {
+        "env"
+    } else if vm_vmm_config().is_some() {
+        "config"
+    } else {
+        "default"
+    }
+}
+
+/// Configured `shared_nat` from `vm.json`, if present.
+pub fn vm_shared_nat_config() -> Option<bool> {
+    resources()["shared_nat"].as_bool()
+}
+
+/// Explicit `ASAGIRI_SHARED_NAT` override from the environment, if valid.
+#[cfg(target_os = "macos")]
+pub fn shared_nat_env() -> Option<bool> {
+    std::env::var("ASAGIRI_SHARED_NAT").ok().and_then(|v| parse_bool_env(&v))
+}
+
+pub fn shared_nat_for(env: Option<&str>, configured: Option<bool>) -> bool {
+    env.and_then(parse_bool_env).or(configured).unwrap_or(true)
+}
+
+/// Whether the macOS VM attaches `VZNATNetworkDeviceAttachment` (`ASAGIRI_SHARED_NAT`,
+/// else `vm.json`'s `shared_nat`, else `true`). Setting this to `false` avoids
+/// starting macOS `InternetSharing` (Kiri-383, Kiri-350).
+pub fn shared_nat() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let env = std::env::var("ASAGIRI_SHARED_NAT").ok();
+    shared_nat_for(env.as_deref(), vm_shared_nat_config())
+}
+
+/// Configured `userspace_nat` from `vm.json`, if present (Kiri-1467).
+pub fn vm_userspace_nat_config() -> Option<bool> {
+    resources()["userspace_nat"].as_bool()
+}
+
+/// Explicit `ASAGIRI_USERSPACE_NAT` override from the environment, if valid.
+pub fn userspace_nat_env() -> Option<bool> {
+    std::env::var("ASAGIRI_USERSPACE_NAT").ok().and_then(|v| parse_bool_env(&v))
+}
+
+/// Resolves effective `(shared_nat, userspace_nat)` for VM boot:
+/// userspace NAT (and the native HVF backend, which always runs `usernet.rs`)
+/// replaces macOS shared NAT (`InternetSharing` / `vmnet`).
+pub fn effective_nat_modes(shared_nat_cfg: bool, userspace_nat_cfg: bool, hvf_active: bool) -> (bool, bool) {
+    let userspace = userspace_nat_cfg || hvf_active;
+    let shared = shared_nat_cfg && !userspace;
+    (shared, userspace)
+}
+
+/// Whether the macOS VM's network card sits behind Asagiri's own userspace NAT
+/// rather than shared NAT (`ASAGIRI_USERSPACE_NAT`, else `vm.json`'s
+/// `userspace_nat`, else `false`). The VM then has `eth0` without
+/// InternetSharing: nothing claims the Mac's port 53, and UDP gets out as TCP
+/// does (Kiri-1467). When on, it takes the place of shared NAT either way.
+pub fn userspace_nat() -> bool {
+    cfg!(target_os = "macos") && userspace_nat_env().or_else(vm_userspace_nat_config).unwrap_or(false)
+}
+
+/// Whether the daemon relays a container's outbound ICMP echo over host
+/// egress on macOS (Kiri-1413): off unless `ASAGIRI_EGRESS_ICMP=on` (or `1`,
+/// `true`, `yes`) is in the daemon's environment. Off, the daemon does not
+/// listen on `EGRESS_ICMP_PORT` and leaves `EGRESS_ICMP_TOKEN` out of
+/// `SetEgressRoutes`, so the guest queues no ICMP and ping takes the VM's
+/// NAT, as before.
+pub fn egress_icmp_relay() -> bool {
+    cfg!(target_os = "macos") && std::env::var("ASAGIRI_EGRESS_ICMP").ok().and_then(|v| parse_bool_env(&v)).unwrap_or(false)
+}
+
+/// Configured `nested_virtualization` from `vm.json`, if present (Kiri-1437).
+pub fn vm_nested_virtualization_config() -> Option<bool> {
+    resources()["nested_virtualization"].as_bool()
+}
+
+/// Explicit `ASAGIRI_NESTED_VIRTUALIZATION` override from the environment, if valid.
+pub fn nested_virtualization_env() -> Option<bool> {
+    std::env::var("ASAGIRI_NESTED_VIRTUALIZATION").ok().and_then(|v| parse_bool_env(&v))
+}
+
+pub fn nested_virtualization_for(env: Option<&str>, configured: Option<bool>) -> bool {
+    env.and_then(parse_bool_env).or(configured).unwrap_or(false)
+}
+
+/// Whether nested virtualization (`/dev/kvm` in the macOS VM) is configured
+/// (`ASAGIRI_NESTED_VIRTUALIZATION`, else `vm.json`'s `nested_virtualization`,
+/// else `false`).
+pub fn nested_virtualization() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let env = std::env::var("ASAGIRI_NESTED_VIRTUALIZATION").ok();
+    nested_virtualization_for(env.as_deref(), vm_nested_virtualization_config())
+}
+
+/// Whether this host supports nested virtualization for the VM.
+pub fn nested_virtualization_supported() -> bool {
+    asagiri_vmm::nested_virtualization_supported()
+}
+
+/// Explanation when nested virtualization is unsupported on this host.
+pub fn nested_virtualization_unsupported_reason() -> &'static str {
+    asagiri_vmm::nested_virtualization_unsupported_reason()
+}
+
+/// The VM's swap file on its data disk, in MiB (#326): `ASAGIRI_SWAP_MIB`,
+/// else Settings → Resources (`vm.json`'s `swap_mib`), else 1 GiB, as
+/// Docker Desktop has. 0 is no swap.
+pub fn vm_swap_mib() -> u64 {
+    swap_mib_for(std::env::var("ASAGIRI_SWAP_MIB").ok().as_deref(), resources()["swap_mib"].as_u64())
+}
+
+/// `swap_mib_from` on the variable's text with surrounding whitespace
+/// trimmed, as `str::trim` does it.
+pub fn swap_mib_for(env: Option<&str>, configured: Option<u64>) -> u64 {
+    swap_mib_from(env.map(|v| v.trim().as_bytes()), configured)
+}
+
+/// Configured `balloon` from `vm.json`, if present.
+pub fn vm_balloon_config() -> Option<bool> {
+    resources()["balloon"].as_bool()
+}
+
+/// Whether dynamic memory ballooning is enabled given `ASAGIRI_NO_BALLOON` and
+/// `vm.json`'s `balloon` setting (defaults to `true`).
+pub fn balloon_enabled_for(no_balloon_env: Option<&str>, configured: Option<bool>) -> bool {
+    if let Some(raw) = no_balloon_env {
+        match parse_bool_env(raw) {
+            Some(no_balloon) => return !no_balloon,
+            None if !raw.trim().is_empty() => return false,
+            None => {}
+        }
+    }
+    configured.unwrap_or(true)
+}
+
+/// Whether the macOS VM dynamically adjusts its memory balloon
+/// (`ASAGIRI_NO_BALLOON`, else `vm.json`'s `balloon`, else `true`).
+pub fn balloon_enabled() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    match std::env::var_os("ASAGIRI_NO_BALLOON") {
+        Some(v) => match v.to_str() {
+            Some(s) => balloon_enabled_for(Some(s), vm_balloon_config()),
+            None => false,
+        },
+        None => balloon_enabled_for(None, vm_balloon_config()),
+    }
+}
+
+/// The VM's persistent data disk size from `vm.json`, if valid.
+pub fn vm_disk_gb_config() -> Option<u64> {
+    resources()["disk_gb"]
+        .as_u64()
+        .filter(|&gb| crate::guest::disk::size_bytes(gb).is_ok())
+}
+
+/// The VM's effective data disk size in GiB: `ASAGIRI_DISK_GB`, else
+/// Settings → Resources (`vm.json`), else 64 GiB; never below the current
+/// `data.img` size.
+pub fn vm_disk_gb() -> u64 {
+    let env_os = std::env::var_os("ASAGIRI_DISK_GB");
+    let env_str = env_os.as_ref().and_then(|v| v.to_str());
+    crate::guest::disk::effective_gb(env_str, vm_disk_gb_config(), crate::guest::disk::current_gb())
 }
 
 pub fn physical_memory_bytes() -> u64 {
@@ -101,19 +520,54 @@ fn physical_memory() -> u64 {
     info.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).map_or(4 << 30, |k| k << 10)
 }
 
-/// Docker's restart backoff: 100 ms doubling, capped at one minute.
-const RESTART_BASE: Duration = Duration::from_millis(100);
-const RESTART_CAP: Duration = Duration::from_secs(60);
-
-fn restart_backoff(attempt: u32) -> Duration {
-    RESTART_BASE.saturating_mul(1 << attempt.min(10)).min(RESTART_CAP)
+/// Whether the host still keeps a copy of layer blob `digest` that eviction
+/// could free: the blob, or its unpacked tar (whatever is at either path,
+/// a dangling link included, as the removal takes it).
+fn has_host_copy(store: &Store, digest: &str) -> bool {
+    // Only a sure absence skips: an unreadable path is left to the removal.
+    let there = |p: io::Result<PathBuf>| p.is_ok_and(|p| std::fs::symlink_metadata(p).map_or_else(|e| e.kind() != io::ErrorKind::NotFound, |_| true));
+    there(store.blob_path(digest)) || there(store.layer_tar_path(digest))
 }
+
+#[cfg(test)]
+mod host_copy_tests {
+    use super::*;
+
+    #[test]
+    fn an_evicted_layer_is_not_looked_up_again() {
+        let root = std::env::temp_dir().join(format!("asagiri-host-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let digest = store.put_blob(b"layer").unwrap();
+        assert!(has_host_copy(&store, &digest), "a kept blob may be freed");
+        std::fs::remove_file(store.blob_path(&digest).unwrap()).unwrap();
+        assert!(!has_host_copy(&store, &digest), "an evicted blob has nothing left to free");
+        let tar = store.layer_tar_path(&digest).unwrap();
+        std::fs::create_dir_all(tar.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.join("gone"), &tar).unwrap();
+        assert!(has_host_copy(&store, &digest), "a kept tar, even a dangling link, is still removed");
+        assert!(!has_host_copy(&store, "sha256:not-a-digest"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Docker's restart backoff: 100 ms doubling, capped at one minute
+/// (`restart_backoff_ms`, proved for every attempt).
+fn restart_backoff(attempt: u32) -> Duration {
+    Duration::from_millis(restart_backoff_ms(attempt))
+}
+
+/// A VM up this long before it crashed starts the crash backoff over, as
+/// Docker resets a container's restart delay after 10 s of running.
+const VM_STABLE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Start {
     User,
     Restart,
     DaemonRestart,
+    /// Held by Stop, or by a VM that did not boot: Start or `retry_held`.
+    Held,
     VmRecovery,
 }
 
@@ -142,7 +596,7 @@ pub struct RestartPolicy {
     pub max_retries: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl_distro: Option<String>,
@@ -150,7 +604,9 @@ pub struct Spec {
     /// set this; Docker request labels and fields never grant this status.
     #[serde(default)]
     pub engine_service: bool,
-    #[serde(default)]
+    /// Starts without a process of its own, for one restored from a live
+    /// checkpoint. Set only by the checkpoint receiver route.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checkpoint_wait: bool,
     pub image: String,
     pub image_id: String,
@@ -198,9 +654,18 @@ pub struct Spec {
     /// `source` is a path inside the VM.
     #[serde(default)]
     pub mounts: Vec<String>,
+    /// Layers the mounts use besides the rootfs's (CRI image volumes):
+    /// kept unpacked and stored while the container exists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_layers: Vec<String>,
     /// For `inspect`: Docker's `Mounts` entries.
     #[serde(default)]
     pub mount_info: Vec<serde_json::Value>,
+    /// For `inspect`: HostConfig's `Binds`, `Mounts` and `Tmpfs` as create
+    /// gave them, and `Volumes` (Config's, with the image's VOLUME lines).
+    /// Null for a container saved before they were kept (Kiri-610).
+    #[serde(default)]
+    pub mount_request: serde_json::Value,
     /// Named volumes it uses (kept while it exists), and the anonymous ones
     /// created for it (deleted with it on `--rm` or `rm -v`).
     #[serde(default)]
@@ -282,7 +747,91 @@ pub struct Spec {
     /// GroupAdd as given; see [`super::hostopts`].
     #[serde(default)]
     pub host_opts: serde_json::Value,
+    /// A containerd task's container: which namespace and container record
+    /// it runs for. Such a container is not Docker's: `docker ps`, its
+    /// events and its lookups do not see it, and it is never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
+    /// A CRI pod's container: the namespaces it shares with its pod's
+    /// holder (the network one through `network_mode`
+    /// `container:ctrd:<holder>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod: Option<PodJoin>,
+    /// A CRI pod's holder: no program runs (`run_flags::PAUSE`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pause: bool,
+    /// CRI pod sandbox ID carried in `net_opts::POD_ID` for keeper-scoped `Run`
+    /// requests (Pieces 3o-1, 3b-2b, 3b-2c).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod_id: Option<String>,
+    /// Pinned pod network namespace path (`/run/netns/asagiri-<pod-id>`) carried
+    /// in `net_opts::NETNS_PATH` for node-mode pod holders (Pieces 4c, 3b-2b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns_path: Option<String>,
+    /// `--volumes-from` as given, for inspect; the mounts it brought are in
+    /// `mounts` and `mount_info` with the others.
+    #[serde(default)]
+    pub volumes_from: Vec<String>,
+    /// `--pid`: empty for a PID namespace of its own, `host`, or
+    /// `container:<full id>`.
+    #[serde(default)]
+    pub pid_mode: String,
+    /// SELinux process and mount labels (`ProcessLabel`, `MountLabel` in inspect)
+    /// assigned when the container was created on an SELinux host.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub process_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mount_label: String,
 }
+
+/// Normalizes an ExposedPorts key (`"53"`, `"53/UDP"`, `"132/sctp"`) to
+/// `"<port>/<lowercase-proto>"`, ignoring port 0 and malformed entries.
+pub(super) fn normalize_exposed_key(key: &str) -> Option<String> {
+    let (port, proto) = key.split_once('/').unwrap_or((key, "tcp"));
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    if port == 0 || proto.is_empty() || !proto.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!("{port}/{}", proto.to_ascii_lowercase()))
+}
+
+/// What a CRI pod's container joins of other containers' namespaces, by
+/// engine id: the holder's IPC and UTS, and a PID namespace (the holder's
+/// for a pod-wide one, another container's for a target one).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodJoin {
+    pub ipc: Option<String>,
+    pub uts: Option<String>,
+    pub pid: Option<String>,
+}
+
+/// Who a containerd task's container belongs to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    pub namespace: String,
+    pub id: String,
+}
+
+/// The containerd task service's view of its containers: their output and
+/// their exits, which Docker's logs and events do not get.
+pub trait OwnedHooks: Send + Sync {
+    /// Output of a task's init (`id` its engine id) or of an exec in it
+    /// (`id` the exec's).
+    fn output(&self, id: &str, stream: Stream, data: &[u8]);
+    fn exited(&self, engine_id: &str, owner: &Owner, code: i32, oom: bool);
+    fn exec_exited(&self, exec_id: &str, owner: &Owner, code: i32);
+}
+
+/// vsock port the guest dials for containerd's API: containers that mount
+/// its socket (crates/asagiri-init/src/linux/peerio.rs).
+pub const CONTAINERD_API_PORT: u32 = asagiri_proto::CONTAINERD_API_PORT;
+
+/// Prefix of the lookup key for a task's container: `ctrd:<engine id>`.
+/// Docker names cannot hold a colon, so no Docker key ever matches one.
+pub const OWNED_KEY: &str = "ctrd:";
 
 /// One `--link name:alias`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,10 +846,15 @@ pub struct Link {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub memory_max: u64,
-    pub cpu_quota: u64,
+    /// Docker's signed CpuQuota: a negative value removes the limit.
+    pub cpu_quota: i64,
     pub cpu_period: u32,
     pub cpu_weight: u32,
     pub pids_max: u32,
+    /// With a zero guest limit, inspect returns 0 after an explicit reset
+    /// and null for a container created without a limit (including old records).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pids_limit_cleared: bool,
     #[serde(default)]
     pub shm_size: u64,
     #[serde(default)]
@@ -313,29 +867,43 @@ pub struct Limits {
     pub cpuset_mems: String,
     /// `NanoCpus` and `CpuShares` as given, so inspect returns what create
     /// was sent. Containers saved before these existed have the quota,
-    /// period and weight they stood for instead.
+    /// period and weight they stood for instead. `NanoCpus` is 0 when CPU
+    /// limits were not set through it or after `--cpu-quota=-1` clears it.
     #[serde(default)]
-    pub nano_cpus: u64,
+    pub nano_cpus: i64,
     #[serde(default)]
     pub cpu_shares: u64,
 }
 
 impl Limits {
+    pub fn pids_limit(&self) -> Option<u32> {
+        (self.pids_max != 0 || self.pids_limit_cleared).then_some(self.pids_max)
+    }
+
+    pub fn nano_cpus(&self) -> i64 {
+        self.nano_cpus
+    }
+
+    /// `HostConfig.MemorySwap` as Docker reports it: twice the memory limit
+    /// when only that was given (containers saved before `memory_swap` too).
+    /// The guest gives such a container as much swap again (memory.swap.max).
+    pub fn memory_swap(&self) -> i64 {
+        memory_swap_reported(self.memory_max, self.memory_swap)
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
-        if self.memory_swap > 0 && (self.memory_max == 0 || (self.memory_swap as u64) < self.memory_max) {
+        if swap_limit_refused(self.memory_max, self.memory_swap) {
             return Err(Error::BadRequest("MemorySwap requires Memory and must be at least Memory".into()));
         }
         Ok(())
     }
 
     pub fn wire(&self) -> asagiri_proto::Limits<'_> {
-        // `--cpus 1.5` is 150 ms of CPU time every 100 ms; an explicit quota
-        // replaces it, as in the runtime spec dockerd builds.
-        let cpu_quota = if self.cpu_quota > 0 { self.cpu_quota } else { (u128::from(self.nano_cpus) * 100_000 / 1_000_000_000) as u64 };
+        let (cpu_quota, cpu_period) = cpu_wire(self.cpu_quota, self.cpu_period, self.nano_cpus);
         asagiri_proto::Limits {
             memory_max: self.memory_max,
             cpu_quota,
-            cpu_period: self.cpu_period,
+            cpu_period,
             cpu_weight: self.cpu_weight,
             pids_max: self.pids_max,
             shm_size: self.shm_size,
@@ -361,6 +929,46 @@ impl Spec {
         self.gw_priority = endpoint.gw_priority;
     }
 
+    /// Whether `network` (a network's name) is the first network, kept in
+    /// `network_mode`; the API stores the name, but `default` is bridge.
+    pub fn first_network_is(&self, network: &str) -> bool {
+        self.network_mode == network || (network == "bridge" && matches!(self.network_mode.as_str(), "default" | ""))
+    }
+
+    /// Leaves the first network of a container (running or stopped), as
+    /// `docker network disconnect` does on Docker for any of its networks.
+    /// Asagiri keeps the first network apart (`network_mode`, `aliases`,
+    /// `ipv4_address`, `ipv6_address`, `mac_address`, `gw_priority`) because
+    /// only it gives the default route and the main address, so one of the
+    /// others takes its place, with its own aliases, fixed addresses and MAC:
+    /// none of the left network's settings follow, or a fixed `--ip` would be
+    /// asked for on a network it does not belong to. The one picked is the
+    /// one Docker gives the default route to: the highest gateway priority,
+    /// then a network that reaches outside before an `internal` one (which
+    /// gives no default route), then by name, as libnetwork orders a
+    /// container's endpoints. `internal` says whether a network is internal.
+    /// With no other network it is left with none (`network_detached`), as
+    /// with `--network none`, but it can be connected again.
+    pub fn leave_first_network(&mut self, internal: impl Fn(&str) -> bool) {
+        let next = self
+            .extra_networks
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| b.gw_priority.cmp(&a.gw_priority).then_with(|| internal(&a.name).cmp(&internal(&b.name))).then_with(|| a.name.cmp(&b.name)))
+            .map(|(i, _)| i);
+        match next {
+            Some(i) => {
+                let x = self.extra_networks.remove(i);
+                self.set_primary_endpoint(x);
+                self.network_detached = false;
+            }
+            None => {
+                self.set_primary_endpoint(ExtraNetwork { name: "none".into(), ..Default::default() });
+                self.network_detached = true;
+            }
+        }
+    }
+
     /// The guest's `opts` lines for a start or an exec. `net_host`: it runs
     /// in the VM's (or host's) network namespace.
     pub fn guest_opts(&self, net_host: bool) -> Result<Vec<String>, Error> {
@@ -375,13 +983,59 @@ impl Spec {
         super::hostopts::ipv6_disabled(&self.host_opts, ifname)
     }
 
+    /// The guest's `opts` lines for its start: [`Self::guest_opts`], and the
+    /// AppArmor profile or SELinux labels on a Linux host that confines
+    /// containers (an error when the AppArmor profile it needs is not loaded).
+    pub fn start_opts(&self, net_host: bool) -> Result<Vec<String>, Error> {
+        let mut lines = self.guest_opts(net_host)?;
+        let host = super::apparmor::host();
+        if host.confines() {
+            let loaded = |name: &str| super::apparmor::listed(&super::apparmor::loaded_profiles(), name);
+            if let Some(p) = super::apparmor::profile_for(&self.security_opt, self.privileged, host, loaded).map_err(Error::BadRequest)? {
+                lines.push(super::apparmor::guest_line(&p));
+            }
+        }
+        if !self.process_label.is_empty() {
+            lines.push(super::selinux::guest_process_line(&self.process_label));
+        }
+        if !self.mount_label.is_empty() {
+            lines.push(super::selinux::guest_mount_line(&self.mount_label));
+            if let Some(shared) = super::selinux::shared_from_mount(&self.mount_label)
+                .or_else(|| super::selinux::shared_file_label().map(str::to_owned))
+            {
+                lines.push(super::selinux::guest_shared_line(&shared));
+            }
+        }
+        Ok(lines)
+    }
+
+    /// The guest's `opts` lines for an exec: the container's ulimits and
+    /// groups, and its AppArmor profile and SELinux process label. Never
+    /// unconfined by mistake: an AppArmor profile that cannot be worked out is
+    /// asked for as the default, which the guest then refuses if not loaded.
+    pub fn exec_opts(&self) -> Result<Vec<String>, Error> {
+        let mut lines = self.guest_opts(false)?;
+        let host = super::apparmor::host();
+        if host.confines() {
+            match super::apparmor::profile_for(&self.security_opt, self.privileged, host, |_| true) {
+                Ok(None) => {}
+                Ok(Some(p)) => lines.push(super::apparmor::guest_line(&p)),
+                Err(_) => lines.push(super::apparmor::guest_line(super::apparmor::DEFAULT_PROFILE)),
+            }
+        }
+        if !self.process_label.is_empty() {
+            lines.push(super::selinux::guest_process_line(&self.process_label));
+        }
+        Ok(lines)
+    }
+
     /// The security flags for the guest: seccomp, no-new-privileges, read-only root.
     pub fn security_flags(&self) -> u32 {
         let mut f = 0;
         if seccomp_option(&self.security_opt) == Some("unconfined") {
             f |= run_flags::NO_SECCOMP;
         }
-        if self.security_opt.iter().any(|o| o == "no-new-privileges" || o == "no-new-privileges:true" || o == "no-new-privileges=true") {
+        if self.security_opt.iter().any(|o| asks_no_new_privileges(o)) {
             f |= run_flags::NO_NEW_PRIVS;
         }
         if self.readonly_rootfs {
@@ -395,22 +1049,24 @@ impl Spec {
 /// lists them in an endpoint's `DNSNames`: its name, the endpoint's aliases,
 /// its short id and its hostname, each once.
 pub fn endpoint_names(name: &str, aliases: &[String], id: &str, hostname: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for n in [name].into_iter().chain(aliases.iter().map(String::as_str)).chain([id.get(..12).unwrap_or(id), hostname]) {
-        if !n.is_empty() && !out.iter().any(|o| o == n) {
-            out.push(n.to_owned());
-        }
-    }
-    out
+    let all: Vec<&str> = [name].into_iter().chain(aliases.iter().map(String::as_str)).chain([id.get(..12).unwrap_or(id), hostname]).collect();
+    let bytes: Vec<&[u8]> = all.iter().map(|n| n.as_bytes()).collect();
+    first_nonempty_once(&bytes).into_iter().map(|i| all[i].to_owned()).collect()
 }
 
 /// A container on a network: (id, name, ip, IPv6 ip, the MAC address it
 /// asked for, whether it is running).
 pub type Member = (String, String, Option<[u8; 4]>, Option<[u8; 16]>, String, bool);
 
+/// An exec's own capabilities (a CRI exec's), only ever fewer than the
+/// container's; none asked for keeps the container's. Bit 63 says "none".
+fn exec_caps(container: u64, asked: Option<u64>) -> u64 {
+    exec_caps_within(container, asked, super::api::default_caps_mask())
+}
+
 /// The seccomp security option in effect: the last one given, as with
 /// Docker. `None` is the default profile (no option, or `builtin`).
-fn seccomp_option(options: &[String]) -> Option<&str> {
+pub(super) fn seccomp_option(options: &[String]) -> Option<&str> {
     let value = options.iter().filter_map(|o| o.strip_prefix("seccomp=").or_else(|| o.strip_prefix("seccomp:"))).next_back();
     value.filter(|v| !v.is_empty() && *v != "builtin")
 }
@@ -431,6 +1087,27 @@ pub(super) fn seccomp_lines(options: &[String]) -> Result<Vec<String>, Error> {
         return Err(invalid("the profile must be a JSON object".into()));
     }
     Ok(vec![format!("seccomp\t{value}")])
+}
+
+#[cfg(test)]
+mod exec_caps_tests {
+    use super::*;
+
+    /// Docker's three cases (lead s3b answer 3): an exec into a container
+    /// created --privileged has all its capabilities; `exec --privileged`
+    /// is the PRIVILEGED flag (all of them in the guest); a plain exec into
+    /// any other container has exactly that container's set, as on main.
+    #[test]
+    fn a_cri_exec_keeps_to_the_default_set() {
+        // The rest of Docker's three cases, and ALL_CAPS being the low 41
+        // bits (CAP_CHOWN, 0, to CAP_CHECKPOINT_RESTORE, 40), are proved for
+        // every input: proofs/asagiri-engine-container-exec-caps.rs and
+        // proofs/asagiri-engine-exec-caps-within.rs.
+        // exec_caps passes the guest's default set for a container's 0.
+        let sys_admin = 1u64 << 21;
+        assert_eq!(exec_caps(container_exec_caps(false, 0), Some(sys_admin)), 1u64 << 63, "SYS_ADMIN is not in the default set");
+        assert_eq!(super::super::api::default_caps_mask() & sys_admin, 0);
+    }
 }
 
 #[cfg(test)]
@@ -476,6 +1153,21 @@ mod seccomp_options_tests {
         spec.security_opt = vec!["seccomp=null".into()];
         assert_eq!(sent(&spec), ["seccomp\t{}"]);
     }
+
+    /// Docker reads `no-new-privileges=<v>` with Go's `strconv.ParseBool`,
+    /// so `=1` asks for it as `=true` does; the guest must get the flag.
+    #[test]
+    fn no_new_privileges_takes_each_of_gos_true_spellings() {
+        let mut spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "", "image_id": "", "entrypoint": [], "cmd": [], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "", "labels": {}, "security_opt": ["no-new-privileges=1"],
+        })).unwrap();
+        assert_ne!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
+        spec.security_opt = vec!["label=disable".into(), "no-new-privileges:True".into()];
+        assert_ne!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
+        spec.security_opt = vec!["no-new-privileges=false".into()];
+        assert_eq!(spec.security_flags() & run_flags::NO_NEW_PRIVS, 0);
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,12 +1187,151 @@ pub struct ExtraNetwork {
     pub gw_priority: i64,
 }
 
+/// Shut while a container's start is under way: from when it is marked
+/// Running until the guest has answered the start, which waits until the
+/// container's root is in place (a new volume filled). An exec or a copy
+/// sent meanwhile waits here, then reaches a container that can be
+/// entered, as it did when the guest answered nothing else meanwhile.
+///
+/// Every start has a gate of its own (`Container::begin_start` replaces the
+/// container's gate with a new one), so a gate is shut once in its life and
+/// opened once, by its start's guard. Whoever holds a gate waits for the
+/// one start that was under way when it took it, never for a later start
+/// of the same container: else two starts could wait for each other (A
+/// took B's gate; B starts again, and its new start takes A's).
+///
+/// Only those wait, and they hold no lock while they do. A start waits
+/// only for the gates that were already shut when it shut its own, each of
+/// a start that began earlier, which itself waits only for still earlier
+/// ones: no wait can be part of a cycle. The start holds its gate across
+/// the waits and `VmLink::run`, which waits for nothing but the guest.
+#[derive(Debug, Default)]
+struct StartGate {
+    shut: Mutex<bool>,
+    opened: Condvar,
+    /// Set by `Engine::await_start`: a stop, kill or `rm -f` found this start
+    /// stuck (`START_GRACE`, `REMOVE_GRACE`), or Asagiri itself is stopping.
+    /// `VmLink::run` reads it.
+    cancel: std::sync::atomic::AtomicBool,
+    /// Why it was cancelled (`Cancel`), for the start's answer.
+    cancel_by: std::sync::atomic::AtomicU8,
+}
+
+/// Why a start was cancelled (`StartGate::cancel_by`); the larger wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Cancel {
+    /// A stop or kill that waited `START_GRACE` for it, or Asagiri's own
+    /// stop (Stop, the VM's sleep).
+    Stopped = 1,
+    /// `rm -f`, after `REMOVE_GRACE`.
+    Removed = 2,
+}
+
+/// How long a `docker stop` or `kill` that comes while the container is
+/// starting waits for that start, before it takes the start as stuck and
+/// cancels it (see `Engine::await_start`). Docker's waits for as long as
+/// the start takes (its start holds the container's lock throughout); a
+/// healthy start here takes milliseconds, a queue of them a few seconds, and
+/// a start filling a new volume is let finish the fill even when cancelled.
+#[cfg(not(test))]
+const START_GRACE: Duration = Duration::from_secs(10);
+// Tests: wide enough apart that a slow, shared machine can't push one wait
+// into the other's window (300 and 400 ms did, at 436 ms).
+#[cfg(test)]
+const START_GRACE: Duration = Duration::from_secs(2);
+/// The same for `rm -f`, which is expected to be prompt: a stuck start it
+/// cancels sooner, and that start answers with Docker's words for a start
+/// a removal got to first ("marked for removal").
+#[cfg(not(test))]
+const REMOVE_GRACE: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const REMOVE_GRACE: Duration = Duration::from_secs(1);
+
+/// What a cancelled start answers (see `Cancel`), as a 409 each time.
+fn cancelled_start_error(by: Option<Cancel>, id: &str) -> Option<Error> {
+    match by? {
+        // Docker's answer to a start that a removal got to first.
+        Cancel::Removed => Some(Error::Conflict("container is marked for removal and cannot be started".into())),
+        Cancel::Stopped => Some(Error::Conflict(format!("container {} was stopped before it finished starting", &id[..12.min(id.len())]))),
+    }
+}
+
+impl StartGate {
+    fn shut(self: &Arc<Self>) -> StartGuard {
+        *self.shut.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        StartGuard(self.clone())
+    }
+
+    fn is_shut(&self) -> bool {
+        *self.shut.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait(&self) {
+        let mut shut = self.shut.lock().unwrap_or_else(|e| e.into_inner());
+        while *shut {
+            shut = self.opened.wait(shut).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Waits at most `limit` for the gate to open. True when it is open.
+    fn wait_for(&self, limit: Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        let mut shut = self.shut.lock().unwrap_or_else(|e| e.into_inner());
+        while *shut {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            shut = self.opened.wait_timeout(shut, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        true
+    }
+
+    fn cancelled_by(&self) -> Option<Cancel> {
+        match self.cancel_by.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => None,
+            1 => Some(Cancel::Stopped),
+            _ => Some(Cancel::Removed),
+        }
+    }
+}
+
+/// See `Engine::take_early`.
+#[derive(Debug, PartialEq, Eq)]
+enum Early {
+    Input(Vec<u8>),
+    Live { close: bool },
+    Gone,
+}
+
+/// Opens the gate again when dropped, whichever way the start ends.
+struct StartGuard(Arc<StartGate>);
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        *self.0.shut.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.0.opened.notify_all();
+    }
+}
+
 #[derive(Debug)]
 pub struct Container {
     #[cfg(target_os = "macos")]
     bind_start_event: u64,
     /// Serializes start with stop/kill/remove through guest creation.
     lifecycle: Arc<Mutex<u64>>,
+    /// Orders the changes to the container's DNS names in the guest: a
+    /// rename, a network joined and one left each read the names and tell
+    /// the guest under it, so none is applied over another's.
+    names_sync: Arc<Mutex<()>>,
+    /// See `StartGate`.
+    start_gate: Arc<StartGate>,
+    /// Live GPU edits resolved on container start (never persisted to disk);
+    /// carried into `docker exec` for groups and runtime GPU env.
+    runtime_gpu: Option<super::gpu::GpuEdits>,
+    /// Which link (the VM/node agent or a pod keeper) runs this container.
+    link: LinkId,
     pub id: String,
     pub name: String,
     pub spec: Spec,
@@ -509,6 +1340,10 @@ pub struct Container {
     pub status: Status,
     pub started: Option<SystemTime>,
     pub finished: Option<SystemTime>,
+    /// The id of each network (by name) it has had an endpoint on, kept after
+    /// it stops until it leaves the network. A network it was only configured
+    /// with has none yet, as in Docker.
+    pub network_ids: BTreeMap<String, String>,
     pub exit_code: i32,
     /// The last start failure, cleared once a later start succeeds.
     pub start_error: String,
@@ -535,11 +1370,8 @@ pub struct Container {
     pub forwards: Option<super::ports::Forwards>,
     /// Actual host ports to restore when a live primary endpoint changes.
     detached_ports: Vec<super::ports::Binding>,
-    /// A paused checkpoint source held across daemon restarts until explicitly released.
-    pub checkpoint_fence: Option<String>,
-    checkpoint_retired: bool,
-    /// Last successful capture during the current uninterrupted pause.
-    paused_checkpoint: Option<String>,
+    /// Held by a live checkpoint handoff.
+    pub checkpoint: CheckpointHold,
     /// Frozen by `docker pause`.
     pub paused: bool,
     /// Addresses on `spec.extra_networks` while running, as (network, ip).
@@ -561,18 +1393,36 @@ pub struct Container {
     live: bool,
     early_input: Vec<u8>,
     early_close: bool,
+    /// This run's `start` event is still to be sent: by the start once it
+    /// makes the container live, or by its exit, if that came first (a
+    /// start that waited for a new volume to fill can be overtaken by its
+    /// exit), so `start` always comes before `die`.
+    start_owed: bool,
     /// `docker logs`: its output on disk, and who follows it.
     log: Arc<Mutex<super::logfile::Log>>,
     attached: Vec<Sender<(Stream, Vec<u8>)>>,
 }
 
 impl Container {
+    /// Begins a start: a new gate (see `StartGate`), shut. Under the engine
+    /// lock, with the container's lifecycle lock held, which serialises the
+    /// starts of one container: the old gate is open by then, its start's
+    /// guard having dropped before that start returned.
+    fn begin_start(&mut self) -> StartGuard {
+        self.start_gate = Arc::default();
+        self.start_gate.shut()
+    }
+
     pub fn argv(&self) -> Vec<String> {
         self.spec.entrypoint.iter().chain(&self.spec.cmd).cloned().collect()
     }
 
     pub fn short_id(&self) -> &str {
         &self.id[..12]
+    }
+
+    fn has_attached_ip(&self, ip: [u8; 4]) -> bool {
+        self.ip == Some(ip) || self.extra_ips.iter().any(|(_, a)| *a == ip)
     }
 }
 
@@ -590,6 +1440,12 @@ pub struct ExecConfig {
     pub privileged: bool,
     /// Asagiri's own (the Kubernetes service watcher): no events.
     pub internal: bool,
+    /// Capabilities to keep instead of the container's (a containerd
+    /// exec's own set, never more than the container's).
+    pub caps: Option<u64>,
+    /// A failure to start is the error of `exec_start` (`run_flags::REPORT`),
+    /// as containerd clients expect; Docker's exec reports it as output.
+    pub report: bool,
 }
 
 #[derive(Debug)]
@@ -604,11 +1460,60 @@ pub struct Exec {
     attached: Vec<Sender<(Stream, Vec<u8>)>>,
 }
 
+impl Exec {
+    /// The VM stopped under it. A running exec gets an exit code (255, as its
+    /// container does) before its output stream closes: docker-java
+    /// (Testcontainers' `execInContainer`) inspects the exec as soon as the
+    /// stream ends and fails on a finished exec with a null `ExitCode` (Kiri-551).
+    /// One never started keeps none, as in Docker.
+    fn end_with_vm(&mut self) {
+        if self.running && self.exit_code.is_none() {
+            self.exit_code = Some(255);
+        }
+        self.running = false;
+        self.pid = 0;
+        self.attached.clear();
+    }
+}
+
+/// Drops unstarted exec instances registered on `container_id`, as Docker's
+/// `Cleanup` unregisters `c.ExecCommands` when a container stops so an exec
+/// created before `docker stop` cannot run on a later `docker start` (#1104),
+/// while keeping finished execs (`exit_code.is_some()`) inspectable until the
+/// container is removed (#551).
+fn drop_unstarted_execs(execs: &mut HashMap<String, Exec>, container_id: &str) {
+    execs.retain(|_, e| !(e.container_id == container_id && !e.running && e.exit_code.is_none()));
+}
+
 /// What `docker logs` reads: the stored part, then (with `follow`) what comes after it.
 pub struct Logs {
     pub tty: bool,
     pub past: super::logfile::Snapshot,
-    pub live: Option<Receiver<super::logfile::Record>>,
+    pub live: Option<Follow>,
+}
+
+/// One `docker logs -f` reader's subscription: the records as they come,
+/// read like the [`Receiver`] it holds. Dropping it gives the reader's
+/// [`super::logfile::MAX_FOLLOWERS`] slot back at once; a container that
+/// prints nothing would otherwise keep every reader that ever disconnected
+/// counted until its next line.
+pub struct Follow {
+    rx: Receiver<super::logfile::Record>,
+    log: Arc<Mutex<super::logfile::Log>>,
+    id: u64,
+}
+
+impl std::ops::Deref for Follow {
+    type Target = Receiver<super::logfile::Record>;
+    fn deref(&self) -> &Self::Target {
+        &self.rx
+    }
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        lock_log(&self.log).unfollow(self.id);
+    }
 }
 
 fn lock_log(l: &Mutex<super::logfile::Log>) -> MutexGuard<'_, super::logfile::Log> {
@@ -616,7 +1521,7 @@ fn lock_log(l: &Mutex<super::logfile::Log>) -> MutexGuard<'_, super::logfile::Lo
 }
 
 /// What `containers.json` holds for one container.
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Saved {
     id: String,
     name: String,
@@ -626,6 +1531,9 @@ struct Saved {
     status: Status,
     started_ns: Option<u64>,
     finished_ns: Option<u64>,
+    /// None only in records written before these were kept.
+    #[serde(default)]
+    network_ids: Option<BTreeMap<String, String>>,
     exit_code: i32,
     #[serde(default)]
     start_error: String,
@@ -637,10 +1545,443 @@ struct Saved {
     restart_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoint_fence: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     checkpoint_retired: bool,
     #[serde(default)]
     health: Option<super::health::Health>,
+}
+
+impl Saved {
+    /// The network ids to restore. An older record does not say which
+    /// networks a started container joined only after it stopped: it keeps
+    /// the ids of all of them, which is what it showed until now.
+    fn restored_network_ids(&self, networks: &Networks) -> BTreeMap<String, String> {
+        if let Some(ids) = &self.network_ids {
+            return ids.clone();
+        }
+        if self.started_ns.is_none() || self.spec.network_detached {
+            return BTreeMap::new();
+        }
+        std::iter::once(&self.spec.network_mode)
+            .chain(self.spec.extra_networks.iter().map(|x| &x.name))
+            .filter_map(|name| networks.find(name).map(|n| (n.name.clone(), n.id.clone())))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl Saved {
+    fn from_container(c: &Container, health: Option<&super::health::Health>) -> Self {
+        Saved {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            spec: c.spec.clone(),
+            layers: c.layers.clone(),
+            created_ns: ns(c.created),
+            status: c.status,
+            started_ns: c.started.map(ns),
+            finished_ns: c.finished.map(ns),
+            network_ids: Some(c.network_ids.clone()),
+            exit_code: c.exit_code,
+            start_error: c.start_error.clone(),
+            oom_killed: c.oom_killed,
+            vm_stopped: c.vm_stopped,
+            stopped_by_user: c.stopped_by_user,
+            restart_count: c.restart_count,
+            checkpoint_fence: c.checkpoint.fence.clone(),
+            checkpoint_retired: c.checkpoint.retired,
+            health: health.cloned(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<&Container> for Saved {
+    fn from(c: &Container) -> Self {
+        Self::from_container(c, None)
+    }
+}
+
+/// Borrowed view of [`Saved`] for zero-clone serialization in [`Engine::save`].
+#[derive(Serialize)]
+struct SavedRef<'a> {
+    id: &'a str,
+    name: &'a str,
+    spec: &'a Spec,
+    layers: &'a [String],
+    created_ns: u64,
+    status: Status,
+    started_ns: Option<u64>,
+    finished_ns: Option<u64>,
+    network_ids: &'a BTreeMap<String, String>,
+    exit_code: i32,
+    start_error: &'a str,
+    #[serde(default)]
+    oom_killed: bool,
+    #[serde(default)]
+    vm_stopped: bool,
+    stopped_by_user: bool,
+    restart_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint_fence: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    checkpoint_retired: bool,
+    #[serde(default)]
+    health: Option<&'a super::health::Health>,
+}
+
+impl<'a> SavedRef<'a> {
+    fn from_container(c: &'a Container, health: Option<&'a super::health::Health>) -> Self {
+        SavedRef {
+            id: &c.id,
+            name: &c.name,
+            spec: &c.spec,
+            layers: &c.layers,
+            created_ns: ns(c.created),
+            status: c.status,
+            started_ns: c.started.map(ns),
+            finished_ns: c.finished.map(ns),
+            network_ids: &c.network_ids,
+            exit_code: c.exit_code,
+            start_error: &c.start_error,
+            oom_killed: c.oom_killed,
+            vm_stopped: c.vm_stopped,
+            stopped_by_user: c.stopped_by_user,
+            restart_count: c.restart_count,
+            checkpoint_fence: c.checkpoint.fence.as_deref(),
+            checkpoint_retired: c.checkpoint.retired,
+            health,
+        }
+    }
+}
+
+/// `containers.json`, and whether a container in it is fenced for a live
+/// checkpoint: then every later save stays as durable as the fence.
+fn encode_records(st: &State) -> std::io::Result<(Vec<u8>, bool)> {
+    let saved: Vec<SavedRef<'_>> = st
+        .containers
+        .values()
+        .filter(|c| !c.spec.auto_remove && c.spec.owner.is_none())
+        .map(|c| SavedRef::from_container(c, st.health.get(&c.id).map(|h| &h.health)))
+        .collect();
+    let fenced = saved.iter().any(|c| c.checkpoint_fence.is_some());
+    Ok((serde_json::to_vec(&saved).map_err(std::io::Error::other)?, fenced))
+}
+
+impl<'a> From<&'a Container> for SavedRef<'a> {
+    fn from(c: &'a Container) -> Self {
+        Self::from_container(c, None)
+    }
+}
+
+/// What `load` reads of `containers.json`.
+struct Records {
+    saved: Vec<Saved>,
+    damage: Damage,
+    /// The damaged file's bytes when no copy of them could be kept: the
+    /// next save keeps a copy before it replaces the file.
+    pending_copy: Option<Vec<u8>>,
+    /// What is in `containers.json` after the read ([`fingerprint`]): what
+    /// was read, or the recovered list written over the damaged one.
+    on_disk: Option<(usize, u64)>,
+}
+
+/// The native builder's step-cache records, for [`Engine::prune_blobs`].
+/// While that builder is off (the default) no `asagiri-forge worker` is
+/// started for them: one already running is asked; with none, the records
+/// are unavailable and the prune keeps every host blob rather than delete
+/// one a step cache left on disk still names.
+fn forge_cache_records(state_dir: &Path) -> io::Result<(Vec<serde_json::Value>, Vec<String>)> {
+    if !super::nativebuild::enabled(None) && state_dir.join("build/steps").exists() && !crate::forge_mgr::worker_running(state_dir) {
+        return Err(io::Error::other("the native builder is off; its step cache was not read"));
+    }
+    crate::forge_mgr::cache_records(state_dir)
+}
+
+/// Reconstructs port bindings to target a newly promoted network IP while
+/// preserving ephemeral host ports already bound for `0` entries.
+fn rebind_bindings(ports: &[super::ports::Binding], bound: &[(super::ports::Binding, String, u16)]) -> Vec<super::ports::Binding> {
+    ports
+        .iter()
+        .map(|b| {
+            let host_port = if b.host_port == 0 {
+                bound.iter().find(|(bb, ..)| bb == b).map_or(0, |(_, _, p)| *p)
+            } else {
+                b.host_port
+            };
+            super::ports::Binding { host_port, ..b.clone() }
+        })
+        .collect()
+}
+
+/// Restores the request identity after rebinding to allocated host ports.
+/// The address and port reported by the listener stay as bound.
+fn restore_binding_host_ports(
+    requested: &[super::ports::Binding],
+    effective: &[super::ports::Binding],
+    bound: &mut [(super::ports::Binding, String, u16)],
+) {
+    for (binding, ..) in bound {
+        if let Some((original, _)) = requested.iter().zip(effective).find(|(_, effective)| *effective == &*binding) {
+            binding.host_port = original.host_port;
+        }
+    }
+}
+
+/// The host address a container's published ports without one of their own
+/// bind on `net` (its `host_binding_ipv4`); None off bridge networks or when
+/// every binding names its address. A bad stored value is an error, never
+/// every address.
+fn bridge_host_binding(net: Option<&super::network::Network>, ports: &[super::ports::Binding]) -> Result<Option<std::net::IpAddr>, String> {
+    if !ports.iter().any(|b| b.host_ip.is_empty()) {
+        return Ok(None);
+    }
+    match net {
+        Some(n) if n.driver == "bridge" => n.host_binding_ip(),
+        _ => Ok(None),
+    }
+}
+
+/// Resolved host-port forwarding target for a container: its guest IPv4 address
+/// and the non-internal bridge network whose `host_binding_ipv4` applies.
+#[derive(Debug)]
+struct ForwardTarget {
+    ip: [u8; 4],
+    net: Option<super::network::Network>,
+}
+
+/// Picks the endpoint to publish host ports onto: the primary network if it is
+/// non-internal (or macOS `host` mode), otherwise the first attached extra
+/// non-internal bridge network in attachment order. Returns `None` when all
+/// attached networks are `--internal` or the mode cannot publish host ports.
+fn resolve_forwarding_target(c: &Container, nets: &Networks, host_shares_netns: bool) -> Option<ForwardTarget> {
+    if c.spec.network_detached || c.spec.network_mode == "none" || c.spec.network_mode.starts_with("container:") {
+        return None;
+    }
+    if c.spec.network_mode == "host" {
+        return port_forward_target_for("host", None, false, host_shares_netns).map(|ip| ForwardTarget { ip, net: None });
+    }
+    if let Some(net) = nets.find(&c.spec.network_mode)
+        && net.driver == "bridge"
+        && let Some(ip) = port_forward_target_for(&c.spec.network_mode, c.ip, net.internal, host_shares_netns)
+    {
+        return Some(ForwardTarget { ip, net: Some(net.clone()) });
+    }
+    for extra in &c.spec.extra_networks {
+        let Some((_, ip)) = c.extra_ips.iter().find(|(name, ip)| name == &extra.name && *ip != [0; 4]) else {
+            continue;
+        };
+        let Some(net) = nets.find(&extra.name) else {
+            continue;
+        };
+        if net.driver == "bridge"
+            && let Some(ip) = port_forward_target_for(&extra.name, Some(*ip), net.internal, host_shares_netns)
+        {
+            return Some(ForwardTarget { ip, net: Some(net.clone()) });
+        }
+    }
+    None
+}
+
+/// The non-internal bridge network expected to carry a container's published
+/// ports at start, used to validate `host_binding_ipv4` before starting the VM.
+fn prospective_forwarding_network(
+    spec: &Spec,
+    primary: Option<&super::network::Network>,
+    nets: &Networks,
+) -> Option<super::network::Network> {
+    if spec.network_detached || matches!(spec.network_mode.as_str(), "host" | "none") || spec.network_mode.starts_with("container:") {
+        return None;
+    }
+    if let Some(n) = primary.filter(|n| n.driver == "bridge" && !n.internal) {
+        return Some(n.clone());
+    }
+    spec.extra_networks
+        .iter()
+        .filter_map(|x| nets.find(&x.name))
+        .find(|n| n.driver == "bridge" && !n.internal)
+        .cloned()
+}
+
+/// Length and hash of a file's bytes, enough to tell whether it is the one
+/// this engine last read or wrote.
+fn fingerprint(bytes: &[u8]) -> (usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    (bytes.len(), h.finish())
+}
+
+/// How to restart the engine itself on this system, for the warning: the
+/// window's Stop and Quit leave it running.
+fn restart_hint() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        if crate::setup::is_homebrew_service_active() {
+            "`brew services restart asagiri`".into()
+        } else {
+            format!("`launchctl kickstart -k gui/$(id -u)/{}`", crate::flavor::AGENT.get())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if std::path::Path::new("/run/systemd/system").exists() {
+            "`sudo systemctl restart asagiri`".into()
+        } else if std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft")) {
+            "`wsl -d asagiri -u root asagiri-start --restart` in a Windows terminal".into()
+        } else {
+            "stop and start `asagiri daemon`".into()
+        }
+    }
+}
+
+/// Why the container list may be missing containers. While any of it holds,
+/// nothing is deleted for not being in the list.
+///
+/// A list that could not be read in full says nothing about which folders
+/// belong to containers that are gone: the ones cut from it are still the
+/// person's. So this lasts as long as a `containers.json.corrupt-*` copy is
+/// kept beside the file, not just for the start that found the damage: a
+/// later clean start with a readable but short list would otherwise delete
+/// the same folders. Removing the copies (after putting back what they
+/// held, or deciding it is not needed) and restarting is what lets the
+/// engine tidy up again. Orphaned folders cost disk; deleting them on a
+/// guess could cost someone's data.
+#[derive(Clone, Debug, Default)]
+struct Damage {
+    /// Copies of damaged lists beside the file, oldest first.
+    copies: Vec<PathBuf>,
+    /// Why no copy of the damaged list could be kept: saves wait for one.
+    unsaved: Option<String>,
+    /// Why the folder could not be listed: copies there can't be ruled out.
+    unlistable: Option<String>,
+}
+
+impl Damage {
+    fn any(&self) -> bool {
+        !self.copies.is_empty() || self.unsaved.is_some() || self.unlistable.is_some()
+    }
+
+    /// One message for `docker info` and for what is refused because of
+    /// it: what happened, where the copies are, what is kept and refused,
+    /// and what ends it. True in each state; each copy named once.
+    fn message(&self, records: &std::path::Path) -> Option<String> {
+        if !self.any() {
+            return None;
+        }
+        let dir = records.parent().map(|d| d.display().to_string()).unwrap_or_default();
+        let mut m = Vec::new();
+        if let Some(e) = &self.unsaved {
+            m.push(format!("The container list in {dir} is damaged and no copy of it could be kept ({e}), so changes to containers are not saved until Asagiri can write to that folder."));
+        }
+        let copies = self.copies.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ");
+        match (self.copies.len(), self.unsaved.is_some()) {
+            (0, _) => {}
+            (1, false) => m.push(format!("The container list was damaged; a copy is kept at {copies}.")),
+            (_, false) => m.push(format!("The container list was damaged; copies are kept at {copies}.")),
+            (1, true) => m.push(format!("A copy of an earlier damaged list is kept at {copies}.")),
+            (_, true) => m.push(format!("Copies of earlier damaged lists are kept at {copies}.")),
+        }
+        if let Some(e) = &self.unlistable {
+            m.push(format!("Asagiri cannot list {dir} ({e}), so it cannot tell whether a damaged container list was kept there."));
+        }
+        if self.unsaved.is_some() || !self.copies.is_empty() {
+            m.push("Containers missing from `docker ps -a` cannot be listed again, but their volumes are still there and their files and logs are kept on disk.".into());
+        }
+        let refuses = "Asagiri deletes nothing on its own, and refuses volume, image and network prunes and removals of volumes and images without --force";
+        let mut until = Vec::new();
+        match self.copies.len() {
+            0 => {}
+            1 => until.push("the copy is removed"),
+            _ => until.push("the copies are removed"),
+        }
+        if self.unlistable.is_some() {
+            until.push("that folder can be listed");
+        }
+        if until.is_empty() {
+            m.push(format!("{refuses} until a copy can be kept."));
+        } else {
+            m.push(format!("{refuses} until {} and the engine itself is restarted ({}); then it tidies up and removes the files and logs of containers not in the list.", until.join(" and "), restart_hint()));
+        }
+        Some(m.join(" "))
+    }
+}
+
+/// The `docker info` warning for a repaired image list (Kiri-440): where the
+/// damaged copy is, which images it names that the list lost, and that
+/// their unpacked layers are kept until the copy is removed. `Err`: the
+/// list or its folder could not be read, so lost images cannot be ruled out.
+fn image_damage_message(damage: &io::Result<Option<asagiri_image::store::IndexDamage>>, root: &std::path::Path) -> Option<String> {
+    let d = match damage {
+        Ok(None) => return None,
+        Ok(Some(d)) => d,
+        Err(e) => return Some(format!("Asagiri cannot read the image list in {} ({e}), so it cannot tell whether images are missing from it; it keeps every unpacked layer meanwhile.", root.display())),
+    };
+    let copies = d.copies.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ");
+    let (one, kept) = if d.copies.len() == 1 { ("a copy of it is", "the copy is") } else { ("copies are", "the copies are") };
+    let missing = match d.missing.len() {
+        0 => "Every image it names is listed again.".to_owned(),
+        n => format!("{n} image(s) it names are missing from `docker images`: {}. Pulled ones can be pulled again; built or committed ones are in the copy.", d.missing.join(", ")),
+    };
+    Some(format!("The image list was damaged and repaired; {one} kept at {copies}. {missing} Asagiri keeps every unpacked layer until {kept} removed."))
+}
+
+/// Reads `containers.json`. One that does not parse is kept as a
+/// `containers.json.corrupt-*` copy, then replaced in one rename by its
+/// complete leading records, which are what is loaded: the list file is
+/// never missing. A missing file is an empty list; copies beside it still
+/// count as damage. Only a file that cannot be read at all is an error.
+fn read_records(path: &std::path::Path) -> io::Result<Records> {
+    use asagiri_image::jsonfile;
+    jsonfile::remove_stale_temps(path);
+    let mut damage = Damage::default();
+    let mut pending_copy = None;
+    let mut made = None;
+    let mut on_disk = None;
+    let copies = jsonfile::kept_copies(path);
+    let saved = match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(saved) => {
+                on_disk = Some(fingerprint(&bytes));
+                saved
+            }
+            Err(e) => {
+                let saved: Vec<Saved> = jsonfile::salvage(&bytes);
+                match jsonfile::keep_copy(path, &bytes) {
+                    Ok(copy) => {
+                        crate::diag::error!("container records unreadable: kept a copy and loaded what could be read",
+                            file = path.display(), copy = copy.display(), recovered = saved.len(), error = e);
+                        let written = serde_json::to_vec(&saved).map_err(io::Error::other)
+                            .and_then(|json| jsonfile::replace(path, &json, jsonfile::Durable::Now).map(|()| json));
+                        match written {
+                            Ok(json) => on_disk = Some(fingerprint(&json)),
+                            // Still the damaged bytes, which the copy holds.
+                            Err(err) => {
+                                on_disk = Some(fingerprint(&bytes));
+                                crate::diag::error!("the recovered container records were not written; the next save writes them", file = path.display(), error = err);
+                            }
+                        }
+                        made = Some(copy);
+                    }
+                    Err(err) => {
+                        crate::diag::error!("container records unreadable, and no copy could be kept: loaded what could be read; the list is not saved until a copy is kept",
+                            file = path.display(), recovered = saved.len(), error = e, copy_error = err);
+                        damage.unsaved = Some(err.to_string());
+                        pending_copy = Some(bytes);
+                    }
+                }
+                saved
+            }
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    match copies {
+        Ok(copies) => damage.copies = copies,
+        Err(e) => damage.unlistable = Some(e.to_string()),
+    }
+    damage.copies.extend(made);
+    Ok(Records { saved, damage, pending_copy, on_disk })
 }
 
 /// A container's healthcheck while it has one: its `State.Health`, and
@@ -658,6 +1999,10 @@ struct State {
     /// Pull/create work that needs the guest before any container is running.
     image_preparations: usize,
     vm_recovery_at: Option<std::time::Instant>,
+    /// VM crashes in a row (none lasted VM_STABLE): the recovery delay.
+    vm_crashes: u32,
+    /// When the running VM booted.
+    vm_booted_at: Option<std::time::Instant>,
     vm_recovery_running: bool,
     vm_recovery_generation: u64,
     containers: HashMap<String, Container>,
@@ -667,32 +2012,856 @@ struct State {
     removed: VecDeque<(String, i32)>,
     /// `State.Health` of containers with a healthcheck, by id.
     health: HashMap<String, HealthRun>,
+    /// Unpacked layer digests pinned by in-flight creates (from image lookup
+    /// until the container is inserted into `containers`), with refcounts so
+    /// concurrent `prune_layers` never deletes a layer being unpacked (Kiri-722).
+    pinned_layers: HashMap<String, usize>,
+    /// Layer digests durably committed (`.done`) in the active guest session
+    /// (seeded from boot `LayerInventory` and updated by non-`NO_SYNC` guest
+    /// unpacks, `send_layer`, and `sync_build_layers`), mapping `digest -> diff_id`.
+    durable_unpacked: HashMap<String, String>,
+    /// Build steps running now, by id: where their output and exit go.
+    /// Not containers: `docker ps` never lists them.
+    steps: HashMap<String, Sender<StepEvent>>,
+}
+
+/// Keeps layer digests in `retained_layers` until dropped (see `Engine::pin_layers`).
+pub(super) struct LayerPin<'a> {
+    engine: &'a Engine,
+    digests: Vec<String>,
+}
+
+impl Drop for LayerPin<'_> {
+    fn drop(&mut self) {
+        self.engine.unpin_layer_digests(&self.digests);
+    }
+}
+
+/// Owned `'static` variant of [`LayerPin`] for traits whose pin guard must
+/// cross crate boundaries without borrowing `&Engine`.
+pub(super) struct OwnedLayerPin {
+    engine: Weak<Engine>,
+    digests: Vec<String>,
+}
+
+impl Drop for OwnedLayerPin {
+    fn drop(&mut self) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.unpin_layer_digests(&self.digests);
+        }
+    }
+}
+
+/// Serializes streamed guest unpacks against `Engine::prune_layers_with` (#1480).
+/// Acquires `engine.waking` (which `prune_layers_with` holds) briefly on
+/// creation so any in-flight `RetainLayers` finishes before streaming begins,
+/// then holds `active_stream_unpacks > 0` so concurrent `prune_layers_with`
+/// calls defer until the pull completes (or cancels).
+struct StreamUnpackGuard<'a> {
+    engine: &'a Engine,
+}
+
+impl<'a> StreamUnpackGuard<'a> {
+    fn new(engine: &'a Engine) -> Self {
+        let _serialize = engine.waking.lock().unwrap_or_else(|e| e.into_inner());
+        engine.active_stream_unpacks.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self { engine }
+    }
+}
+
+impl Drop for StreamUnpackGuard<'_> {
+    fn drop(&mut self) {
+        self.engine.active_stream_unpacks.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Ensures at most one concurrent streamed `LAYER_UNPACK` runs per layer digest
+/// so two simultaneous pulls sharing a base layer never race `install_opts` on
+/// the same guest layer directory (#1480).
+struct InflightStreamDigest {
+    engine: Weak<Engine>,
+    digest: String,
+}
+
+impl InflightStreamDigest {
+    fn try_new(engine: &Engine, digest: &str) -> Option<Self> {
+        let mut set = engine.inflight_stream_digests.lock().unwrap_or_else(|e| e.into_inner());
+        if !set.insert(digest.to_owned()) {
+            return None;
+        }
+        Some(Self {
+            engine: engine.me.get().cloned().unwrap_or_default(),
+            digest: digest.to_owned(),
+        })
+    }
+}
+
+impl Drop for InflightStreamDigest {
+    fn drop(&mut self) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine
+                .inflight_stream_digests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.digest);
+        }
+    }
+}
+
+/// Unpacks pulled layers in the guest as they download and deduplicates shared
+/// already-unpacked layers (`LayerTee::has_unpacked`) without waking a sleeping
+/// macOS VM.
+pub struct GuestUnpack<'a> {
+    engine: &'a Engine,
+    vm: Option<Arc<VmLink>>,
+    diff_ids: asagiri_image::store::DiffIds,
+    _awake: Option<AwakeHold<'a>>,
+    _stream_guard: Option<StreamUnpackGuard<'a>>,
+    pins: Mutex<Vec<OwnedLayerPin>>,
+    unpacked: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+/// Read and write deadline on a guest layer-unpack stream so a stalled
+/// guest or `virtio-vsock` queue cannot hold a worker forever.
+const UNPACK_IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounded backlog between the HTTP reader and the background `COPY_PORT`
+/// writer: TLS delivers 16 KiB records, so 512 slots hold a full 8 MiB byte
+/// budget before the tee aborts and leaves the layer for first use.
+const UNPACK_QUEUE_CHUNKS: usize = 512;
+const UNPACK_QUEUE_BYTES: usize = 8 << 20;
+
+fn set_unpack_timeouts(fd: std::os::fd::RawFd, timeout: Duration) -> io::Result<()> {
+    let tv = libc::timeval {
+        tv_sec: timeout.as_secs() as _,
+        tv_usec: timeout.subsec_micros() as _,
+    };
+    let len = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
+    for opt in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
+        // SAFETY: `tv` is valid for the call and `fd` is an owned socket descriptor.
+        if unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, opt, (&tv as *const libc::timeval).cast(), len) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+impl asagiri_image::registry::LayerTee for GuestUnpack<'_> {
+    fn open(&self, layer: &asagiri_image::Layer) -> Option<Box<dyn asagiri_image::registry::LayerSink>> {
+        use std::os::fd::AsRawFd;
+        let vm = self.vm.as_ref()?;
+        // Deduplicate concurrent streamed unpacks of the exact same digest so
+        // two pulls sharing a base layer never race `install_opts` (#1480).
+        let inflight = InflightStreamDigest::try_new(self.engine, &layer.digest)?;
+        // Pin in `Engine::pinned_layers` BEFORE streaming so a concurrent
+        // `prune_layers` cannot delete the freshly committed layer before
+        // `put_image` records the image (#1480).
+        let pin = self.engine.pin_layers_owned(std::slice::from_ref(&layer.digest));
+        self.pins.lock().unwrap_or_else(|e| e.into_inner()).push(pin);
+        let stream = vm.connect(asagiri_proto::COPY_PORT).ok()?;
+        set_unpack_timeouts(stream.fd.as_raw_fd(), UNPACK_IO_TIMEOUT).ok()?;
+        let f = std::fs::File::from(stream.fd.try_clone().ok()?);
+        let mut header = Vec::new();
+        asagiri_proto::encode_copy::<&str>(
+            &mut header,
+            asagiri_proto::copy_op::LAYER_UNPACK,
+            "-",
+            &format!("{}\n{}", layer.digest, layer.media_type),
+            asagiri_proto::copy_flags::CHUNKED,
+            &[],
+            "",
+            &[],
+        );
+        UnpackSink::spawn(
+            Some(stream),
+            f,
+            header,
+            layer.digest.clone(),
+            self.diff_ids.clone(),
+            Some(Arc::clone(vm)),
+            Arc::clone(&self.unpacked),
+            Some(inflight),
+        )
+        .ok()
+        .map(|s| Box::new(s) as Box<dyn asagiri_image::registry::LayerSink>)
+    }
+
+    fn has_unpacked(&self, layer: &asagiri_image::Layer) -> Option<asagiri_image::registry::UnpackedLayer> {
+        if !self.engine.store.native_checks() {
+            return None;
+        }
+        let host_absent = self.engine.store.blob_path(&layer.digest).is_ok_and(|p| {
+            matches!(
+                std::fs::metadata(&p).err().map(|e| e.kind()),
+                Some(io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+            )
+        });
+        if !host_absent {
+            return None;
+        }
+        let entry = self.engine.store.verified_layer_entry(&layer.digest)?;
+        if entry.size != layer.size {
+            return None;
+        }
+        let diff_id = entry.diff_id?;
+        // Pin first in `Engine::pinned_layers` so a concurrent `prune_layers`
+        // cannot delete the unpacked layer before `put_image` records the new tag.
+        let pin = self.engine.pin_layers_owned(std::slice::from_ref(&layer.digest));
+        if let Some(vm) = &self.vm
+            && !vm.has_layer(&layer.digest, &diff_id).unwrap_or(false)
+        {
+            return None;
+        }
+        Some(asagiri_image::registry::UnpackedLayer {
+            diff_id,
+            unpacked_bytes: entry.unpacked_bytes.unwrap_or(entry.size),
+            pin: Box::new(pin),
+        })
+    }
+
+    fn finish_pull(&self, image: &mut asagiri_image::Image) {
+        let Some(vm) = &self.vm else {
+            return;
+        };
+        let mut newly = std::mem::take(&mut *self.unpacked.lock().unwrap_or_else(|e| e.into_inner()));
+        // Also pick up layers that hit `store.pin_existing` on disk if already
+        // durably unpacked (`.done`) in this guest instance.
+        for l in &image.layers {
+            if !newly.iter().any(|(d, _)| d == &l.digest)
+                && let Some(diff_id) = self.engine.store.known_diff_id(&l.digest)
+                && self.engine.is_layer_durable(&l.digest, &diff_id)
+                && vm.has_layer(&l.digest, &diff_id).unwrap_or(false)
+            {
+                newly.push((l.digest.clone(), diff_id));
+            }
+        }
+        if newly.is_empty() {
+            return;
+        }
+        let mut updates: Vec<(String, String, u64)> = Vec::with_capacity(newly.len());
+        for (digest, diff_id) in newly {
+            if updates.iter().any(|(d, _, _)| d == &digest) {
+                continue;
+            }
+            // Confirm the committed `.done` marker is still present in the guest
+            // right before marking durable and evicting the host blob (#1480).
+            if !vm.has_layer(&digest, &diff_id).unwrap_or(false) {
+                crate::diag::warn!("skipping host blob eviction: guest layer not confirmed", layer = digest);
+                continue;
+            }
+            let unpacked_bytes = self
+                .engine
+                .store
+                .known_unpacked_len(&digest)
+                .unwrap_or_else(|| {
+                    image
+                        .layers
+                        .iter()
+                        .find(|l| l.digest == digest)
+                        .map_or(0, |l| l.size)
+                });
+            updates.push((digest, diff_id, unpacked_bytes));
+        }
+        if let Err(e) = self.engine.store.mark_layers_unpacked(&updates) {
+            crate::diag::warn!("failed to record unpacked pull layers", error = e);
+            return;
+        }
+        for (digest, diff_id, _) in &updates {
+            self.engine.note_durable_unpacked(digest, diff_id);
+        }
+        for l in &mut image.layers {
+            if let Some((_, did, bytes)) = updates.iter().find(|(d, _, _)| d == &l.digest) {
+                l.diff_id = Some(did.clone());
+                l.unpacked_bytes = Some(*bytes);
+            }
+        }
+        for (digest, _, _) in &updates {
+            let has_source = image.repo_digest().is_some()
+                || image.layers.iter().any(|l| l.digest == *digest && l.source.is_some());
+            if has_source {
+                self.engine.store.evict_unpacked_blob(digest);
+            }
+        }
+    }
+}
+
+/// One layer on its way to the guest's unpack, as `len: u32 LE | bytes`
+/// chunks written on a background thread so `download_tee` never blocks on
+/// `vsock` I/O. If the bounded channel fills or the writer fails, the tee
+/// closes its socket and drops out while the HTTP download continues.
+struct UnpackSink {
+    stream: Option<asagiri_vmm::VsockStream>,
+    f: Option<std::fs::File>,
+    tx: Option<mpsc::SyncSender<Vec<u8>>>,
+    queued: Arc<std::sync::atomic::AtomicUsize>,
+    writer: Option<std::thread::JoinHandle<io::Result<()>>>,
+    aborted: bool,
+    digest: String,
+    diff_ids: asagiri_image::store::DiffIds,
+    vm: Option<Arc<VmLink>>,
+    unpacked: Arc<Mutex<Vec<(String, String)>>>,
+    _inflight: Option<InflightStreamDigest>,
+}
+
+impl UnpackSink {
+    fn spawn(
+        stream: Option<asagiri_vmm::VsockStream>,
+        f: std::fs::File,
+        header: Vec<u8>,
+        digest: String,
+        diff_ids: asagiri_image::store::DiffIds,
+        vm: Option<Arc<VmLink>>,
+        unpacked: Arc<Mutex<Vec<(String, String)>>>,
+        _inflight: Option<InflightStreamDigest>,
+    ) -> io::Result<Self> {
+        use std::io::Write;
+        use std::sync::atomic::Ordering;
+        let mut writer_f = f.try_clone()?;
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(UNPACK_QUEUE_CHUNKS);
+        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let queued_w = queued.clone();
+        let writer = std::thread::Builder::new()
+            .name("asagiri-unpack".into())
+            .spawn(move || -> io::Result<()> {
+                if !header.is_empty() {
+                    writer_f.write_all(&header)?;
+                }
+                while let Ok(frame) = rx.recv() {
+                    let payload_len = frame.len().saturating_sub(4);
+                    let res = writer_f.write_all(&frame);
+                    queued_w.fetch_sub(payload_len, Ordering::AcqRel);
+                    res?;
+                }
+                Ok(())
+            })?;
+        Ok(Self {
+            stream,
+            f: Some(f),
+            tx: Some(tx),
+            queued,
+            writer: Some(writer),
+            aborted: false,
+            digest,
+            diff_ids,
+            vm,
+            unpacked,
+            _inflight,
+        })
+    }
+
+    fn abort(&mut self) {
+        use std::os::fd::AsRawFd;
+        self.aborted = true;
+        self.tx = None;
+        if let Some(f) = self.f.take() {
+            // SAFETY: `f` is an owned socket descriptor still open at this point.
+            unsafe { libc::shutdown(f.as_raw_fd(), libc::SHUT_RDWR) };
+        }
+        self.stream = None;
+    }
+}
+
+impl Drop for UnpackSink {
+    fn drop(&mut self) {
+        if self.tx.is_some() {
+            self.abort();
+        }
+    }
+}
+
+impl std::io::Write for UnpackSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        use std::sync::atomic::Ordering;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = buf.len().min(u32::MAX as usize);
+        if self.aborted {
+            return Ok(n);
+        }
+        let prev = self.queued.fetch_add(n, Ordering::AcqRel);
+        if prev.saturating_add(n) > UNPACK_QUEUE_BYTES {
+            self.queued.fetch_sub(n, Ordering::AcqRel);
+            self.abort();
+            return Ok(n);
+        }
+        let mut frame = Vec::with_capacity(4 + n);
+        frame.extend_from_slice(&(n as u32).to_le_bytes());
+        frame.extend_from_slice(&buf[..n]);
+        let sent = self.tx.as_ref().is_some_and(|tx| tx.try_send(frame).is_ok());
+        if !sent {
+            self.queued.fetch_sub(n, Ordering::AcqRel);
+            self.abort();
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl asagiri_image::registry::LayerSink for UnpackSink {
+    fn finish(mut self: Box<Self>, diff_id: &str) {
+        use std::io::{BufRead, Write};
+        if self.aborted {
+            crate::diag::warn!("a pulled layer was not unpacked on the way; it is sent at first use", layer = self.digest, error = "stream stalled");
+            return;
+        }
+        self.tx = None;
+        let writer_res = match self.writer.take() {
+            Some(h) => h.join().unwrap_or_else(|_| Err(io::Error::other("unpack writer panicked"))),
+            None => Ok(()),
+        };
+        let result = writer_res.and_then(|()| {
+            let f = self.f.as_mut().ok_or_else(|| io::Error::other("unpack stream closed"))?;
+            f.write_all(&0u32.to_le_bytes())?;
+            let frame = super::api::guest_frame(f)?;
+            match asagiri_proto::decode(&frame) {
+                Ok(asagiri_proto::Msg::CopyDone) => {}
+                Ok(asagiri_proto::Msg::Error(m)) => return Err(io::Error::other(m.to_owned())),
+                other => return Err(io::Error::other(format!("unexpected answer: {other:?}"))),
+            }
+            let mut line = String::new();
+            let mut r = io::BufReader::new(&*f);
+            r.read_line(&mut line)?;
+            drop(r);
+            let line = line.trim_end();
+            // The unpacked tar must be the one the config names.
+            let known = self.diff_ids.get(&self.digest);
+            let keep = unpack_matches(line, diff_id, known.as_deref());
+            f.write_all(if keep { b"y" } else { b"n" })?;
+            let frame = super::api::guest_frame(f)?;
+            let answer = asagiri_proto::decode(&frame);
+            if keep && line != "present" {
+                // Computed by the guest from the blob's bytes as they came.
+                self.diff_ids.record(&self.digest, line);
+            }
+            match answer {
+                Ok(asagiri_proto::Msg::CopyDone) if keep => {
+                    if let Some(vm) = &self.vm {
+                        vm.note_unpacked_layer(&self.digest, diff_id);
+                    }
+                    self.unpacked
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((self.digest.clone(), diff_id.to_owned()));
+                    Ok(())
+                }
+                Ok(asagiri_proto::Msg::Error(m)) => Err(io::Error::other(m.to_owned())),
+                _ if !keep && line == "present" => Err(io::Error::other(format!("the guest had the layer already; that it unpacks to {diff_id}, as the image's config says, is not known here"))),
+                _ if !keep => Err(io::Error::other(format!("unpacks to {line}, the image's config says {diff_id}"))),
+                other => Err(io::Error::other(format!("unexpected answer: {other:?}"))),
+            }
+        });
+        if let Err(e) = result {
+            crate::diag::warn!("a pulled layer was not unpacked on the way; it is sent at first use", layer = self.digest, error = e);
+        }
+    }
+}
+
+/// Where a Linux host's guest (the agent, a process of this machine) keeps
+/// its containers (asagiri-init's data folder).
+#[cfg(target_os = "linux")]
+const LINUX_GUEST_CONTAINERS: &str = "/var/lib/asagiri/containers";
+
+/// Every build step's container id starts with this.
+pub const STEP_ID_PREFIX: &str = "step-";
+
+/// What a running build step reports.
+pub enum StepEvent {
+    Output(Stream, Vec<u8>),
+    Exited { code: i32, oom: bool },
+}
+
+/// The network a build step runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepNetwork {
+    /// The default bridge, as `docker run` without `--network`.
+    Bridge,
+    None,
+    Host,
+}
+
+/// A build step to run: argv, env, user and working directory resolved,
+/// its root the layers given (blob digest, media type), top first.
+pub struct StepSpec<'a> {
+    pub id: &'a str,
+    pub layers: &'a [(String, String)],
+    pub argv: &'a [String],
+    pub env: &'a [String],
+    pub cwd: &'a str,
+    pub user: &'a str,
+    pub hostname: &'a str,
+    pub network: StepNetwork,
+    /// Guest mount lines (`source\ttarget\tflags`, see asagiri-init
+    /// `stepmounts` for a step's own flags).
+    pub mounts: &'a [String],
+    /// Layers the mounts read (blob digest, media type), sent to the guest
+    /// with the root's.
+    pub mount_layers: &'a [(String, String)],
+    /// Guest host-option lines (`rlimit` only, for `--ulimit`).
+    pub opts: &'a [String],
+    /// `RUN --security=insecure` with its entitlement: a privileged step.
+    pub privileged: bool,
 }
 
 /// Set while the daemon shuts down: exits then are not restarts.
 static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What a request that would boot the VM is told, if anything: a Stop
+/// says so, and wins; a shutdown says to try again.
+fn boot_refusal(stopped: bool, shutting_down: bool) -> Option<&'static str> {
+    if stopped { Some(STOPPED) } else if shutting_down { Some(SHUTTING) } else { None }
+}
+
 /// `docker stop`'s default wait, when neither the request nor the container sets one.
 pub const DEFAULT_STOP_TIMEOUT: i64 = 10;
 
-/// A stop timeout in seconds as a wait; negative means as long as it takes.
+/// A stop timeout in seconds as a wait; negative means as long as it takes
+/// (a year, which is also the longest wait: `Instant + wait` never panics).
 pub fn stop_wait(secs: i64) -> Duration {
-    if secs < 0 { Duration::from_secs(365 * 86_400) } else { Duration::from_secs(secs as u64) }
+    Duration::from_secs(stop_wait_secs(secs))
 }
 
+/// One network's DNS names for a renamed container: (bridge, IPv4, names).
+type RenamedDns = (String, [u8; 4], Vec<String>);
+
+/// An operation's hold on the VM ([`Engine::hold_awake`]). While any hold
+/// exists, the VM does not sleep as idle.
+#[must_use = "the VM is held awake only while the hold is kept"]
+pub struct AwakeHold<'a>(&'a Engine);
+
+impl Drop for AwakeHold<'_> {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.awake_holds.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for AwakeHold<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AwakeHold")
+    }
+}
+
+pub enum CopyTransport {
+    Vm(asagiri_vmm::VsockStream),
+    #[cfg(test)]
+    Test(std::os::fd::OwnedFd),
+}
+
+/// A guest `COPY_PORT` session together with the hold that keeps the VM awake
+/// until the caller finishes streaming over it.
+pub struct CopyStream<'a> {
+    transport: CopyTransport,
+    _awake: AwakeHold<'a>,
+}
+
+impl std::fmt::Debug for CopyStream<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CopyStream")
+    }
+}
+
+impl CopyStream<'_> {
+    pub fn try_clone_file(&self) -> io::Result<std::fs::File> {
+        let fd = match &self.transport {
+            CopyTransport::Vm(s) => s.fd.try_clone()?,
+            #[cfg(test)]
+            CopyTransport::Test(fd) => fd.try_clone()?,
+        };
+        Ok(std::fs::File::from(fd))
+    }
+}
+
+/// Gives every CRI pod container's layer digests.
+type PodLayersFn = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// Called when a pod keeper link closes.
+type KeeperClosedFn = Arc<dyn Fn(LinkId) + Send + Sync>;
+
+#[cfg(test)]
+type CreateLayerFixture = Box<dyn Fn(&Engine) -> io::Result<()> + Send + Sync>;
+
+#[cfg(test)]
+type CopyFixture = Box<dyn Fn(&Engine, u8, &str, &str, u32) -> Result<std::os::fd::OwnedFd, Error> + Send + Sync>;
+
+#[cfg(test)]
+type TrimDiskFixture = Box<dyn Fn(&Engine, Duration) -> io::Result<(u64, u64, u64)> + Send + Sync>;
+
+#[cfg(test)]
+type RemoveVolumeFixture = Box<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
+
+#[cfg(test)]
+type HasLayerFixture = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+#[cfg(test)]
+type PackLayerFixture = Box<dyn Fn(&str, &mut dyn io::Write) -> io::Result<u64> + Send + Sync>;
+
+#[cfg(test)]
+type NetAttachFn = Box<dyn Fn(&str, u32, &str, [u8; 4]) -> io::Result<()> + Send + Sync>;
+
+#[cfg(test)]
+type NetPublishFn = Box<dyn Fn(&str, &[super::ports::Binding], [u8; 4], Option<std::net::IpAddr>) -> io::Result<super::ports::Forwards> + Send + Sync>;
+
+#[cfg(test)]
+pub(super) struct GuestNetFixture {
+    pub attach: NetAttachFn,
+    pub detach: NetAttachFn,
+    pub publish: NetPublishFn,
+}
+
+/// A container-scoped control link: either the VM/node agent ([`VmLink`]) or a
+/// per-pod keeper ([`super::keeperlink::KeeperLink`], design.md K14, Piece 3b-2b).
+#[derive(Clone)]
+pub(crate) enum ContainerLink {
+    Vm(Arc<VmLink>),
+    #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Keeper(Arc<super::keeperlink::KeeperLink>),
+}
+
+#[cfg(unix)]
+fn keeper_io_err(e: super::keeperlink::KeeperLinkError) -> io::Error {
+    match e {
+        super::keeperlink::KeeperLinkError::DeadlineExceeded => io::Error::new(io::ErrorKind::TimedOut, "keeper request deadline exceeded"),
+        super::keeperlink::KeeperLinkError::Unavailable => io::Error::new(io::ErrorKind::WouldBlock, "keeper busy (outbox full)"),
+        super::keeperlink::KeeperLinkError::Closed(why) => io::Error::new(io::ErrorKind::BrokenPipe, format!("keeper link closed: {why}")),
+        super::keeperlink::KeeperLinkError::Remote(msg) => io::Error::other(msg),
+    }
+}
+
+#[cfg(unix)]
+const KEEPER_LONG_TIMEOUT: Duration = Duration::from_secs(120);
+#[cfg(unix)]
+const KEEPER_FAST_TIMEOUT: Duration = Duration::from_secs(30);
+
+impl ContainerLink {
+    fn as_vm(&self) -> Option<&Arc<VmLink>> {
+        match self {
+            ContainerLink::Vm(vm) => Some(vm),
+            #[cfg(unix)]
+            ContainerLink::Keeper(_) => None,
+        }
+    }
+
+    fn require_vm(&self, what: &str) -> io::Result<&Arc<VmLink>> {
+        self.as_vm()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, format!("{what} is not supported on a pod keeper")))
+    }
+
+    fn is_disconnected(&self) -> bool {
+        match self {
+            ContainerLink::Vm(vm) => vm.is_disconnected(),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.is_closed(),
+        }
+    }
+
+    fn is_lost(&self) -> bool {
+        match self {
+            ContainerLink::Vm(vm) => vm.is_lost(),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.is_closed(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        id: &str,
+        layers: &[String],
+        argv: &[String],
+        env: &[String],
+        cwd: &str,
+        user: &str,
+        hostname: &str,
+        flags: u32,
+        net: asagiri_proto::Net<'_, String>,
+        mounts: &[String],
+        limits: &asagiri_proto::Limits,
+        caps: u64,
+        opts: &[String],
+        extra_networks: &[asagiri_proto::RunNetwork<'_, String>],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<u32> {
+        match self {
+            ContainerLink::Vm(vm) => vm.run(id, layers, argv, env, cwd, user, hostname, flags, net, mounts, limits, caps, opts, extra_networks, cancel),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => {
+                let (pid, mut starting) = k
+                    .run(
+                        id,
+                        |o| {
+                            asagiri_proto::encode_run(
+                                o, id, layers, argv, env, cwd, user, hostname, flags, net, mounts, limits, caps, opts, extra_networks,
+                            );
+                        },
+                        KEEPER_LONG_TIMEOUT,
+                    )
+                    .map_err(keeper_io_err)?;
+                while starting {
+                    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                        let _ = k.cancel_start(id);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    let (_, still) = k.await_start(id, KEEPER_LONG_TIMEOUT).map_err(keeper_io_err)?;
+                    starting = still;
+                }
+                Ok(pid)
+            }
+        }
+    }
+
+    fn cancel_start(&self, id: &str) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.cancel_start(id),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.cancel_start(id).map_err(keeper_io_err),
+        }
+    }
+
+    fn go(&self, id: &str) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.go(id),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.go(id, KEEPER_FAST_TIMEOUT).map_err(keeper_io_err),
+        }
+    }
+
+    fn kill(&self, id: &str, signal: u32) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.kill(id, signal),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.kill(id, signal).map_err(keeper_io_err),
+        }
+    }
+
+    fn remove(&self, id: &str) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.remove(id),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.remove(id).map_err(keeper_io_err),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exec(
+        &self,
+        container_id: &str,
+        exec_id: &str,
+        argv: &[String],
+        env: &[String],
+        cwd: &str,
+        user: &str,
+        flags: u32,
+        caps: u64,
+        opts: &[String],
+    ) -> io::Result<u32> {
+        match self {
+            ContainerLink::Vm(vm) => vm.exec(container_id, exec_id, argv, env, cwd, user, flags, caps, opts),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k
+                .exec(
+                    exec_id,
+                    |o| asagiri_proto::encode_exec(o, container_id, exec_id, argv, env, cwd, user, flags, caps, opts),
+                    KEEPER_LONG_TIMEOUT,
+                )
+                .map_err(keeper_io_err),
+        }
+    }
+
+    fn input(&self, id: &str, data: &[u8]) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.input(id, data),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.input(id, data).map_err(keeper_io_err),
+        }
+    }
+
+    fn close_stdin(&self, id: &str) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.close_stdin(id),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.close_stdin(id).map_err(keeper_io_err),
+        }
+    }
+
+    fn resize(&self, id: &str, rows: u16, cols: u16) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.resize(id, rows, cols),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.resize(id, rows, cols).map_err(keeper_io_err),
+        }
+    }
+
+    fn update(&self, id: &str, limits: asagiri_proto::Limits) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.update(id, limits),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.update(id, limits, KEEPER_FAST_TIMEOUT).map_err(keeper_io_err),
+        }
+    }
+
+    fn freeze(&self, id: &str, paused: bool) -> io::Result<()> {
+        match self {
+            ContainerLink::Vm(vm) => vm.freeze(id, paused),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.freeze(id, paused, KEEPER_FAST_TIMEOUT).map_err(keeper_io_err),
+        }
+    }
+
+    fn container_stats(&self, id: &str) -> io::Result<asagiri_proto::ContainerStats> {
+        match self {
+            ContainerLink::Vm(vm) => vm.container_stats(id),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.stats(id, KEEPER_FAST_TIMEOUT).map_err(keeper_io_err),
+        }
+    }
+
+    fn top(&self, id: &str) -> io::Result<Vec<String>> {
+        match self {
+            ContainerLink::Vm(vm) => vm.top(id),
+            #[cfg(unix)]
+            ContainerLink::Keeper(k) => k.top(id, KEEPER_FAST_TIMEOUT).map_err(keeper_io_err),
+        }
+    }
+}
 pub struct Engine {
     /// Stable for this data directory, including across daemon restarts.
     pub id: String,
     pub volumes: Mutex<super::volumes::Volumes>,
+    pub plugins: Arc<crate::plugins::Plugins>,
     /// The VM, while it is awake. It sleeps (powers off, freeing all its
     /// memory) when idle, and boots again on the next request.
     link: Mutex<Option<Arc<VmLink>>>,
+    /// Non-agent links (one per pod keeper), keyed by [`LinkId`].
+    /// [`LinkId::AGENT`] stays in `link` so VM sleep and recovery are unchanged.
+    links: Mutex<HashMap<LinkId, ContainerLink>>,
+    /// Monotonic allocator for non-zero pod-keeper [`LinkId`]s.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    next_link_id: std::sync::atomic::AtomicU64,
     /// Serialises retirement and boot without blocking access to the link.
     waking: Mutex<()>,
     #[cfg(test)]
     boot_attempts: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    create_layer_fixture: OnceLock<CreateLayerFixture>,
+    #[cfg(test)]
+    copy_fixture: OnceLock<CopyFixture>,
+    #[cfg(test)]
+    trim_disk_fixture: OnceLock<TrimDiskFixture>,
+    #[cfg(test)]
+    remove_volume_fixture: OnceLock<RemoveVolumeFixture>,
+    #[cfg(test)]
+    pub(super) has_layer_fixture: OnceLock<HasLayerFixture>,
+    #[cfg(test)]
+    pub(super) pack_layer_fixture: OnceLock<PackLayerFixture>,
+    #[cfg(test)]
+    pub(super) guest_net_fixture: OnceLock<GuestNetFixture>,
     /// Unix seconds of the last API request; drives the idle sleep.
     last_activity: std::sync::atomic::AtomicU64,
+    /// Operations in progress that hold the VM awake ([`Engine::hold_awake`]).
+    awake_holds: std::sync::atomic::AtomicUsize,
     /// Set while the VM is being put to sleep, so its stop is not an error.
     sleeping: std::sync::atomic::AtomicBool,
     /// Stopped from the window: the VM stays off, whatever asks for it
@@ -708,9 +2877,41 @@ pub struct Engine {
     changed: Condvar,
     /// Independent layers may transfer together; duplicate digests wait.
     layers: super::layer_transfers::LayerTransfers,
+    /// Number of active streamed guest-unpack sessions (`GuestUnpack` with a
+    /// live VM). While non-zero, `prune_layers_with` defers `RetainLayers` so
+    /// active `.tmp-*` unpacks and uncommitted layers are never swept (#1480).
+    active_stream_unpacks: std::sync::atomic::AtomicUsize,
+    /// Layer digests currently being streamed over `COPY_PORT` (`LAYER_UNPACK`),
+    /// preventing duplicate concurrent unpacks of the same digest (#1480).
+    inflight_stream_digests: Mutex<std::collections::HashSet<String>>,
     records: PathBuf,
-    /// Serialises writes of `containers.json`.
+    /// Serialises writes of `containers.json`. Taken before the engine's
+    /// state lock, never while holding it.
     saving: Mutex<()>,
+    /// Wakes the thread that syncs `containers.json` to disk after a save
+    /// (`start_syncer`); none once `shutdown` has stopped it.
+    syncer: Mutex<Option<Sender<()>>>,
+    /// Syncs of `containers.json` the syncer thread has made.
+    syncer_syncs: Arc<std::sync::atomic::AtomicU64>,
+    /// Why the container list may be missing containers, found by `load`
+    /// (or by a save that kept a copy later): what `docker info` warns
+    /// about. While any of it holds nothing is deleted for not being in the
+    /// list (see [`Damage`]).
+    records_damage: Mutex<Damage>,
+    /// Length and hash of what is on disk as `containers.json` as far as
+    /// this engine knows (what it read at start, then what it wrote), kept
+    /// only while the list may be damaged: a save then keeps a file it did
+    /// not write as a copy before replacing it (`keep_foreign_copy`).
+    on_disk: Mutex<Option<(usize, u64)>>,
+    /// The damaged list's bytes while no copy of them could be kept: `save`
+    /// keeps them aside first, and replaces nothing until it could.
+    pending_copy: Mutex<Option<Vec<u8>>>,
+    /// Monotonic counter incremented when a native build `Ports` releases its
+    /// pinned blobs, so `prune_blobs` never deletes newly cached step layers
+    /// against an older `cache_records` snapshot.
+    forge_epoch: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    forge_state_dir: Mutex<Option<PathBuf>>,
     me: OnceLock<Weak<Engine>>,
     /// Containers that come back on Start: the ones whose restart policy
     /// would have started them when the daemon came up, held because Asagiri
@@ -734,6 +2935,28 @@ pub struct Engine {
     cpus: std::sync::atomic::AtomicUsize,
     uplink: Mutex<serde_json::Value>,
     memory_target: Mutex<super::balloon::Balloon>,
+    /// Data disk capacity in GiB the running VM booted with (macOS).
+    disk_gb: std::sync::atomic::AtomicU64,
+    /// Set on macOS when a guest operation reports `/var/lib/asagiri` read-only;
+    /// cleared when a fresh VM boots.
+    guest_storage_ro: std::sync::atomic::AtomicBool,
+    /// Swap in MiB the running VM booted with (macOS).
+    swap_mib: std::sync::atomic::AtomicU64,
+    /// Whether the running macOS VM booted with `VZNATNetworkDeviceAttachment`.
+    shared_nat: std::sync::atomic::AtomicBool,
+    /// Whether the running macOS VM booted with Asagiri's native Hypervisor.framework backend.
+    running_hvf: std::sync::atomic::AtomicBool,
+    /// Whether the running macOS VM booted with nested virtualization (`/dev/kvm`).
+    nested_virtualization: std::sync::atomic::AtomicBool,
+    /// Whether the running macOS VM dynamically adjusts its memory balloon
+    /// (`ASAGIRI_NO_BALLOON`, else `vm.json`'s `balloon`, else `true`).
+    balloon_enabled: std::sync::atomic::AtomicBool,
+    /// When the balloon last shrank (`None` before the first shrink, and again
+    /// once the VM sleeps or goes away): a stall within `SHRINK_SETTLE` of it
+    /// is the shrink's own reclaim, not a shortage. Monotonic, so an NTP step
+    /// cannot move it.
+    last_shrink: Mutex<Option<std::time::Instant>>,
+    memory_status: Mutex<BalloonStatusTracker>,
     /// What the guest last used, in bytes (0 while asleep): the balloon's
     /// measure, without the pages the balloon itself holds.
     memory_used: std::sync::atomic::AtomicU64,
@@ -749,6 +2972,14 @@ pub struct Engine {
     cpu_permyriad: std::sync::atomic::AtomicU32,
     /// `docker events`: recent ones for `--since`, and who is listening.
     events: Mutex<Events>,
+    /// containerd's events (`ctr events`): Docker's activity appears there
+    /// too, in namespace `moby`.
+    pub bus: Arc<super::events::Bus>,
+    /// containerd's namespaced records (content, images, leases), the
+    /// ingests of `Content.Write`, and the collector over them and Docker.
+    pub meta: Arc<super::meta::Meta>,
+    pub ingests: Arc<super::ingest::Ingests>,
+    pub gc: super::gc::Gc,
     /// The op under which each container is being stopped (a restartvm, a
     /// recreate, `asagiri k8s set`), so its exit is attributed to that
     /// operation instead of a memory kill. Cleared on exit, destroy, restart
@@ -763,6 +2994,76 @@ pub struct Engine {
     /// Shares of Kubernetes services and pods: the Mac port → its forward
     /// to a cluster address. They go when the cluster does.
     k8s_fwd: Mutex<HashMap<u16, super::ports::Forwards>>,
+    /// Engine ids of containerd tasks' containers, and who hears about them.
+    owned: Mutex<std::collections::HashSet<String>>,
+    owned_hooks: OnceLock<Arc<dyn OwnedHooks>>,
+    /// Each image's config Labels by config digest, for `docker images` and
+    /// `system df`, so a listing does not read every config from disk.
+    /// Configs are content-addressed, so an entry never goes stale; entries
+    /// of images no longer stored are dropped on the next listing.
+    image_labels: Mutex<HashMap<String, serde_json::Value>>,
+    /// Persisted and short-TTL cached volume byte sizes (`GET /asagiri/volumes/sizes`
+    /// and `<state_dir>/volume-sizes.json`), tracking volumes dirtied since the
+    /// last guest disk measurement while leaving `GET /system/df` live.
+    volume_sizes_cache: Mutex<VolumeSizesCache>,
+    /// Set when guest storage deletions occur (`remove`, layer prune, volume
+    /// delete, build cache prune) so the next macOS idle cycle runs `FITRIM`.
+    disk_dirty: std::sync::atomic::AtomicBool,
+    /// Last retained layer digest set seen on boot or live `prune_layers`.
+    retained_layers_known: Mutex<Option<HashSet<String>>>,
+    /// True once node-mode keeper adoption has completed (always true outside
+    /// node mode). Gates `retained_layers()` and node-agent `Retain` (R6, K13).
+    adoption_done: std::sync::atomic::AtomicBool,
+    /// Dynamic provider of CRI pod layer digests from `cri.json` + adopted
+    /// keeper inventories so `RetainLayers` always preserves pod layers (R1).
+    pod_layers_fn: Mutex<Option<PodLayersFn>>,
+    /// Callback invoked when a pod keeper link closes so the daemon checks
+    /// keeper liveness and re-attaches live keepers or cleans dead ones (K6).
+    on_keeper_closed: Mutex<Option<KeeperClosedFn>>,
+    /// Docker Swarm on this one node: services, tasks, secrets and configs.
+    pub swarm: super::swarm::Swarm,
+}
+
+struct VolumeSizesCache {
+    path: PathBuf,
+    generation: u64,
+    measured_at: Option<std::time::Instant>,
+    sizes: HashMap<String, u64>,
+    dirty: HashSet<String>,
+}
+
+pub(super) struct VolumeSizesSnapshot {
+    pub generation: u64,
+    pub fresh_ttl: bool,
+    pub sizes: HashMap<String, u64>,
+    pub dirty: HashSet<String>,
+}
+
+impl VolumeSizesCache {
+    fn load(root: &std::path::Path, current: &[super::volumes::Volume]) -> VolumeSizesCache {
+        let path = root.join("volume-sizes.json");
+        let mut sizes: HashMap<String, u64> = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+            Err(_) => HashMap::new(),
+        };
+        sizes.retain(|k, _| current.iter().any(|v| v.name == *k && v.options.is_empty()));
+        VolumeSizesCache {
+            path,
+            generation: 0,
+            measured_at: None,
+            sizes,
+            dirty: HashSet::new(),
+        }
+    }
+
+    fn save(&self) {
+        if let Ok(json) = serde_json::to_vec(&self.sizes) {
+            let tmp = self.path.with_extension("json.tmp");
+            if let Err(e) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &self.path)) {
+                crate::diag::error!("saving volume sizes failed", error = e);
+            }
+        }
+    }
 }
 
 /// Keep idle retirement out until layer installation has finished, including
@@ -773,17 +3074,6 @@ impl Drop for ImagePreparation<'_> {
     fn drop(&mut self) {
         self.0.lock().image_preparations -= 1;
     }
-}
-
-/// k3s's pod and service ranges, which `asagiri k8s` leaves at their defaults.
-pub const K8S_RANGES: [([u8; 4], u8); 2] = [([10, 42, 0, 0], 16), ([10, 43, 0, 0], 16)];
-
-/// Whether an address is in the cluster's pod or service range.
-pub fn in_k8s_ranges(ip: [u8; 4]) -> bool {
-    K8S_RANGES.iter().any(|(net, bits)| {
-        let mask = u32::MAX << (32 - *bits as u32);
-        u32::from_be_bytes(ip) & mask == u32::from_be_bytes(*net)
-    })
 }
 
 /// Events kept for `docker events --since`.
@@ -829,6 +3119,7 @@ pub enum Error {
     Conflict(String),
     BadRequest(String),
     Unauthorized(String),
+    Forbidden(String),
     Io(io::Error),
 }
 
@@ -848,8 +3139,10 @@ fn ns(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
 }
 
+/// A container the VM's crash stopped, that its restart policy brings back
+/// as soon as a new VM is up (`recover_vm`).
 fn recover_after_vm_loss(c: &Container) -> bool {
-    c.checkpoint_fence.is_none() && c.vm_stopped && c.status == Status::Exited && !c.stopped_by_user && !c.spec.auto_remove
+    c.link.is_agent() && c.vm_stopped && c.restart_pending && c.status == Status::Exited && !c.stopped_by_user && !c.spec.auto_remove
         && matches!(c.spec.restart.name.as_str(), "always" | "unless-stopped")
 }
 
@@ -861,22 +3154,37 @@ fn check_preparation(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     if cancelled() { Err(io::Error::new(io::ErrorKind::Interrupted, "image preparation cancelled")) } else { Ok(()) }
 }
 
-/// The guest IPv4 address that host-side port forwards for a running container
-/// target, or `None` when the container's network mode publishes no host forwards.
-///
-/// On macOS (`!host_shares_netns`), a `--network host` container runs inside the
-/// Linux VM's network namespace rather than macOS's own kernel, so Mac-side `-p`
-/// listeners still bind on the Mac and forward to `127.0.0.1` in the guest (#732).
-/// On Linux (`host_shares_netns`), `--network host` is the daemon's own network
-/// namespace, so published `PortBindings` are discarded at runtime as Docker does
-/// and the container binds its ports directly without `EADDRINUSE` (#764).
-fn port_forward_target(network_mode: &str, ip: Option<[u8; 4]>, host_shares_netns: bool) -> Option<[u8; 4]> {
-    if network_mode == "none" || network_mode.starts_with("container:") {
-        None
-    } else if network_mode == "host" {
-        (!host_shares_netns).then_some([127, 0, 0, 1])
-    } else {
-        ip.filter(|&a| a != [0; 4])
+/// Whether this failure to publish a Kubernetes LoadBalancer port is new:
+/// the first for the port, or a different kind of error than last time.
+/// The publisher retries at every reconciliation, and the same warning each time
+/// (a macOS low localhost port, say) would fill the log.
+fn first_failure(failed: &mut HashMap<(u16, String), io::ErrorKind>, port: (u16, String), kind: io::ErrorKind) -> bool {
+    failed.insert(port, kind) != Some(kind)
+}
+
+#[cfg(test)]
+mod k8s_lb_tests {
+    use super::first_failure;
+    use std::collections::HashMap;
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+
+    #[test]
+    fn a_denied_port_is_reported_once_until_the_reason_changes() {
+        let mut failed = HashMap::new();
+        let low = (444, "tcp".to_owned());
+        assert!(first_failure(&mut failed, low.clone(), PermissionDenied));
+        for _ in 0..10 {
+            assert!(!first_failure(&mut failed, low.clone(), PermissionDenied));
+        }
+        // Each port and protocol is its own entry.
+        assert!(first_failure(&mut failed, (444, "udp".to_owned()), PermissionDenied));
+        assert!(first_failure(&mut failed, (80, "tcp".to_owned()), PermissionDenied));
+        // A new reason is worth a new warning, and so is the old one again.
+        assert!(first_failure(&mut failed, low.clone(), AddrInUse));
+        assert!(first_failure(&mut failed, low.clone(), PermissionDenied));
+        // Forgotten (published, the Service or cluster gone, --lan toggled): reported again.
+        failed.remove(&low);
+        assert!(first_failure(&mut failed, low, PermissionDenied));
     }
 }
 
@@ -889,15 +3197,42 @@ impl Engine {
         let id = super::identity::load_id(store.root())?;
         let ceiling = memory_ceiling();
         let networks = Mutex::new(Networks::load(store.root())?);
-        let volumes = Mutex::new(super::volumes::Volumes::load(store.root())?);
+        let loaded_volumes = super::volumes::Volumes::load(store.root())?;
+        let volume_sizes_cache = Mutex::new(VolumeSizesCache::load(store.root(), loaded_volumes.all()));
+        let volumes = Mutex::new(loaded_volumes);
+        let plugins = crate::plugins::Plugins::load(store.root().join("plugins"));
+        let meta = Arc::new(super::meta::Meta::open(store.root())?);
+        let ingests = super::ingest::Ingests::open(store.root())?;
+        let swarm = super::swarm::Swarm::load(store.root())?;
         let engine = Arc::new(Engine {
             id,
+            meta,
+            ingests,
+            gc: super::gc::Gc::default(),
             volumes,
+            plugins,
             link: Mutex::new(None),
+            links: Mutex::new(HashMap::new()),
+            next_link_id: std::sync::atomic::AtomicU64::new(1),
             waking: Mutex::new(()),
             #[cfg(test)]
             boot_attempts: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            create_layer_fixture: OnceLock::new(),
+            #[cfg(test)]
+            copy_fixture: OnceLock::new(),
+            #[cfg(test)]
+            trim_disk_fixture: OnceLock::new(),
+            #[cfg(test)]
+            remove_volume_fixture: OnceLock::new(),
+            #[cfg(test)]
+            has_layer_fixture: OnceLock::new(),
+            #[cfg(test)]
+            pack_layer_fixture: OnceLock::new(),
+            #[cfg(test)]
+            guest_net_fixture: OnceLock::new(),
             last_activity: std::sync::atomic::AtomicU64::new(now_secs()),
+            awake_holds: std::sync::atomic::AtomicUsize::new(0),
             sleeping: std::sync::atomic::AtomicBool::new(false),
             stopped: std::sync::atomic::AtomicBool::new(stopped_marker().is_some_and(|f| f.exists())),
             networks,
@@ -906,8 +3241,18 @@ impl Engine {
             resource_updates: Mutex::new(()),
             changed: Condvar::new(),
             layers: super::layer_transfers::LayerTransfers::default(),
+            active_stream_unpacks: std::sync::atomic::AtomicUsize::new(0),
+            inflight_stream_digests: Mutex::default(),
             records,
             saving: Mutex::new(()),
+            records_damage: Mutex::new(Damage::default()),
+            pending_copy: Mutex::new(None),
+            on_disk: Mutex::new(None),
+            syncer: Mutex::new(None),
+            syncer_syncs: Arc::default(),
+            forge_epoch: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            forge_state_dir: Mutex::new(None),
             me: OnceLock::new(),
             held_restarts: Mutex::new(Vec::new()),
             power: Mutex::new(()),
@@ -916,27 +3261,178 @@ impl Engine {
             cpus: std::sync::atomic::AtomicUsize::new(vm_cpus()),
             uplink: Mutex::new(serde_json::Value::Null),
             memory_target: Mutex::new(super::balloon::Balloon::new(ceiling, std::time::Instant::now())),
+            disk_gb: std::sync::atomic::AtomicU64::new(vm_disk_gb()),
+            guest_storage_ro: std::sync::atomic::AtomicBool::new(false),
+            swap_mib: std::sync::atomic::AtomicU64::new(vm_swap_mib()),
+            shared_nat: std::sync::atomic::AtomicBool::new(shared_nat()),
+            running_hvf: std::sync::atomic::AtomicBool::new(asagiri_vmm::hvf_active()),
+            nested_virtualization: std::sync::atomic::AtomicBool::new(false),
+            balloon_enabled: std::sync::atomic::AtomicBool::new(balloon_enabled()),
+            last_shrink: Mutex::new(None),
+            memory_status: Mutex::new(BalloonStatusTracker::asleep()),
             mem_available_kib: std::sync::atomic::AtomicU64::new(0),
             memory_used: std::sync::atomic::AtomicU64::new(0),
             memory_stall: std::sync::atomic::AtomicU64::new(0),
             oom_kills: std::sync::atomic::AtomicU64::new(0),
             cpu_permyriad: std::sync::atomic::AtomicU32::new(0),
+            bus: Arc::default(),
             stopping_ops: Mutex::new(HashMap::new()),
             events: Mutex::new(Events::default()),
             k8s_lb: Mutex::new(HashMap::new()),
             k8s_routes: Mutex::new(None),
             k8s_fwd: Mutex::new(HashMap::new()),
+            owned: Mutex::default(),
+            owned_hooks: OnceLock::new(),
+            image_labels: Mutex::new(HashMap::new()),
+            volume_sizes_cache,
+            disk_dirty: std::sync::atomic::AtomicBool::new(false),
+            retained_layers_known: Mutex::new(None),
+            adoption_done: std::sync::atomic::AtomicBool::new({
+                #[cfg(all(target_os = "linux", not(test)))]
+                {
+                    !crate::node::node_mode()
+                }
+                #[cfg(not(all(target_os = "linux", not(test))))]
+                {
+                    true
+                }
+            }),
+            pod_layers_fn: Mutex::new(None),
+            on_keeper_closed: Mutex::new(None),
+            swarm,
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
+        engine.plugins.set_bridge(Arc::new(crate::plugins::api::DaemonBridge(Arc::downgrade(&engine))));
+        engine.start_syncer();
         engine.load()?;
+        *engine.retained_layers_known.lock().unwrap_or_else(|e| e.into_inner()) =
+            engine.retained_layers().map(|v| v.into_iter().collect());
         engine.start_balloon();
         engine.start_cpu_meter();
         engine.start_sleeper();
         engine.start_clock();
         engine.start_k8s_lb();
+        super::swarm::start(&engine);
         #[cfg(target_os = "macos")]
         super::watch::start(Arc::downgrade(&engine));
+        #[cfg(target_os = "linux")]
+        engine.clean_left_steps();
         Ok(engine)
+    }
+
+    /// On a Linux host the guest is started only for the first container,
+    /// and its start is what clears a killed engine's leftovers (its sweep,
+    /// then `Retain`). Build steps a killed daemon left behind (their
+    /// folders, mounts and cgroups) would then stay until a container ran:
+    /// when there are any, the guest is started now, in the background.
+    /// Only with the native builder in use: switched off, start-up does
+    /// what it did before the builder (a step's leftovers then go with the
+    /// guest's own sweep, at the first container).
+    #[cfg(target_os = "linux")]
+    fn clean_left_steps(self: &Arc<Self>) {
+        if !self.store.native_checks() {
+            return;
+        }
+        let left = std::fs::read_dir(LINUX_GUEST_CONTAINERS).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with(STEP_ID_PREFIX))).unwrap_or(false);
+        if !left {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("asagiri-clean-steps".into()).spawn(move || {
+            if let Some(engine) = me.upgrade() {
+                let _ = engine.vm();
+            }
+        });
+    }
+
+    /// Why the container list may be missing containers, for `docker info`.
+    pub fn records_damage(&self) -> Vec<String> {
+        self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).message(&self.records).into_iter().collect()
+    }
+
+    /// Actionable error when Asagiri's storage filesystem is mounted read-only
+    /// (`ST_RDONLY`, `ro`, or ext4 `emergency_ro`, #768).
+    pub fn storage_readonly(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        if self.guest_storage_ro.load(std::sync::atomic::Ordering::Acquire) {
+            let root = self.store.root();
+            return Some(super::rofs::macos_readonly_message(root, super::rofs::host_free_bytes(root)));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = &self.guest_storage_ro;
+        super::rofs::check_daemon_storage(Some(self.store.root()))
+    }
+
+    fn map_guest_rofs_io(&self, err: io::Error, layer_store_op: bool) -> io::Error {
+        #[cfg(target_os = "macos")]
+        {
+            let (err, matched) = super::rofs::rewrite_macos_guest_error(self.store.root(), err, layer_store_op);
+            if matched {
+                self.guest_storage_ro.store(true, std::sync::atomic::Ordering::Release);
+            }
+            err
+        }
+        #[cfg(target_os = "linux")]
+        {
+            super::rofs::rewrite_linux_guest_error(err, layer_store_op)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = layer_store_op;
+            err
+        }
+    }
+
+    /// Whether Asagiri's Linux volumes directory sits on ZFS (#607).
+    pub fn storage_zfs(&self) -> bool {
+        super::rofs::is_daemon_storage_zfs(Some(self.store.root()))
+    }
+
+    /// What the agent found wrong with a Linux host, for `docker info`
+    /// (`VmLink::host_warnings`), a read-only storage filesystem, or a Mac VM
+    /// uplink fallback failure.
+    pub fn host_warnings(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.storage_readonly().into_iter().collect();
+        out.extend(self.awake().map(|vm| vm.host_warnings()).unwrap_or_default());
+        if let Some(w) = self.uplink.lock().unwrap_or_else(|e| e.into_inner())["warning"].as_str() {
+            out.push(w.to_owned());
+        }
+        out
+    }
+
+    /// Why unpacked layers may belong to images the image list lost, for
+    /// `docker info`.
+    pub fn image_damage(&self) -> Option<String> {
+        image_damage_message(&self.store.index_damage(), self.store.root())
+    }
+
+    /// Whether nothing is deleted for not being in the container list.
+    fn keeps_everything(&self) -> bool {
+        self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).any()
+    }
+
+    /// Why something must not be removed now that is removed for being
+    /// unused by every listed container (a prune, or a removal by name
+    /// without force, which the window sends for "Delete"): the list may be
+    /// missing containers that use it. `what` says what was not done, so
+    /// the text is true for the request it answers; the rest is the
+    /// `docker info` message. A forced removal is the person's call.
+    pub fn refusal(&self, what: &str) -> Option<String> {
+        let m = self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).message(&self.records)?;
+        Some(format!("{what}. {m}"))
+    }
+
+    /// The containers whose folders the guest keeps at boot, everything
+    /// else on its disk being deleted; `None` when it must delete nothing
+    /// (the list may be missing containers).
+    /// containerd's active snapshots keep theirs too: a task's writable
+    /// layer is its snapshot's.
+    fn guest_keeps(&self) -> Option<Vec<String>> {
+        (!self.keeps_everything()).then(|| {
+            let mut keep: Vec<String> = self.lock().containers.keys().cloned().collect();
+            keep.extend(self.meta.snapshot_writable_ids());
+            keep
+        })
     }
 
     /// The running VM, booting it first if it is asleep (about 0.1 s).
@@ -950,8 +3446,8 @@ impl Engine {
         if let Some(vm) = old.as_ref().filter(|vm| !vm.is_lost()) {
             return Ok(vm.clone());
         }
-        if self.is_stopped() || SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(io::Error::other(STOPPED));
+        if let Some(why) = self.boot_refused() {
+            return Err(io::Error::other(why));
         }
         if recovery {
             let mut st = self.lock();
@@ -964,9 +3460,8 @@ impl Engine {
         }
         if let Some(vm) = old && let Err(e) = vm.retire() {
             let mut st = self.lock();
-            let delay = st.containers.values().filter(|c| recover_after_vm_loss(c))
-                .map(|c| restart_backoff(c.restart_count.saturating_sub(1))).max();
-            st.vm_recovery_at = delay.map(|delay| std::time::Instant::now() + delay);
+            let delay = restart_backoff(st.vm_crashes.saturating_sub(1));
+            st.vm_recovery_at = st.containers.values().any(recover_after_vm_loss).then(|| std::time::Instant::now() + delay);
             drop(st);
             self.recover_vm();
             return Err(e);
@@ -974,15 +3469,37 @@ impl Engine {
         // Retained old links are inert; successful retirement has released
         // their VM and completed cleanup before the replacement opens disk.
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if self.is_stopped() || SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(io::Error::other(STOPPED));
+        if let Some(why) = self.boot_refused() {
+            return Err(io::Error::other(why));
         }
         if recovery && !self.lock().containers.values().any(recover_after_vm_loss) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "VM recovery was canceled"));
         }
-        let (ceiling, cpus) = (memory_ceiling(), vm_cpus());
+        asagiri_vmm::set_vmm_config(vm_vmm_config());
+        let active_hvf = asagiri_vmm::hvf_active();
+        let (ceiling, cpus, disk_cfg, shared_nat_cfg, balloon, swap) = (memory_ceiling(), vm_cpus(), vm_disk_gb_config(), shared_nat(), balloon_enabled(), vm_swap_mib());
+        // Asagiri's userspace NAT (and the native HVF backend) replaces shared NAT (InternetSharing).
+        let (shared_nat, userspace_nat) = effective_nat_modes(shared_nat_cfg, userspace_nat(), active_hvf);
+        let want_nested = nested_virtualization();
+        let active_nested = if want_nested && !nested_virtualization_supported() {
+            crate::diag::warn!(
+                "nested virtualization requested but not supported on this Mac; booting without /dev/kvm",
+                reason = nested_virtualization_unsupported_reason()
+            );
+            false
+        } else {
+            want_nested
+        };
         self.ceiling.store(ceiling, std::sync::atomic::Ordering::Relaxed);
         self.cpus.store(cpus, std::sync::atomic::Ordering::Relaxed);
+        self.swap_mib.store(swap, std::sync::atomic::Ordering::Relaxed);
+        self.shared_nat.store(shared_nat, std::sync::atomic::Ordering::Relaxed);
+        self.running_hvf.store(active_hvf, std::sync::atomic::Ordering::Relaxed);
+        self.nested_virtualization.store(active_nested, std::sync::atomic::Ordering::Relaxed);
+        self.balloon_enabled.store(balloon, std::sync::atomic::Ordering::Relaxed);
+        super::ports::set_shared_nat_active(Some(shared_nat));
+        super::ports::set_userspace_nat_active(Some(userspace_nat));
+        super::ports::set_internal_subnets(self.lock_networks().internal_subnets());
         let t0 = std::time::Instant::now();
         #[cfg(test)]
         self.boot_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -992,53 +3509,162 @@ impl Engine {
                 crate::diag::warn!("guest console log has no location", error = e);
             }).ok(),
             memory_mib: Some(ceiling >> 20),
-            swap_mib: swap_mib(),
             cpus: Some(cpus),
+            disk_gb: disk_cfg,
+            shared_nat: Some(shared_nat),
+            userspace_nat: Some(userspace_nat),
+            swap_mib: Some(swap),
+            nested_virtualization: Some(active_nested),
+            vmm: Some(if active_hvf { "hvf" } else { "vz" }),
             ..Default::default()
         })
-        .inspect_err(|e| crate::diag::error!("VM did not boot", error = e))?;
-        let live_checkpoint = guest.hello.live_checkpoint;
-        let (vm, conn) = guest.into_parts();
+        .map_err(|e| {
+            let e = self.map_guest_rofs_io(e, false);
+            match self.storage_readonly() {
+                Some(ro) => io::Error::new(e.kind(), ro),
+                None => e,
+            }
+        })
+        .inspect_err(|e| {
+            super::ports::set_shared_nat_active(None);
+            super::ports::set_userspace_nat_active(None);
+            crate::diag::error!("VM did not boot", error = e);
+        })?;
+        self.guest_storage_ro.store(false, std::sync::atomic::Ordering::Release);
+        self.disk_gb.store(crate::guest::disk::current_gb(), std::sync::atomic::Ordering::Relaxed);
+        let (vm, conn, hello) = guest.into_parts();
         let me = self.me.get().cloned().unwrap_or_default();
-        let vm = Arc::new(VmLink::new(vm, conn, live_checkpoint, move |ev| {
+        let vm = Arc::new(VmLink::new(vm, conn, hello.store_id, hello.live_checkpoint, move |link, ev| {
             if let Some(engine) = me.upgrade() {
-                engine.on_event(ev);
+                engine.on_event(link, ev);
             }
         })?);
+        // The guest's relays to the host, below, are dialed only from a VM
+        // ([`super::ports::guest_dials_host_relays`]).
+        let relays = super::ports::guest_dials_host_relays();
         // host.docker.internal: the guest dials back for each connection.
-        vm.listen(super::ports::HOST_BOUND_PORT, Box::new(super::ports::serve_host_bound))?;
+        if relays {
+            vm.listen(super::ports::HOST_BOUND_PORT, Box::new(super::ports::serve_host_bound))?;
+        }
+        // And for each client address sending UDP there, only with
+        // ASAGIRI_HOST_UDP=on: no listener otherwise, and the guest's dial is
+        // refused, so such datagrams go unanswered as before.
+        if relays && super::ports::host_udp_relay() {
+            vm.listen(super::ports::HOST_UDP_PORT, Box::new(super::ports::serve_host_udp))?;
+        }
+        if !super::ports::host_loopback() {
+            crate::diag::info!("containers don't reach this Mac's loopback through host.docker.internal (ASAGIRI_HOST_LOOPBACK=off)");
+        }
+        // Outbound container TCP to VPN tunnel routes or under host egress.
+        if relays {
+            vm.listen(asagiri_proto::EGRESS_TCP_PORT, Box::new(super::ports::serve_egress))?;
+        }
+        // And ICMP echo, only with ASAGIRI_EGRESS_ICMP=on (Mac only).
+        if relays && egress_icmp_relay() {
+            vm.listen(asagiri_proto::EGRESS_ICMP_PORT, Box::new(super::ports::serve_egress_icmp))?;
+        }
         // SSH agent forwarding, for containers that mount /run/host-services/ssh-auth.sock.
         vm.listen(super::ports::SSH_AGENT_PORT, Box::new(super::ports::serve_ssh_agent))?;
+        // Per-container Apple Silicon GPU socket channel (`--gpus`, Kiri-356).
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        vm.listen(super::ports::GPU_BRIDGE_PORT, Box::new(super::ports::serve_gpu_bridge))?;
+        // A build step's `RUN --mount=type=ssh`: relayed to the agent the
+        // build's client hands over (buildssh.rs). Only while the native
+        // builder is turned on: no new listener by default.
+        if super::nativebuild::enabled(None) {
+            vm.listen(super::buildssh::BUILD_SSH_PORT, Box::new(super::buildssh::serve_step))?;
+        }
         // The engine's API, for containers that mount /var/run/docker.sock
         // (a Linux host's containers mount the daemon's socket itself).
         if cfg!(target_os = "macos") {
-            vm.listen(super::ports::ENGINE_API_PORT, Box::new(super::ports::serve_engine_api))?;
+            let engine = self.me.get().cloned().unwrap_or_default();
+            vm.listen(super::ports::ENGINE_API_PORT, Box::new(move |s| super::ports::serve_engine_api(s, engine.clone())))?;
+            // containerd's API, for containers that mount its socket: only
+            // while the containerd API setting is on (off by default).
+            if super::containerd_api_enabled() {
+                vm.listen(CONTAINERD_API_PORT, Box::new(super::containerd::adopt_engine_client))?;
+            }
         }
         // Container lookups the VM's gateway resolver fails, asked of the
         // Mac's own (VM only: a Linux host's agent asks the host's itself).
         if cfg!(target_os = "macos") {
             vm.listen(asagiri_proto::DNS_RELAY_PORT, Box::new(super::dns::serve_relay))?;
         }
-        // Everything else on the guest's disk belongs to containers that are gone.
-        let keep: Vec<String> = self.lock().containers.keys().cloned().collect();
-        vm.retain(&keep)?;
-        // And every unpacked layer no image or container uses. Skipped if
-        // the image list can't be read, rather than deleting everything.
-        match self.store.images() {
-            Ok(images) => {
-                let mut layers: std::collections::BTreeSet<String> = images.iter().flat_map(|i| i.layers.iter().map(|l| l.digest.clone())).collect();
-                layers.extend(self.lock().containers.values().flat_map(|c| c.layers.iter().cloned()));
-                vm.retain_layers(&layers.into_iter().collect::<Vec<_>>())?;
+        // The VM's own NAT subnet, which the host egress dialer must refuse
+        // (VM only). Without a lease yet the default subnet still covers it,
+        // and publishing a port learns it again. Skipped when shared NAT is
+        // disabled (no `VZNATNetworkDeviceAttachment` / `eth0`).
+        if cfg!(target_os = "macos") && shared_nat {
+            match vm.uplink() {
+                Ok((_ip, gateway)) => super::ports::set_vm_subnet(gateway, super::ports::VM_UPLINK_PREFIX),
+                Err(e) => crate::diag::debug!("VM uplink not known yet", error = e),
             }
-            Err(e) => crate::diag::warn!("kept every unpacked layer: images unreadable", error = e),
+        }
+        super::ports::sync_egress_routes(&vm, relays && egress_icmp_relay());
+        // Everything else on the guest's disk belongs to containers that are
+        // gone, unless the container list was damaged: then a container
+        // missing from it may still be someone's, and so may the layers only
+        // it uses (its image may have been removed since).
+        let keep = if self.adoption_done.load(std::sync::atomic::Ordering::Acquire) {
+            self.guest_keeps()
+        } else {
+            None
+        };
+        match &keep {
+            Some(keep) => vm.retain(keep)?,
+            None if !self.adoption_done.load(std::sync::atomic::Ordering::Acquire) => {
+                crate::diag::debug!("deferring node-agent Retain until keeper adoption finishes");
+            }
+            None => crate::diag::warn!("kept every container's files and layers: the container list was damaged"),
+        }
+        // Reconcile host `images.json` against the guest's `.store-id` and
+        // committed `LayerInventory` BEFORE `retain_layers` so lost guest disks
+        // drop unrecoverable images first and retained-layer pruning stays accurate.
+        let inv = vm.layer_inventory()?;
+        vm.seed_inventory(&inv);
+        let _ = self.reconcile_boot_inventory(vm.store_id(), &inv)?;
+        // And every unpacked layer no image or container uses. Skipped if
+        // the image list can't be read, rather than deleting everything, and
+        // while a damaged copy of it is kept: images cut from the list may
+        // still be someone's (Kiri-440).
+        let retained = self.retained_layers();
+        if let Some(layers) = &retained {
+            vm.retain_layers(layers)?;
+            if self.record_retained_layers(layers) > 0 {
+                self.mark_disk_dirty();
+            }
         }
         *self.memory_target.lock().unwrap_or_else(|e| e.into_inner()) =
             super::balloon::Balloon::new(ceiling, std::time::Instant::now());
+        *self.memory_status.lock().unwrap_or_else(|e| e.into_inner()) = BalloonStatusTracker::for_boot(balloon);
         self.sleeping.store(false, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut st = self.lock();
+            st.durable_unpacked.clear();
+            seed_durable_unpacked_map(&mut st.durable_unpacked, &inv, retained.as_deref());
+        }
         #[cfg(target_os = "macos")]
-        self.ensure_uplink(&vm);
+        if shared_nat || userspace_nat {
+            self.ensure_uplink(&vm);
+            if userspace_nat {
+                self.uplink.lock().unwrap_or_else(|e| e.into_inner())["nat"] = serde_json::json!("userspace");
+            }
+        } else {
+            *self.uplink.lock().unwrap_or_else(|e| e.into_inner()) = serde_json::json!({"mode": "host-egress"});
+        }
+        self.lock().vm_booted_at = Some(std::time::Instant::now());
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(vm.clone());
-        crate::diag::info!("VM booted", ms = t0.elapsed().as_millis(), cpus = cpus, memory_mib = ceiling >> 20);
+        #[cfg(target_os = "linux")]
+        {
+            let host_mem_mib = physical_memory() >> 20;
+            if crate::node::node_mode() {
+                crate::diag::info!("node agent ready", ms = t0.elapsed().as_millis(), cpus = cpus, memory_mib = host_mem_mib);
+            } else {
+                crate::diag::info!("host agent ready", ms = t0.elapsed().as_millis(), cpus = cpus, memory_mib = host_mem_mib);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        crate::diag::info!("VM booted", ms = t0.elapsed().as_millis(), cpus = cpus, memory_mib = ceiling >> 20, shared_nat = shared_nat);
         drop(waking);
         self.recover_vm();
         Ok(vm)
@@ -1100,15 +3726,227 @@ impl Engine {
         *self.uplink.lock().unwrap_or_else(|e| e.into_inner()) = status;
     }
 
+    /// Reconciles `Store` image state against the guest's persistent `.store-id`
+    /// and committed `LayerInventory`, logging warnings and emitting `"untag"`
+    /// then `"delete"` events for images whose evicted layers vanished.
+    fn reconcile_boot_inventory(
+        &self,
+        guest_store_id: &str,
+        inv: &[(String, String, u64)],
+    ) -> io::Result<asagiri_image::store::ReconcileReport> {
+        let report = self.store.reconcile_guest_layers_report(guest_store_id, inv)?;
+        if report.store_id_changed {
+            crate::diag::warn!(
+                "guest layer store ID changed (data.img or /var/lib/asagiri wiped or replaced); reconciling images",
+                guest_store_id = guest_store_id,
+                previous_store_id = report.previous_store_id.as_deref().unwrap_or(""),
+                removed = report.removed.len()
+            );
+        } else if !report.removed.is_empty() {
+            crate::diag::warn!(
+                "removed images whose unpacked guest layers were missing at boot",
+                removed = report.removed.len()
+            );
+        }
+        if !report.removed.is_empty() {
+            for img in &report.removed {
+                self.emit_image("untag", &img.config_digest, &img.name);
+            }
+            let remaining_configs: HashSet<String> = self
+                .store
+                .images()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|img| img.config_digest)
+                .collect();
+            let mut deleted_configs = HashSet::new();
+            for img in &report.removed {
+                if !remaining_configs.contains(&img.config_digest)
+                    && deleted_configs.insert(img.config_digest.clone())
+                {
+                    self.emit_image("delete", &img.config_digest, &img.name);
+                }
+            }
+        }
+        Ok(report)
+    }
+
     /// The VM if it is awake; never boots it.
     pub(super) fn awake(&self) -> Option<Arc<VmLink>> {
         self.link.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|vm| !vm.is_disconnected()).cloned()
     }
 
+    /// Allocates a fresh non-zero [`LinkId`] for a pod keeper.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn alloc_link_id(&self) -> LinkId {
+        LinkId(self.next_link_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Registers a pod keeper link under `id` so container-scoped calls route to it.
+    #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn register_keeper_link(&self, id: LinkId, link: Arc<super::keeperlink::KeeperLink>) {
+        debug_assert!(!id.is_agent());
+        self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(id, ContainerLink::Keeper(link));
+    }
+
+    /// Unregisters a pod keeper link when its pod stops.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn unregister_link(&self, id: LinkId) {
+        if !id.is_agent() {
+            self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        }
+    }
+
+    /// Registers a provider returning every CRI pod container's layer digests
+    /// (from `cri.json` and adopted keeper inventories, design.md K2 / R1).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn set_pod_layers_fn(&self, f: Box<dyn Fn() -> Vec<String> + Send + Sync>) {
+        *self.pod_layers_fn.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// Registers the handler invoked when a pod keeper link closes (Piece 3c-2c, K6).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn set_keeper_closed_fn(&self, f: Arc<dyn Fn(LinkId) + Send + Sync>) {
+        *self.on_keeper_closed.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// Marks node-mode keeper adoption complete, opening the `Retain` /
+    /// `RetainLayers` gate (Piece 3r-2, K13 / R6) and running deferred retention
+    /// if the node agent already booted early.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn finish_adoption(&self) {
+        self.adoption_done.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(vm) = self.awake() {
+            if let Some(keep) = self.guest_keeps() {
+                let _ = vm.retain(&keep);
+            }
+            if let Some(layers) = self.retained_layers()
+                && vm.retain_layers(&layers).is_ok() && self.record_retained_layers(&layers) > 0
+            {
+                self.mark_disk_dirty();
+            }
+        }
+    }
+
+    /// Translates unsolicited [`super::keeperlink::KeeperEvent`]s from keeper
+    /// `link_id` into engine events. On `Closed`, delegates to the registered
+    /// liveness-check / re-attach handler (Piece 3c-2c, K6) rather than blindly
+    /// marking containers exited.
+    #[cfg(unix)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn dispatch_keeper_event(&self, link_id: LinkId, ev: super::keeperlink::KeeperEvent<'_>) {
+        match ev {
+            super::keeperlink::KeeperEvent::Output { id, stream, data } => {
+                self.on_event(link_id, Event::Output { id, stream, data });
+            }
+            super::keeperlink::KeeperEvent::Exited { id, code, oom } => {
+                self.on_event(link_id, Event::Exited { id, code, oom });
+            }
+            super::keeperlink::KeeperEvent::InputConsumed { .. } => {}
+            super::keeperlink::KeeperEvent::Closed => {
+                // During node-mode SIGTERM detach, closing keeper links is
+                // intentional; containers stay running in their keepers and
+                // must NOT be marked exited in cri.json.
+                if SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let handler = self.on_keeper_closed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(cb) = handler {
+                    // Run on a dedicated short-lived thread so the KeeperLink I/O
+                    // thread never blocks on reconnect / cleanup.
+                    let _ = std::thread::Builder::new().name("asagiri-klink-closed".into()).spawn(move || {
+                        cb(link_id);
+                    });
+                } else {
+                    self.on_event(link_id, Event::Lost);
+                }
+            }
+        }
+    }
+
+    /// The link stored under `id`, even if already disconnected (for `is_lost`).
+    fn raw_link(&self, id: LinkId) -> Option<ContainerLink> {
+        if id.is_agent() {
+            self.link.lock().unwrap_or_else(|e| e.into_inner()).clone().map(ContainerLink::Vm)
+        } else {
+            self.links.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()
+        }
+    }
+
+    /// The link for `id`: boots the agent VM for [`LinkId::AGENT`], or returns
+    /// the registered pod-keeper link.
+    fn link_of(&self, id: LinkId) -> io::Result<ContainerLink> {
+        if id.is_agent() {
+            return self.vm().map(ContainerLink::Vm);
+        }
+        self.links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .filter(|l| !l.is_lost())
+            .cloned()
+            .ok_or_else(|| io::Error::other("the pod keeper stopped"))
+    }
+
+    /// The link for `id` if it is up; never boots the agent VM.
+    fn awake_link_of(&self, id: LinkId) -> Option<ContainerLink> {
+        if id.is_agent() {
+            return self.awake().map(ContainerLink::Vm);
+        }
+        self.links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .filter(|l| !l.is_disconnected())
+            .cloned()
+    }
+
+    fn container_link_id(&self, id: &str) -> LinkId {
+        self.lock().containers.get(id).map_or(LinkId::AGENT, |c| c.link)
+    }
+
+    fn proc_link_id(&self, id: &str) -> LinkId {
+        let st = self.lock();
+        if let Some(c) = st.containers.get(id) {
+            return c.link;
+        }
+        st.execs
+            .get(id)
+            .and_then(|e| st.containers.get(&e.container_id))
+            .map_or(LinkId::AGENT, |c| c.link)
+    }
+
+    fn container_link(&self, id: &str) -> io::Result<ContainerLink> {
+        self.link_of(self.container_link_id(id))
+    }
+
+    fn awake_container_link(&self, id: &str) -> Option<ContainerLink> {
+        self.awake_link_of(self.container_link_id(id))
+    }
+
+    fn proc_link(&self, id: &str) -> io::Result<ContainerLink> {
+        self.link_of(self.proc_link_id(id))
+    }
+
+    fn stop_running_per_link(&self, how: Stopping) -> Vec<String> {
+        let mut by_link: HashMap<LinkId, Vec<String>> = HashMap::new();
+        for (link, id) in self.each_all(|c| (c.status == Status::Running).then(|| (c.link, c.id.clone()))) {
+            by_link.entry(link).or_default().push(id);
+        }
+        let mut left = Vec::new();
+        for (link, ids) in by_link {
+            if let Some(vm) = self.awake_link_of(link) {
+                left.extend(self.stop_together(&vm, &ids, how));
+            }
+        }
+        left
+    }
+
     fn vm_restart_candidates(&self) -> Vec<String> {
         let st = self.lock();
         let mut ids: Vec<String> = st.containers.values().filter(|c| recover_after_vm_loss(c)).map(|c| c.id.clone()).collect();
-        ids.sort_by_key(|id| st.containers.get(id).is_some_and(|c| c.spec.network_mode.starts_with("container:") || !c.spec.links.is_empty()));
+        ids.sort_by_key(|id| st.containers.get(id).is_some_and(joins_others));
         ids
     }
 
@@ -1136,6 +3974,9 @@ impl Engine {
     }
 
     fn run_vm_recovery(&self) {
+        // VMs that did not boot in a row: each waits twice as long, from
+        // 1.6 s to a minute, as retry_held does when the daemon comes up.
+        let mut boot_failures = 0u32;
         loop {
             let mut st = self.lock();
             if self.is_stopped() || SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst)
@@ -1159,7 +4000,13 @@ impl Engine {
                 if SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped() {
                     break;
                 }
-                if let Err(e) = self.start_inner(&id, Start::VmRecovery) {
+                // As start_held: a Stop meanwhile waits for this one start,
+                // then stops it with the rest, and holds what is left.
+                let started = {
+                    let _power = self.power.lock().unwrap_or_else(|e| e.into_inner());
+                    self.start_inner(&id, Start::VmRecovery)
+                };
+                if let Err(e) = started {
                     failed = true;
                     if !matches!(&e, Error::Io(e) if e.kind() == io::ErrorKind::WouldBlock) {
                         crate::diag::warn!("container did not restart after VM stop", id = &id[..12], error = format!("{e:?}"));
@@ -1170,17 +4017,43 @@ impl Engine {
                 }
             }
             let mut st = self.lock();
-            // A boot failure waits for a later request. A new loss or a
-            // successful request-driven boot must leave this worker a retry.
+            // A new loss or a successful request-driven boot leaves this
+            // worker a retry (the generation moved on).
             if failed && st.vm_recovery_generation == generation {
+                if self.awake().is_none() {
+                    // No VM came up: try again later, not only on the next
+                    // request, or `always` containers stay down.
+                    boot_failures = boot_failures.saturating_add(1);
+                    st.vm_recovery_at = Some(std::time::Instant::now() + restart_backoff(boot_failures.saturating_add(3)));
+                    continue;
+                }
                 st.vm_recovery_running = false;
                 return;
+            }
+            if !failed {
+                boot_failures = 0;
             }
         }
     }
 
     pub fn touch(&self) {
         self.last_activity.store(now_secs(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Holds the VM awake during work that can outlast the idle timeout
+    /// without a running container, exec or build step (for example, a
+    /// native build between steps or a create waiting on the first layer
+    /// unpack). Dropping the hold counts as activity.
+    pub fn hold_awake(&self) -> AwakeHold<'_> {
+        self.awake_holds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.touch();
+        AwakeHold(self)
+    }
+
+    /// What keeps the VM awake however long it has been quiet: an explicit
+    /// hold, a build step or an attached USB device.
+    fn awake_needed(&self, st: &State) -> bool {
+        self.awake_holds.load(std::sync::atomic::Ordering::SeqCst) > 0 || !st.steps.is_empty() || usb_attached()
     }
 
     /// Powers the VM off after `ASAGIRI_IDLE_SECS` (default 60; 0 = never)
@@ -1200,82 +4073,167 @@ impl Engine {
             stdin: false,
             privileged: false,
             internal: true,
+            caps: None,
+            report: false,
         };
         let id = self.exec_create(key, config)?;
-        let (_, rx) = self.exec_start(&id)?;
+        let (_, rx) = match self.exec_start(&id) {
+            Ok(v) => v,
+            Err(e) => {
+                self.forget_exec(&id);
+                return Err(e);
+            }
+        };
         let mut out = Vec::new();
         for (_, data) in rx {
             out.extend_from_slice(&data);
         }
         let code = self.with_exec(&id, |e| e.exit_code.unwrap_or(-1)).unwrap_or(-1);
-        self.lock().execs.remove(&id);
+        self.forget_exec(&id);
         Ok((code, String::from_utf8_lossy(&out).into_owned()))
     }
 
     /// `asagiri k8s`: every LoadBalancer service gets its port on the Mac's
     /// localhost, as OrbStack and Docker Desktop do. k3s's service load
     /// balancer already serves the port on the node, so a forward to the
-    /// node container is all it takes. Checked every few seconds while the
-    /// cluster runs; forwards go when services or the cluster do.
+    /// node container is all it takes. Reconciled once on cluster start and
+    /// then driven by a single `kubectl get svc -A --watch-only` stream so an
+    /// idle cluster never spawns periodic `/bin/k3s` processes (#989).
     fn start_k8s_lb(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
         // `asagiri k8s set --lan on` puts them on every interface; a change rebinds them.
         let mut bound_on = String::new();
+        // Ports whose publish failed, so the warning comes once per port and
+        // reason rather than at every reconciliation, which still retries them.
+        let mut failed = HashMap::new();
         let _ = std::thread::Builder::new().name("asagiri-k8s-lb".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));
             let Some(engine) = me.upgrade() else { return };
-            let node = engine.lock().containers.values().find(|c| c.status == Status::Running && c.spec.labels.get("dev.asagiri.k8s").is_some()).map(|c| (c.id.clone(), c.ip));
+            let node = engine.lock().containers.values().find(|c| c.status == Status::Running && is_k8s_node(c)).map(|c| (c.id.clone(), c.ip));
             let Some((id, Some(ip))) = node else {
-                engine.k8s_lb.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                engine.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                if let Some((_, via)) = engine.k8s_routes.lock().unwrap_or_else(|e| e.into_inner()).take()
-                    && let Some(vm) = engine.awake()
-                {
-                    for (net, bits) in K8S_RANGES {
-                        let _ = vm.route(net, bits, via, false);
-                    }
-                }
+                failed.clear();
+                engine.clear_k8s_lb();
                 continue;
             };
-            engine.route_k8s(ip);
-            let query = r#"jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{range .spec.ports[*]}{.port}/{.protocol} {end}{end}"#;
-            let Ok((0, out)) = engine.exec_capture(&id, &["timeout", "-s", "KILL", "20", "kubectl", "get", "svc", "-A", "-o", query]) else { continue };
-            let wanted: Vec<(u16, String)> = out
-                .split_whitespace()
-                .filter_map(|p| {
-                    let (port, proto) = p.split_once('/')?;
-                    Some((port.parse().ok()?, proto.to_ascii_lowercase()))
-                })
-                .collect();
-            let Some(vm) = engine.awake() else { continue };
-            let host_ip = if crate::k8s::config().lan { "0.0.0.0" } else { "127.0.0.1" };
-            let mut lb = engine.k8s_lb.lock().unwrap_or_else(|e| e.into_inner());
-            if vm.is_disconnected() {
+            if !engine.reconcile_k8s_lb(&id, ip, &mut bound_on, &mut failed) {
                 continue;
             }
-            if bound_on != host_ip {
-                lb.clear();
-                bound_on = host_ip.to_owned();
+            let watch_cfg = ExecConfig {
+                console_size: None,
+                argv: ["kubectl", "get", "svc", "-A", "--watch-only", "--no-headers"].map(String::from).to_vec(),
+                env: Vec::new(),
+                cwd: "/".into(),
+                user: String::new(),
+                tty: false,
+                stdin: false,
+                privileged: false,
+                internal: true,
+                caps: None,
+                report: false,
+            };
+            let Ok(watch_id) = engine.exec_create(&id, watch_cfg) else { continue };
+            let Ok((_, rx)) = engine.exec_start(&watch_id) else {
+                engine.lock().execs.remove(&watch_id);
+                continue;
+            };
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(_) => {
+                        // Coalesce bursts of service updates into a single reconciliation.
+                        while rx.recv_timeout(Duration::from_millis(150)).is_ok() {}
+                        let Some(engine) = me.upgrade() else { return };
+                        let still_up = engine.lock().containers.get(&id).is_some_and(|c| c.status == Status::Running && c.ip == Some(ip));
+                        if !still_up {
+                            failed.clear();
+                            engine.clear_k8s_lb();
+                            break;
+                        }
+                        let _ = engine.reconcile_k8s_lb(&id, ip, &mut bound_on, &mut failed);
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        let Some(engine) = me.upgrade() else { return };
+                        let still_up = engine.lock().containers.get(&id).is_some_and(|c| c.status == Status::Running && c.ip == Some(ip));
+                        if !still_up {
+                            failed.clear();
+                            engine.clear_k8s_lb();
+                            break;
+                        }
+                        let want_ip = if crate::k8s::config().lan { "0.0.0.0" } else { "127.0.0.1" };
+                        if bound_on != want_ip {
+                            let _ = engine.reconcile_k8s_lb(&id, ip, &mut bound_on, &mut failed);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
             }
-            lb.retain(|k, _| wanted.contains(k));
-            for (port, proto) in wanted {
-                if lb.contains_key(&(port, proto.clone())) {
-                    continue;
-                }
-                let b = super::ports::Binding { container_port: port, proto: proto.clone(), host_ip: host_ip.into(), host_port: port };
-                match super::ports::start(vm.clone(), &format!("lb-{port}-{proto}"), &[b], ip) {
-                    Ok(fw) => {
-                        crate::diag::info!("Kubernetes service published", at = format!("{host_ip}:{port}/{proto}"));
-                        lb.insert((port, proto), fw);
-                    }
-                    #[cfg(target_os = "macos")]
-                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && host_ip == "127.0.0.1" && port < 1024 => {
-                        crate::diag::warn!("macOS denied the low localhost port; set the Kubernetes Service port to 1024 or higher and keep its targetPort", at = format!("{host_ip}:{port}/{proto}"), error = e);
-                    }
-                    Err(e) => crate::diag::warn!("Kubernetes service port not published", port = format!("{port}/{proto}"), error = e),
-                }
+            if let Some(engine) = me.upgrade() {
+                engine.lock().execs.remove(&watch_id);
+            } else {
+                return;
             }
         });
+    }
+
+    fn clear_k8s_lb(&self) {
+        self.k8s_lb.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if let Some((_, via)) = self.k8s_routes.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && let Some(vm) = self.awake()
+        {
+            for (net, bits) in K8S_RANGES {
+                let _ = vm.route(net, bits, via, false);
+            }
+        }
+    }
+
+    /// `failed` holds the ports whose publish failed, so each warning comes
+    /// once per port and reason (see `first_failure`); they are still retried.
+    fn reconcile_k8s_lb(&self, id: &str, ip: [u8; 4], bound_on: &mut String, failed: &mut HashMap<(u16, String), io::ErrorKind>) -> bool {
+        self.route_k8s(ip);
+        let query = r#"jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{range .spec.ports[*]}{.port}/{.protocol} {end}{end}"#;
+        let Ok((0, out)) = self.exec_capture(id, &["timeout", "-s", "KILL", "20", "kubectl", "get", "svc", "-A", "-o", query]) else {
+            return false;
+        };
+        let wanted: Vec<(u16, String)> = out
+            .split_whitespace()
+            .filter_map(|p| {
+                let (port, proto) = p.split_once('/')?;
+                Some((port.parse().ok()?, proto.to_ascii_lowercase()))
+            })
+            .collect();
+        let Some(vm) = self.awake() else { return false };
+        let host_ip = if crate::k8s::config().lan { "0.0.0.0" } else { "127.0.0.1" };
+        let mut lb = self.k8s_lb.lock().unwrap_or_else(|e| e.into_inner());
+        if vm.is_disconnected() {
+            return false;
+        }
+        if bound_on != host_ip {
+            lb.clear();
+            failed.clear();
+            *bound_on = host_ip.to_owned();
+        }
+        lb.retain(|k, _| wanted.contains(k));
+        failed.retain(|k, _| wanted.contains(k));
+        for (port, proto) in wanted {
+            if lb.contains_key(&(port, proto.clone())) {
+                continue;
+            }
+            let b = super::ports::Binding { container_port: port, proto: proto.clone(), host_ip: host_ip.into(), host_port: port };
+            match super::ports::start(vm.clone(), &format!("lb-{port}-{proto}"), &[b], ip, None) {
+                Ok(fw) => {
+                    crate::diag::info!("Kubernetes service published", at = format!("{host_ip}:{port}/{proto}"));
+                    failed.remove(&(port, proto.clone()));
+                    lb.insert((port, proto), fw);
+                }
+                Err(e) if !first_failure(failed, (port, proto.clone()), e.kind()) => {}
+                #[cfg(target_os = "macos")]
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && host_ip == "127.0.0.1" && port < 1024 => {
+                    crate::diag::warn!("macOS denied the low localhost port; set the Kubernetes Service port to 1024 or higher and keep its targetPort", at = format!("{host_ip}:{port}/{proto}"), error = e);
+                }
+                Err(e) => crate::diag::warn!("Kubernetes service port not published", port = format!("{port}/{proto}"), error = e),
+            }
+        }
+        true
     }
 
     /// Routes the cluster's pod and service ranges to the node, so the
@@ -1307,12 +4265,12 @@ impl Engine {
         if !in_k8s_ranges(ip) || port == 0 {
             return Err(Error::BadRequest("not an address in the Kubernetes cluster".into()));
         }
-        let node = self.lock().containers.values().find(|c| c.status == Status::Running && c.spec.labels.get("dev.asagiri.k8s").is_some()).and_then(|c| c.ip);
+        let node = self.lock().containers.values().find(|c| c.status == Status::Running && is_k8s_node(c)).and_then(|c| c.ip);
         let Some(node) = node else { return Err(Error::Conflict("Kubernetes isn't running".into())) };
         self.route_k8s(node);
         let vm = self.vm()?;
         let b = super::ports::Binding { container_port: port, proto: "tcp".into(), host_ip: "127.0.0.1".into(), host_port: 0 };
-        let fw = super::ports::start(vm.clone(), &format!("k8s-share-{port}"), &[b], ip)?;
+        let fw = super::ports::start(vm.clone(), &format!("k8s-share-{port}"), &[b], ip, None)?;
         let mac = fw.bound.first().map(|(_, _, p)| *p).unwrap_or(0);
         crate::diag::info!("Kubernetes address forwarded for sharing", to = format!("{}:{port}", std::net::Ipv4Addr::from(ip)), at = format!("127.0.0.1:{mac}"));
         let mut forwards = self.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner());
@@ -1330,6 +4288,11 @@ impl Engine {
     }
 
     fn start_sleeper(self: &Arc<Self>) {
+        // Idle sleep is disabled in Kubernetes node mode (design.md K12, Piece 3s-1).
+        #[cfg(target_os = "linux")]
+        if crate::node::node_mode() {
+            return;
+        }
         let idle: u64 = std::env::var("ASAGIRI_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
         if idle == 0 {
             return;
@@ -1368,7 +4331,7 @@ impl Engine {
             let (busy, parked) = {
                 let st = engine.lock();
                 let parked: Vec<String> = st.containers.values().filter(|c| c.status == Status::Running && c.paused && is_builder(c)).map(|c| c.id.clone()).collect();
-                let busy = st.image_preparations != 0 || st.containers.values().any(|c| c.status == Status::Running && !(c.paused && is_builder(c))) || st.execs.values().any(|e| e.running) || usb_attached();
+                let busy = st.image_preparations != 0 || st.containers.values().any(|c| c.status == Status::Running && !(c.paused && is_builder(c))) || st.execs.values().any(|e| e.running) || engine.awake_needed(&st);
                 (busy, parked)
             };
             let quiet = quiet_for >= idle;
@@ -1380,6 +4343,13 @@ impl Engine {
             for id in &parked {
                 if let Err(e) = engine.stop(id, Duration::from_secs(10)) {
                     crate::diag::warn!("paused BuildKit container did not stop", id = &id[..12], error = format!("{e:?}"));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if engine.is_disk_dirty() {
+                super::storage::auto_reclaim_on_idle(&engine);
+                if now_secs().saturating_sub(engine.last_activity.load(std::sync::atomic::Ordering::Relaxed)) < idle {
+                    continue;
                 }
             }
             if engine.sleep_if_idle(true) {
@@ -1396,7 +4366,7 @@ impl Engine {
             let st = self.lock();
             !st.containers.values().any(|c| c.status == Status::Running)
                 && (!idle_timer || (st.image_preparations == 0 && !st.execs.values().any(|e| e.running)))
-                && !usb_attached()
+                && !self.awake_needed(&st)
         };
         idle && retire()
     }
@@ -1407,10 +4377,17 @@ impl Engine {
         // when busy, which powers it off under whatever just started.
         self.when_idle(idle_timer, || {
             let Some(vm) = self.link.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+            if self.volume_list().iter().any(|v| v.options.is_empty())
+                && let Ok(Some(lines)) = vm.usage(Duration::from_secs(15))
+            {
+                self.cache_volume_sizes(None, super::ops::parse_volume_usage(&lines));
+            }
             self.sleeping.store(true, std::sync::atomic::Ordering::SeqCst);
             self.mem_available_kib.store(0, std::sync::atomic::Ordering::Relaxed);
             self.memory_used.store(0, std::sync::atomic::Ordering::Relaxed);
             self.memory_stall.store(0, std::sync::atomic::Ordering::Relaxed);
+            *self.last_shrink.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.memory_status.lock().unwrap_or_else(|e| e.into_inner()) = BalloonStatusTracker::asleep();
             vm.shutdown();
             // Let the guest flush its disk and power off before the VM is dropped.
             if let Err(e) = vm.retire() {
@@ -1445,6 +4422,8 @@ impl Engine {
         if let Some(f) = stopped_marker() {
             let _ = std::fs::remove_file(f);
         }
+        // Pick up any pool change saved while Asagiri was stopped before containers restart.
+        self.lock_networks().refresh_default_bridge();
         // What the daemon would have restarted when it came up, had Asagiri
         // not been stopped then. Off this thread: the caller boots the VM.
         if let Some(me) = self.me.get().and_then(Weak::upgrade) {
@@ -1524,7 +4503,7 @@ impl Engine {
             };
             let Ok(lifecycle) = self.lifecycle(&id) else { continue };
             let generation = *lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(e) = self.start_inner(&id, Start::DaemonRestart) {
+            if let Err(e) = self.start_inner(&id, Start::Held) {
                 // Stopped before it reached the VM: still held, as if not taken.
                 // A concurrent docker stop owns this same generation lock;
                 // never put back the restart that it has just canceled.
@@ -1567,8 +4546,20 @@ impl Engine {
         });
     }
 
+    /// Asagiri is stopped, parking the VM or shutting down: every one of
+    /// them is set before the running containers are signalled.
+    fn halting(&self) -> bool {
+        self.is_stopped() || self.parking.load(std::sync::atomic::Ordering::SeqCst) || SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Why the VM may not boot now: Asagiri stopped (STOPPED), or the daemon
+    /// shutting down (SHUTTING). Only a Stop says to press Start.
+    fn boot_refused(&self) -> Option<&'static str> {
+        boot_refusal(self.is_stopped(), SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// Stop every container, then let the VM sleep (it wakes on the next
@@ -1595,20 +4586,27 @@ impl Engine {
             held.sort_by_key(|id| st.containers.get(id).is_some_and(joins_others));
         }
         *self.held_restarts.lock().unwrap_or_else(|e| e.into_inner()) = held;
-        let running = self.each(|c| (c.status == Status::Running).then(|| c.id.clone()));
         // All at once, as for a daemon shutdown, each with its own stop
         // signal and timeout: seven `sleep 1d`s take one timeout, not seven.
-        if let Some(vm) = self.awake().filter(|_| !running.is_empty()) {
-            self.parking.store(true, std::sync::atomic::Ordering::SeqCst);
-            let left = self.stop_together(&vm, &running, Stopping::Engine);
-            self.parking.store(false, std::sync::atomic::Ordering::SeqCst);
-            if let Some(id) = left.first() {
-                return Err(Error::Io(io::Error::other(format!("cannot stop container: {}: it did not exit after SIGKILL", &id[..12]))));
-            }
+        self.parking.store(true, std::sync::atomic::Ordering::SeqCst);
+        let left = self.stop_running_per_link(Stopping::Engine);
+        self.parking.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(id) = left.first() {
+            return Err(Error::Io(io::Error::other(format!("cannot stop container: {}: it did not exit after SIGKILL", &id[..12]))));
         }
         // Passed-through USB devices go back to the Mac, as containers stop.
         detach_usb();
+        // Every container is stopped now: move the default bridge into the
+        // configured pool so `asagiri engine restart` and Stop -> Start apply it.
+        self.lock_networks().refresh_default_bridge();
         if self.sleep_if_idle(false) {
+            #[cfg(target_os = "linux")]
+            if crate::node::node_mode() {
+                crate::diag::info!("node agent stopped on request");
+            } else {
+                crate::diag::info!("VM stopped on request");
+            }
+            #[cfg(not(target_os = "linux"))]
             crate::diag::info!("VM stopped on request");
         }
         Ok(())
@@ -1629,12 +4627,37 @@ impl Engine {
         if cfg!(target_os = "linux") { max_cpus() } else { self.cpus() }
     }
 
+    /// Data disk capacity in GiB the VM has (or will boot with).
+    #[cfg(target_os = "macos")]
+    pub fn disk_gb(&self) -> u64 {
+        self.disk_gb.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Swap in MiB the VM has (or will boot with).
+    pub fn swap_mib(&self) -> u64 {
+        self.swap_mib.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the running macOS VM booted with `VZNATNetworkDeviceAttachment`.
+    #[allow(dead_code)]
+    pub fn shared_nat(&self) -> bool {
+        self.shared_nat.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the running macOS VM booted with nested virtualization (`/dev/kvm`).
+    pub fn nested_virtualization(&self) -> bool {
+        self.nested_virtualization.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The Mac folders and files that running containers bind-mount, as
-    /// the Mac keeps them (the guest sees them under /mnt/mac).
+    /// the Mac keeps them (the guest sees them under /mnt/mac). Excludes the
+    /// `asagiri-k8s` node container (`dev.asagiri.k8s`), which mounts `/Users` and
+    /// `/Volumes` whole for pod `hostPath` access and would otherwise attach a
+    /// 50 ms `FSEvents` stream across the entire Mac filesystem (#989).
     #[cfg(target_os = "macos")]
     pub fn mac_bind_sources(&self) -> std::collections::BTreeMap<String, u64> {
         let mut roots = std::collections::BTreeMap::<String, u64>::new();
-        for c in self.lock().containers.values().filter(|c| c.status == Status::Running) {
+        for c in self.lock().containers.values().filter(|c| watches_host_binds(c)) {
             for mount in &c.spec.mounts {
                 if let Some(path) = mount.split('\t').next().and_then(|p| p.strip_prefix("/mnt/mac")).filter(|p| p.starts_with('/')) {
                     roots.entry(path.to_owned()).and_modify(|id| *id = (*id).min(c.bind_start_event)).or_insert(c.bind_start_event);
@@ -1651,13 +4674,52 @@ impl Engine {
             .lock()
             .containers
             .values()
-            .filter(|c| c.status == Status::Running)
+            .filter(|c| watches_host_binds(c))
             .flat_map(|c| c.spec.mounts.iter())
             .filter_map(|m| {
                 let src = m.split('\t').next()?;
                 super::binds::is_wsl_drive_path(src, automount_root, true).then(|| src.to_owned())
             })
             .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// True when any running container (such as `asagiri-k8s`) bind-mounts paths
+    /// under `/mnt/mac` while excluded from FSEvents watching. While true, the
+    /// global `/mnt/mac` 15 s cache lease must stay off so unwatched mounts
+    /// remain on Apple's 1 s TTL (Kiri-1441).
+    #[cfg(target_os = "macos")]
+    pub fn has_unwatched_mac_binds(&self) -> bool {
+        self.lock()
+            .containers
+            .values()
+            .filter(|c| c.status == Status::Running && !watches_host_binds(c))
+            .any(|c| c.spec.mounts.iter().any(|m| m.split('\t').next().is_some_and(|s| crate::guest::mac_host_path(s).is_some())))
+    }
+
+    /// Active published port bindings across all running containers, for
+    /// `asagiri-win`'s Windows UDP and host-IP port forwarder (`/asagiri/win-ports`).
+    pub fn published_ports(&self) -> Vec<super::ports::PublishedPort> {
+        let st = self.lock();
+        let mut out = Vec::new();
+        for c in st.containers.values() {
+            if c.status != Status::Running {
+                continue;
+            }
+            let Some(fw) = &c.forwards else { continue };
+            for (b, host_ip, host_port) in &fw.bound {
+                // A port published with no address binds 0.0.0.0 inside WSL,
+                // but on Windows it stays on loopback: report it as asked
+                // ("") so asagiri-win can tell it from an explicit 0.0.0.0.
+                out.push(super::ports::PublishedPort {
+                    proto: b.proto.clone(),
+                    host_ip: if b.host_ip.is_empty() { String::new() } else { host_ip.clone() },
+                    host_port: *host_port,
+                });
+            }
+        }
         out.sort();
         out.dedup();
         out
@@ -1677,13 +4739,190 @@ impl Engine {
     }
 
     /// The VM's link while it runs, without waking it.
-    #[cfg(target_os = "macos")]
     pub fn awake_link(&self) -> Option<Arc<VmLink>> {
         self.awake()
     }
 
-    pub fn live_checkpoint(&self) -> bool {
-        self.awake().is_some_and(|vm| vm.live_checkpoint)
+    /// Snapshot of persisted + cached volume disk usage, TTL freshness, dirty
+    /// set, and generation counter.
+    pub(super) fn volume_sizes_snapshot(&self, ttl: Duration) -> VolumeSizesSnapshot {
+        let c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        VolumeSizesSnapshot {
+            generation: c.generation,
+            fresh_ttl: c.measured_at.is_some_and(|at| at.elapsed() < ttl),
+            sizes: c.sizes.clone(),
+            dirty: c.dirty.clone(),
+        }
+    }
+
+    /// Stores freshly measured volume sizes and persists `<state_dir>/volume-sizes.json`.
+    /// When `expected_gen` is `Some(g)`, skips writing if invalidated since `g`.
+    pub(super) fn cache_volume_sizes(&self, expected_gen: Option<u64>, du_volumes: HashMap<String, u64>) {
+        let volumes = self.volume_list();
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if expected_gen.is_some_and(|g| g != c.generation) {
+            return;
+        }
+        let mut next = HashMap::with_capacity(volumes.len());
+        for v in &volumes {
+            if v.options.is_empty() {
+                next.insert(v.name.clone(), du_volumes.get(&v.name).copied().unwrap_or(0));
+            }
+        }
+        c.measured_at = Some(std::time::Instant::now());
+        c.sizes = next;
+        c.dirty.clear();
+        c.save();
+    }
+
+    /// Initializes a newly created local volume's persisted size to `0` (unless
+    /// already measured) while bumping generation so an earlier in-flight scan
+    /// cannot clobber it.
+    fn record_new_volume(&self, v: &super::volumes::Volume) {
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.generation = c.generation.wrapping_add(1);
+        c.measured_at = None;
+        c.dirty.remove(&v.name);
+        if v.options.is_empty() {
+            c.sizes.entry(v.name.clone()).or_insert(0);
+            c.save();
+        }
+    }
+
+    /// Removes a deleted volume from the persisted size map and bumps generation.
+    fn forget_volume_size(&self, name: &str) {
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.generation = c.generation.wrapping_add(1);
+        c.measured_at = None;
+        c.dirty.remove(name);
+        if c.sizes.remove(name).is_some() {
+            c.save();
+        }
+    }
+
+    /// Marks mounted local volumes dirty when a container using them starts,
+    /// exits, is removed, or receives `docker cp` writes.
+    pub(super) fn mark_volumes_dirty<'a>(&self, names: impl IntoIterator<Item = &'a String>) {
+        let names: Vec<String> = names.into_iter().cloned().collect();
+        if names.is_empty() {
+            return;
+        }
+        let local_set: HashSet<String> = self
+            .volume_list()
+            .into_iter()
+            .filter(|v| v.options.is_empty())
+            .map(|v| v.name)
+            .collect();
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut any = false;
+        for name in names {
+            if local_set.contains(&name) {
+                c.dirty.insert(name);
+                any = true;
+            }
+        }
+        if any {
+            c.generation = c.generation.wrapping_add(1);
+            c.measured_at = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_volume_sizes_cache_at(&self, at: std::time::Instant, du_volumes: HashMap<String, u64>) {
+        let volumes = self.volume_list();
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = HashMap::with_capacity(volumes.len());
+        for v in &volumes {
+            if v.options.is_empty() {
+                next.insert(v.name.clone(), du_volumes.get(&v.name).copied().unwrap_or(0));
+            }
+        }
+        c.measured_at = Some(at);
+        c.sizes = next;
+        c.dirty.clear();
+        c.save();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_running_paused_for_test(&self, id: &str, paused: bool) {
+        let mut st = self.lock();
+        if let Some(c) = st.containers.get_mut(id) {
+            c.status = Status::Running;
+            c.paused = paused;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn exec_count_for_test(&self) -> usize {
+        self.lock().execs.len()
+    }
+
+    /// Queries `(in_use, capacity)` of the guest data disk while the VM is
+    /// awake without waking a sleeping VM.
+    #[cfg(target_os = "macos")]
+    pub fn disk_usage_if_awake(&self) -> Option<(u64, u64)> {
+        self.awake()?.disk_usage().ok()
+    }
+
+    /// Marks that guest storage deletions occurred so the next macOS idle cycle
+    /// can run an online `FITRIM` pass without waking a sleeping VM.
+    pub(crate) fn mark_disk_dirty(&self) {
+        self.disk_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Returns whether guest deletions are pending an idle `FITRIM` pass.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn is_disk_dirty(&self) -> bool {
+        self.disk_dirty.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Atomically takes and clears the pending idle-reclaim flag.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn take_disk_dirty(&self) -> bool {
+        self.disk_dirty.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether idle auto-reclaim must defer because containers, execs, holds,
+    /// or stop/shutdown transitions are active.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn idle_reclaim_blocked(&self) -> bool {
+        if self.halting() || self.sleeping.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        let st = self.lock();
+        st.containers.values().any(|c| c.status == Status::Running)
+            || st.execs.values().any(|e| e.running)
+            || self.awake_needed(&st)
+    }
+
+    /// Whether the VM is currently awake (or a test trim fixture is active).
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn has_awake_vm(&self) -> bool {
+        #[cfg(test)]
+        if self.trim_disk_fixture.get().is_some() {
+            return true;
+        }
+        self.awake_link().is_some()
+    }
+
+    /// Runs `TrimDisk` with a bounded RPC timeout only when the VM is already
+    /// awake, without taking `hold_awake()` or calling `touch()`.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn try_trim_disk_awake(&self, timeout: Duration) -> Option<io::Result<(u64, u64, u64)>> {
+        #[cfg(test)]
+        if let Some(fixture) = self.trim_disk_fixture.get() {
+            return Some(fixture(self, timeout));
+        }
+        let vm = self.awake_link()?;
+        Some(vm.trim_disk_timeout(timeout).map_err(|e| self.map_guest_rofs_io(e, false)))
+    }
+
+    /// Wakes the VM if asleep and runs an online `FITRIM` on the guest data
+    /// disk without stopping containers. Returns `(trimmed, in_use, capacity)`.
+    #[cfg(target_os = "macos")]
+    pub fn trim_disk(&self) -> io::Result<(u64, u64, u64)> {
+        let _awake = self.hold_awake();
+        self.vm()?.trim_disk().map_err(|e| self.map_guest_rofs_io(e, false))
     }
 
     /// Whether the VM is running right now.
@@ -1702,27 +4941,32 @@ impl Engine {
     /// Restores saved containers. Ones that were running when the daemon
     /// stopped are recorded as exited, as Docker does without live restore.
     fn load(&self) -> io::Result<()> {
-        let saved: Vec<Saved> = match std::fs::read(&self.records) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("cannot read container records {}: {e}; startup stopped before cleanup; the original index and container data are unchanged", self.records.display()),
-            ))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(io::Error::new(e.kind(), format!(
-                "cannot read container records {}: {e}; startup stopped before cleanup; container data are unchanged",
-                self.records.display(),
-            ))),
-        };
+        // Only a file that cannot be read at all stops the start; one that
+        // does not parse is kept as a copy and what can be read is loaded.
+        let records = read_records(&self.records).map_err(|e| io::Error::new(e.kind(), format!(
+            "cannot read container records {}: {e}; startup stopped before cleanup; container data are unchanged",
+            self.records.display(),
+        )))?;
+        let keep_everything = records.damage.any();
+        *self.records_damage.lock().unwrap_or_else(|e| e.into_inner()) = records.damage;
+        *self.pending_copy.lock().unwrap_or_else(|e| e.into_inner()) = records.pending_copy;
+        *self.on_disk.lock().unwrap_or_else(|e| e.into_inner()) = records.on_disk.filter(|_| keep_everything);
+        let saved = records.saved;
         let now = SystemTime::now();
         let mut restart = Vec::new();
         {
             let mut st = self.lock();
             for s in saved {
                 let was_running = s.status == Status::Running;
+                let network_ids = s.restored_network_ids(&self.lock_networks());
                 let mut c = Container {
                     #[cfg(target_os = "macos")]
                     bind_start_event: 0,
                     lifecycle: Arc::new(Mutex::new(0)),
+                    names_sync: Arc::default(),
+                    start_gate: Arc::default(),
+                    runtime_gpu: None,
+                    link: LinkId::AGENT,
                     id: s.id.clone(),
                     name: s.name,
                     layers: s.layers,
@@ -1730,15 +4974,13 @@ impl Engine {
                     status: if was_running { Status::Exited } else { s.status },
                     started: s.started_ns.map(from_ns),
                     finished: if was_running { Some(now) } else { s.finished_ns.map(from_ns) },
+                    network_ids,
                     exit_code: if was_running { 255 } else { s.exit_code },
                     start_error: s.start_error,
                     oom_killed: !was_running && s.oom_killed,
                     vm_stopped: was_running || s.vm_stopped,
                     stopped_by_user: s.stopped_by_user,
                     restart_count: s.restart_count,
-                    checkpoint_fence: s.checkpoint_fence,
-                    checkpoint_retired: s.checkpoint_retired,
-                    paused_checkpoint: None,
                     restart_pending: false,
                     exits: 0,
                     size: None,
@@ -1746,10 +4988,12 @@ impl Engine {
                 pid: 0,
                 forwards: None,
                 detached_ports: Vec::new(),
+                checkpoint: CheckpointHold { fence: s.checkpoint_fence, retired: s.checkpoint_retired, captured: None },
                 in_guest: false,
                 live: false,
                 early_input: Vec::new(),
                 early_close: false,
+                start_owed: false,
                 paused: false,
                 extra_ips: Vec::new(),
                 extra_ifs: Vec::new(),
@@ -1766,6 +5010,7 @@ impl Engine {
                     }
                     st.health.insert(c.id.clone(), HealthRun { health, epoch: 0, monitoring: false });
                 }
+                super::selinux::reserve_container_labels(&c.spec.process_label, &c.spec.mount_label);
                 if comes_back(&c) {
                     // Pending until it starts, also while held: a stop in the meantime cancels it.
                     c.restart_pending = true;
@@ -1774,7 +5019,10 @@ impl Engine {
                 st.containers.insert(s.id, c);
             }
             // Logs of containers that are gone (`--rm` ones are never saved).
-            if let Ok(dirs) = std::fs::read_dir(self.store.root().join("containers")) {
+            // Not while the list may be missing some (`keep_everything`).
+            if keep_everything {
+                crate::diag::warn!("kept every container's logs: the container list was damaged");
+            } else if let Ok(dirs) = std::fs::read_dir(self.store.root().join("containers")) {
                 for d in dirs.flatten() {
                     if !d.file_name().to_str().is_some_and(|n| st.containers.contains_key(n)) {
                         let _ = std::fs::remove_dir_all(d.path());
@@ -1819,65 +5067,166 @@ impl Engine {
     }
 
     fn save_records(&self) -> std::io::Result<()> {
+        // Taken before the snapshot, so saves land in the order their
+        // snapshots were taken: two saves racing could otherwise write an
+        // older snapshot last and undo a newer one.
         let _one_writer = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        let (json, fenced) = Self::encode_records(&self.lock())?;
-        self.write_records(&json, fenced)
+        let watching = self.records_replaceable()?;
+        let (json, fenced) = encode_records(&self.lock())?;
+        self.write_records(&json, watching, fenced)
     }
 
-    fn encode_records(st: &State) -> std::io::Result<(Vec<u8>, bool)> {
-        let saved: Vec<Saved> = st
-            .containers
-            .values()
-            .filter(|c| !c.spec.auto_remove)
-            .map(|c| Saved {
-                id: c.id.clone(),
-                name: c.name.clone(),
-                spec: c.spec.clone(),
-                layers: c.layers.clone(),
-                created_ns: ns(c.created),
-                status: c.status,
-                started_ns: c.started.map(ns),
-                finished_ns: c.finished.map(ns),
-                exit_code: c.exit_code,
-                start_error: c.start_error.clone(),
-                oom_killed: c.oom_killed,
-                vm_stopped: c.vm_stopped,
-                stopped_by_user: c.stopped_by_user,
-                restart_count: c.restart_count,
-                checkpoint_fence: c.checkpoint_fence.clone(),
-                checkpoint_retired: c.checkpoint_retired,
-                health: st.health.get(&c.id).map(|h| h.health.clone()),
-            })
-            .collect();
-        // Later background saves must preserve the durability of a successful fence.
-        let fenced = saved.iter().any(|c| c.checkpoint_fence.is_some());
-        Ok((serde_json::to_vec(&saved)?, fenced))
+    /// Keeps aside what a save must not lose, and says whether the list on
+    /// disk is watched for changes from outside. Called with the save lock
+    /// held, before the snapshot is taken.
+    fn records_replaceable(&self) -> std::io::Result<bool> {
+        if !self.keep_damaged_copy() {
+            return Err(std::io::Error::other("the damaged container list could not be kept aside, so it was not replaced"));
+        }
+        let watching = self.keeps_everything();
+        if watching && !self.keep_foreign_copy() {
+            return Err(std::io::Error::other("the container list was changed outside Asagiri and no copy of it could be kept, so it was not replaced"));
+        }
+        Ok(watching)
     }
 
-    // The caller holds the saving lock from snapshot through atomic replacement.
-    fn write_records(&self, json: &[u8], durable: bool) -> std::io::Result<()> {
-        use std::io::Write;
-        let tmp = self.records.with_extension("json.tmp");
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(json)?;
-        if durable { file.sync_all()?; }
-        std::fs::rename(tmp, &self.records)?;
-        if durable { std::fs::File::open(self.records.parent().expect("container records have a parent"))?.sync_all()?; }
+    /// Replaces `containers.json`. Called with the save lock held since
+    /// before the snapshot in `json` was taken. `durable`, for a checkpoint
+    /// fence, syncs it here and reports a failure to.
+    fn write_records(&self, json: &[u8], watching: bool, durable: bool) -> std::io::Result<()> {
+        use asagiri_image::jsonfile::{Durable, replace};
+        replace(&self.records, json, if durable { Durable::Now } else { Durable::Later })?;
+        if watching {
+            *self.on_disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint(json));
+        }
+        if durable {
+            // `replace` only logs a folder it could not sync.
+            return std::fs::File::open(self.records.parent().unwrap_or(Path::new(".")))?.sync_all();
+        }
+        // The file is complete and current now; making it durable (an fsync,
+        // about 5 ms on a Mac's disk) is left to the syncer, so container
+        // starts and stops never wait for the disk.
+        let syncer = self.syncer.lock().unwrap_or_else(|e| e.into_inner());
+        if syncer.as_ref().is_none_or(|tx| tx.send(()).is_err()) {
+            drop(syncer);
+            self.sync_records();
+        }
         Ok(())
     }
 
-    fn on_event(&self, ev: Event<'_>) {
+    /// Before a save replaces a damaged list no copy of which could be kept
+    /// at the start, keeps it now. False while it still cannot: the save
+    /// then writes nothing, as replacing the file would lose the list.
+    /// Called with the save lock held.
+    fn keep_damaged_copy(&self) -> bool {
+        let mut pending = self.pending_copy.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(bytes) = pending.as_ref() else { return true };
+        match asagiri_image::jsonfile::keep_copy(&self.records, bytes) {
+            Ok(copy) => {
+                crate::diag::warn!("kept a copy of the damaged container records", copy = copy.display());
+                let mut damage = self.records_damage.lock().unwrap_or_else(|e| e.into_inner());
+                damage.unsaved = None;
+                damage.copies.push(copy);
+                *self.on_disk.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint(bytes));
+                *pending = None;
+                true
+            }
+            Err(e) => {
+                self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).unsaved = Some(e.to_string());
+                crate::diag::error!("container records not saved: the damaged list they would replace could not be kept aside", file = self.records.display(), error = e);
+                false
+            }
+        }
+    }
+
+    /// While the list may be damaged, a `containers.json` this engine did
+    /// not write (a person put a list back while it ran) is kept as a copy
+    /// before the save replaces it, so its content is never lost and the
+    /// next start still keeps everything. Called with the save lock held.
+    /// False when it could not be kept: the save then writes nothing.
+    fn keep_foreign_copy(&self) -> bool {
+        let Ok(bytes) = std::fs::read(&self.records) else { return true };
+        let on_disk = self.on_disk.lock().unwrap_or_else(|e| e.into_inner());
+        if *on_disk == Some(fingerprint(&bytes)) {
+            return true;
+        }
+        match asagiri_image::jsonfile::keep_copy(&self.records, &bytes) {
+            Ok(copy) => {
+                crate::diag::warn!("the container list was changed outside Asagiri: kept it as a copy before saving", copy = copy.display());
+                self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).copies.push(copy);
+                true
+            }
+            Err(e) => {
+                crate::diag::error!("container records not saved: the list was changed outside Asagiri and no copy of it could be kept", file = self.records.display(), error = e);
+                false
+            }
+        }
+    }
+
+    /// Syncs `containers.json` to disk.
+    fn sync_records(&self) {
+        if let Err(e) = asagiri_image::jsonfile::sync(&self.records) {
+            crate::diag::error!("syncing containers to disk failed", error = e);
+        }
+    }
+
+    /// The thread that syncs `containers.json` after saves. It waits for a
+    /// quiet moment, `SYNC_QUIET` with no save, but no longer than
+    /// `SYNC_AT_MOST` while saves keep coming: on a Mac's disk a save made
+    /// while a sync runs waits for it, so syncing between saves of a burst
+    /// would slow every one of them. One sync covers every save made before
+    /// it starts. It ends when `shutdown` drops the sender (or the engine
+    /// goes), and `shutdown` then syncs one last time itself.
+    fn start_syncer(&self) {
+        const SYNC_QUIET: Duration = Duration::from_millis(100);
+        const SYNC_AT_MOST: Duration = Duration::from_secs(1);
+        let (tx, rx) = mpsc::channel::<()>();
+        let path = self.records.clone();
+        let syncs = self.syncer_syncs.clone();
+        let spawned = std::thread::Builder::new().name("asagiri-sync".into()).spawn(move || {
+            while rx.recv().is_ok() {
+                let first = std::time::Instant::now();
+                loop {
+                    let left = SYNC_AT_MOST.saturating_sub(first.elapsed());
+                    if left.is_zero() || !matches!(rx.recv_timeout(SYNC_QUIET.min(left)), Ok(())) {
+                        break;
+                    }
+                }
+                if let Err(e) = asagiri_image::jsonfile::sync(&path) {
+                    crate::diag::error!("syncing containers to disk failed", error = e);
+                }
+                syncs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        // Without the thread, save() syncs on the caller's thread.
+        if spawned.is_ok() {
+            *self.syncer.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        }
+    }
+
+    fn on_event(&self, link: LinkId, ev: Event<'_>) {
         match ev {
             Event::CheckpointRestored { id, previous_pid, pid } => {
-                if pid > 1 && previous_pid > 1
-                    && let Some(container) = self.lock().containers.get_mut(id)
-                    && container.status == Status::Running && container.in_guest && container.pid == previous_pid
+                if pid > 1
+                    && previous_pid > 1
+                    && let Some(c) = self.lock().containers.get_mut(id)
+                    && c.link == link
+                    && c.status == Status::Running
+                    && c.in_guest
+                    && c.pid == previous_pid
                 {
-                    container.pid = pid;
+                    c.pid = pid;
                 }
             }
             Event::Output { id, stream, data } => {
                 let mut st = self.lock();
+                if st.containers.get(id).is_some_and(|c| c.spec.owner.is_some()) {
+                    drop(st);
+                    if let Some(h) = self.owned_hooks.get() {
+                        h.output(id, stream, data);
+                    }
+                    return;
+                }
                 if let Some(c) = st.containers.get_mut(id) {
                     c.attached.retain(|tx| tx.send((stream, data.to_vec())).is_ok());
                     // Written outside the engine's lock; holding the log's
@@ -1886,113 +5235,200 @@ impl Engine {
                     let mut log = lock_log(&log);
                     drop(st);
                     log.append(stream, ns(SystemTime::now()), data);
-                } else if let Some(e) = st.execs.get_mut(id) {
-                    e.attached.retain(|tx| tx.send((stream, data.to_vec())).is_ok());
+                } else if let Some(cid) = st.execs.get(id).map(|e| e.container_id.clone()) {
+                    let owned = st.containers.get(&cid).is_some_and(|c| c.spec.owner.is_some());
+                    if owned {
+                        drop(st);
+                        if let Some(h) = self.owned_hooks.get() {
+                            h.output(id, stream, data);
+                        }
+                        return;
+                    }
+                    if let Some(e) = st.execs.get_mut(id) {
+                        e.attached.retain(|tx| tx.send((stream, data.to_vec())).is_ok());
+                    }
+                } else if let Some(tx) = st.steps.get(id) {
+                    let _ = tx.send(StepEvent::Output(stream, data.to_vec()));
                 }
             }
             Event::Exited { id, code, oom } => {
-                let mut st = self.lock();
-                if let Some(e) = st.execs.get_mut(id) {
-                    e.running = false;
-                    e.exit_code = Some(code);
-                    e.pid = 0;
-                    e.attached.clear();
-                    let (container, exec_id, internal) = (e.container_id.clone(), e.id.clone(), e.config.internal);
+                // Drop and unpublish `c.forwards` outside `self.state` BEFORE
+                // transitioning `c.status` to `Exited` or notifying
+                // `self.changed`, so a rapid `docker restart` / `stop && start`
+                // never binds against still-open sockets or has its new DNAT
+                // rules wiped by a delayed `Forwards::drop` -> `Unpublish`
+                // (#649). Loop in case a concurrent `start`/`connect`/
+                // `set_ports` installed forwards while the lock was released.
+                let (restart_in, persist, exited_name, actor, start_owed, remove, anon, removed_log, removed_blobs, removed_layers, touched_volumes) = loop {
+                    let mut st = self.lock();
+                    if let Some(tx) = st.steps.remove(id) {
+                        let _ = tx.send(StepEvent::Exited { code, oom });
+                        return;
+                    }
+                    if let Some(e) = st.execs.get_mut(id) {
+                        e.running = false;
+                        e.exit_code = Some(code);
+                        e.pid = 0;
+                        e.attached.clear();
+                        let (container, exec_id, internal) = (e.container_id.clone(), e.id.clone(), e.config.internal);
+                        let owner = st.containers.get(&container).and_then(|c| c.spec.owner.clone());
+                        drop(st);
+                        self.changed.notify_all();
+                        if let (Some(owner), Some(h)) = (owner, self.owned_hooks.get()) {
+                            h.exec_exited(&exec_id, &owner, code);
+                            return;
+                        }
+                        if !internal {
+                            self.emit_container("exec_die", &container, &[("execID", exec_id), ("exitCode", code.to_string())]);
+                        }
+                        return;
+                    }
+                    if let Some(closed_ports) = st.containers.get_mut(id).and_then(|c| c.forwards.take()) {
+                        drop(st);
+                        // Closing listeners joins their threads: never under the lock.
+                        drop(closed_ports);
+                        continue;
+                    }
+                    let mut restart_in = None;
+                    let mut persist = false;
+                    let exited_name = st.containers.get(id).map(|c| c.name.clone());
+                    let actor = st.containers.get(id).and_then(|c| container_attrs(c).map(|attrs| (c.spec.image.clone(), attrs, c.pid, c.spec.owner.clone())));
+                    // Exited before its start made it live: its `start` first.
+                    let start_owed = st.containers.get_mut(id).is_some_and(|c| std::mem::take(&mut c.start_owed));
+                    // Docker stops a container's healthcheck when it exits.
+                    if let Some(h) = st.health.get_mut(id) {
+                        close_monitor(h);
+                    }
+                    let mut touched_volumes = Vec::new();
+                    let remove = match st.containers.get_mut(id) {
+                        Some(c) => {
+                            touched_volumes = c.spec.volumes.iter().chain(&c.spec.anon_volumes).cloned().collect();
+                            c.status = Status::Exited;
+                            c.exit_code = code;
+                            c.pid = 0;
+                            c.oom_killed = oom;
+                            // Stopped by the daemon's shutdown, not by the app.
+                            c.vm_stopped = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst);
+                            c.exits += 1;
+                            c.in_guest = false;
+                            c.live = false;
+                            c.early_input.clear();
+                            c.early_close = false;
+                            if let Some(ip) = c.ip.take() {
+                                self.release_ip(&c.spec.network_mode, ip);
+                            }
+                            for (net, ip) in std::mem::take(&mut c.extra_ips) {
+                                self.release_ip(&net, ip);
+                            }
+                            c.detached_ports.clear();
+                            c.extra_ifs.clear();
+                            self.release_ip6s(c);
+                            c.paused = false;
+                            c.finished = Some(SystemTime::now());
+                            // Dropping the senders ends every attach stream.
+                            c.attached.clear();
+                            lock_log(&c.log).end_follow();
+                            persist = !c.spec.auto_remove;
+                            // Not for the engine's own stop (Stop, the VM's sleep on
+                            // request): Start brings those back.
+                            let engine_stop = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.parking.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped();
+                            let p = &c.spec.restart;
+                            if c.checkpoint.fence.is_none()
+                                && let Some(next) = restart_next_count(&p.name, p.max_retries, c.restart_count, code, c.stopped_by_user, c.spec.auto_remove, engine_stop)
+                            {
+                                let backoff = restart_backoff(c.restart_count);
+                                c.restart_count = next;
+                                c.restart_pending = true;
+                                restart_in = Some(backoff);
+                            }
+                            c.spec.auto_remove
+                        }
+                        None => false,
+                    };
+                    let mut anon = Vec::new();
+                    let mut removed_log = None;
+                    let mut removed_blobs = Vec::new();
+                    let mut removed_layers = Vec::new();
+                    if remove {
+                        if let Some(c) = st.containers.remove(id) {
+                            super::selinux::release_container_labels(&c.spec.process_label, &c.spec.mount_label);
+                            removed_layers = c.layers.clone();
+                            removed_blobs = std::iter::once(c.spec.image_id.clone()).chain(c.layers).collect();
+                            anon = c.spec.anon_volumes;
+                            removed_log = Some(c.log);
+                        }
+                        st.execs.retain(|_, e| e.container_id != id);
+                        note_removed(&mut st, id, code);
+                    } else if actor.is_some() {
+                        drop_unstarted_execs(&mut st.execs, id);
+                    }
                     drop(st);
-                    self.changed.notify_all();
-                    if !internal {
-                        self.emit_container("exec_die", &container, &[("execID", exec_id), ("exitCode", code.to_string())]);
-                    }
-                    return;
-                }
-                let mut restart_in = None;
-                let mut persist = false;
-                let mut closed_ports = None;
-                let exited_name = st.containers.get(id).map(|c| c.name.clone());
-                let actor = st.containers.get(id).and_then(|c| container_attrs(c).map(|attrs| (c.spec.image.clone(), attrs)));
-                // Docker stops a container's healthcheck when it exits.
-                if let Some(h) = st.health.get_mut(id) {
-                    close_monitor(h);
-                }
-                let remove = match st.containers.get_mut(id) {
-                    Some(c) => {
-                        c.status = Status::Exited;
-                        c.exit_code = code;
-                        c.pid = 0;
-                        c.oom_killed = oom;
-                        // Stopped by the daemon's shutdown, not by the app.
-                        c.vm_stopped = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst);
-                        c.exits += 1;
-                        c.in_guest = false;
-                        c.live = false;
-                        if let Some(ip) = c.ip.take() {
-                            self.release_ip(&c.spec.network_mode, ip);
-                        }
-                        for (net, ip) in std::mem::take(&mut c.extra_ips) {
-                            self.release_ip(&net, ip);
-                        }
-                        c.detached_ports.clear();
-                        c.extra_ifs.clear();
-                        self.release_ip6s(c);
-                        c.paused = false;
-                        c.paused_checkpoint = None;
-                        closed_ports = c.forwards.take();
-                        c.finished = Some(SystemTime::now());
-                        // Dropping the senders ends every attach stream.
-                        c.attached.clear();
-                        lock_log(&c.log).end_follow();
-                        persist = !c.spec.auto_remove;
-                        let p = &c.spec.restart;
-                        let wants = match p.name.as_str() {
-                            "always" | "unless-stopped" => !c.stopped_by_user,
-                            "on-failure" => code != 0 && !c.stopped_by_user && (p.max_retries == 0 || c.restart_count < p.max_retries),
-                            _ => false,
-                        };
-                        // Not for the engine's own stop (Stop, the VM's sleep on
-                        // request): Start brings those back.
-                        let engine_stop = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.parking.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped();
-                        if wants && !c.spec.auto_remove && !engine_stop && c.checkpoint_fence.is_none() {
-                            let backoff = restart_backoff(c.restart_count);
-                            c.restart_count = c.restart_count.saturating_add(1);
-                            c.restart_pending = true;
-                            restart_in = Some(backoff);
-                        }
-                        c.spec.auto_remove
-                    }
-                    None => false,
+                    break (restart_in, persist, exited_name, actor, start_owed, remove, anon, removed_log, removed_blobs, removed_layers, touched_volumes);
                 };
-                let mut anon = Vec::new();
-                let mut removed_log = None;
-                let mut removed_blobs = Vec::new();
-                if remove {
-                    if let Some(c) = st.containers.remove(id) {
-                        removed_blobs = std::iter::once(c.spec.image_id.clone()).chain(c.layers).collect();
-                        anon = c.spec.anon_volumes;
-                        removed_log = Some(c.log);
-                    }
-                    note_removed(&mut st, id, code);
-                }
-                drop(st);
+                // Relieve the balloon and log the exit outside `self.state` so
+                // neither `memory_target`, `link` nor `stopping_ops` is ever
+                // nested under it, and before the exit is reported to waiters.
                 if let Some(name) = exited_name {
                     self.log_exit(id, &name, code, oom);
                 } else {
                     self.clear_stopping_op(id);
                 }
                 self.release_image_blobs(&removed_blobs);
-                if let Some((image, attrs)) = actor {
-                    self.emit_container_with("die", id, &image, attrs.clone(), &[("exitCode", code.to_string())]);
+                let owner = actor.as_ref().and_then(|a| a.3.clone());
+                if let (Some(owner), Some(h)) = (&owner, self.owned_hooks.get()) {
+                    h.exited(id, owner, code, oom);
+                }
+                if let Some((image, attrs, pid, _)) = actor.filter(|_| owner.is_none()) {
+                    if start_owed {
+                        self.emit_container_with("start", id, &image, attrs.clone(), &[], pid);
+                    }
+                    if oom {
+                        self.emit_container_with("oom", id, &image, attrs.clone(), &[], pid);
+                    }
+                    self.emit_container_with("die", id, &image, attrs.clone(), &[("exitCode", code.to_string())], pid);
                     if remove {
-                        self.emit_container_with("destroy", id, &image, attrs, &[]);
+                        self.mark_disk_dirty();
+                        self.emit_container_with("destroy", id, &image, attrs, &[], 0);
                     }
                 }
-                // Closing listeners joins their threads: never under the lock.
-                drop(closed_ports);
                 if let Some(log) = removed_log {
                     lock_log(&log).remove();
                 }
-                // `--rm` takes the container's anonymous volumes with it.
-                for v in anon {
-                    let _ = self.volume_remove(&v, false);
+                // `--rm` takes the container's anonymous volumes with it,
+                // except one another container still uses (or may use: the
+                // container list may be missing some): gone from the list
+                // now, their data off this thread (the VM's reader), since
+                // that asks the VM, and vm() waits for this reader when the
+                // VM was just lost.
+                let forgotten: Vec<String> = anon.into_iter()
+                    .filter(|v| !self.keeps_everything() && self.volume_users(v).is_empty() && self.forget_volume(v))
+                    .collect();
+                self.mark_volumes_dirty(&touched_volumes);
+                if !forgotten.is_empty() && let Some(me) = self.me.get().and_then(Weak::upgrade) {
+                    let _ = std::thread::Builder::new().name("asagiri-volume-rm".into()).spawn(move || {
+                        if let Ok(vm) = me.vm() {
+                            let mut removed_any = false;
+                            for v in forgotten {
+                                if vm.remove_volume(&v).is_ok() {
+                                    removed_any = true;
+                                }
+                            }
+                            if removed_any {
+                                me.mark_disk_dirty();
+                            }
+                        }
+                    });
+                }
+                // If this `--rm` container was the last holder of layers from
+                // an overwritten image, prune them off the reader thread (Kiri-722).
+                if !removed_layers.is_empty()
+                    && self.has_unlisted_layer(&removed_layers)
+                    && let Some(me) = self.me.get().and_then(Weak::upgrade)
+                {
+                    let _ = std::thread::Builder::new().name("asagiri-layer-gc".into()).spawn(move || {
+                        me.prune_layers();
+                        let _ = me.prune_blobs();
+                    });
                 }
                 self.changed.notify_all();
                 if persist {
@@ -2008,22 +5444,67 @@ impl Engine {
                         // there cancels it.
                         let still_wanted = !me.is_stopped() && me.lock().containers.get(&id).is_some_and(|c| c.status == Status::Exited && !c.stopped_by_user);
                         if still_wanted {
-                            if let Err(e) = me.start_inner(&id, Start::Restart) {
-                                crate::diag::warn!("container did not restart", id = &id[..12], error = format!("{e:?}"));
+                            match me.start_inner(&id, Start::Restart) {
+                                // Asagiri is stopping: still pending, Start brings it back.
+                                Err(Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                                Err(e) => crate::diag::warn!("container did not restart", id = &id[..12], error = format!("{e:?}")),
+                                Ok(()) => {}
                             }
                         }
                     });
                 }
             }
             Event::Pressure { mem_available_kib, mem_stall } => {
-                self.mem_available_kib.store(mem_available_kib, std::sync::atomic::Ordering::Relaxed);
-                self.memory_stall.store(mem_stall, std::sync::atomic::Ordering::Relaxed);
-                self.grow_memory();
+                if link.is_agent() {
+                    self.mem_available_kib.store(mem_available_kib, std::sync::atomic::Ordering::Relaxed);
+                    self.memory_stall.store(mem_stall, std::sync::atomic::Ordering::Relaxed);
+                    // The PSI trigger (`some 50ms/500ms`) also fires while a
+                    // container's own limit or the balloon's shrink reclaims page
+                    // cache, with plenty of memory free. Growing then pins the
+                    // target at the ceiling and restarts the quiet period, so the
+                    // balloon never settles (Kiri-1319). Only a stall with
+                    // MemAvailable under the headroom, and that is not the
+                    // balloon's own reclaim, means the guest is short.
+                    let avail = mem_available_kib.saturating_mul(1024);
+                    if pressure_is_shortage(self.ceiling(), avail, mem_stall, self.settling_after_shrink()) {
+                        self.grow_memory();
+                    }
+                }
             }
             Event::Lost => {
+                let is_agent = link.is_agent();
+                let loss_reason = if is_agent {
+                    self.link.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|vm| vm.loss_reason())
+                } else {
+                    self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(&link);
+                    None
+                };
+                let end = if is_agent {
+                    vm_end(self.sleeping.load(std::sync::atomic::Ordering::SeqCst), SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst))
+                } else {
+                    VmEnd::Crashed
+                };
+                let crashed = end == VmEnd::Crashed;
                 let mut st = self.lock();
+                let s = &mut *st;
+                if is_agent {
+                    // A step waiting on the VM hears it went: its channel closes.
+                    s.steps.clear();
+                }
                 let mut closed = Vec::new();
-                for c in st.containers.values_mut() {
+                let mut owned_lost = Vec::new();
+                let mut affected = HashSet::new();
+                let mut auto_remove_ids = Vec::new();
+                let mut auto_removed_events = Vec::new();
+                let mut save = false;
+                for c in s.containers.values_mut().filter(|c| c.link == link) {
+                    affected.insert(c.id.clone());
+                    if !c.spec.auto_remove && c.spec.owner.is_none() {
+                        save = true;
+                    }
+                    if let Some(o) = c.spec.owner.as_ref().filter(|_| c.status == Status::Running) {
+                        owned_lost.push((c.id.clone(), o.clone()));
+                    }
                     closed.extend(c.forwards.take());
                     if let Some(ip) = c.ip.take() {
                         self.release_ip(&c.spec.network_mode, ip);
@@ -2035,71 +5516,236 @@ impl Engine {
                     c.extra_ifs.clear();
                     self.release_ip6s(c);
                     c.paused = false;
-                    c.paused_checkpoint = None;
+                    let pid = c.pid;
                     c.pid = 0;
                     if c.status == Status::Running {
+                        let start_owed = std::mem::take(&mut c.start_owed);
                         c.status = Status::Exited;
                         c.exits += 1;
+                        c.live = false;
+                        c.early_input.clear();
+                        c.early_close = false;
                         c.exit_code = 255;
                         c.vm_stopped = true;
                         c.finished = Some(SystemTime::now());
                         c.attached.clear();
                         lock_log(&c.log).end_follow();
+                        if c.spec.auto_remove {
+                            // `--rm` containers must be removed on agent/VM loss just
+                            // like on `Event::Exited`, or `docker run --rm`'s
+                            // `POST /wait?condition=removed` hangs forever (Kiri-1444).
+                            auto_remove_ids.push(c.id.clone());
+                            if c.spec.owner.is_none()
+                                && let Some(attrs) = container_attrs(c)
+                            {
+                                auto_removed_events.push((c.id.clone(), c.spec.image.clone(), attrs, pid, start_owed));
+                            }
+                        } else if is_agent && crashed && comes_back(c) {
+                            // A crash, not a stop: what the restart policy keeps
+                            // running comes back once a new VM is up. A `docker
+                            // stop` meanwhile takes this away (mark_stopped).
+                            c.restart_pending = true;
+                        }
                     }
-                    if recover_after_vm_loss(c) {
+                    if is_agent && crashed && recover_after_vm_loss(c) {
                         c.restart_count = c.restart_count.saturating_add(1);
                     }
                 }
-                let delay = st.containers.values().filter(|c| recover_after_vm_loss(c))
-                    .map(|c| restart_backoff(c.restart_count.saturating_sub(1))).max();
-                st.vm_recovery_at = delay.map(|delay| std::time::Instant::now() + delay);
-                for e in st.execs.values_mut() {
-                    if e.running {
-                        e.exit_code = Some(255);
+                let mut removed_logs = Vec::new();
+                let mut removed_anon = Vec::new();
+                let mut removed_blobs = Vec::new();
+                let mut touched_volumes = Vec::new();
+                for id in &auto_remove_ids {
+                    if let Some(c) = s.containers.remove(id) {
+                        super::selinux::release_container_labels(&c.spec.process_label, &c.spec.mount_label);
+                        removed_blobs.extend(std::iter::once(c.spec.image_id.clone()).chain(c.layers.iter().cloned()));
+                        touched_volumes.extend(c.spec.volumes);
+                        touched_volumes.extend(c.spec.anon_volumes.iter().cloned());
+                        removed_anon.extend(c.spec.anon_volumes);
+                        removed_logs.push(c.log);
                     }
-                    e.running = false;
-                    e.attached.clear();
+                    s.execs.retain(|_, e| e.container_id != *id);
+                    note_removed(s, id, 255);
                 }
-                for h in st.health.values_mut() {
-                    close_monitor(h);
+                if is_agent {
+                    if crashed {
+                        if s.vm_booted_at.is_some_and(|at| at.elapsed() >= VM_STABLE) {
+                            s.vm_crashes = 0;
+                        }
+                        s.vm_crashes = s.vm_crashes.saturating_add(1);
+                    }
+                    s.vm_booted_at = None;
+                    s.durable_unpacked.clear();
+                    let delay = restart_backoff(s.vm_crashes.saturating_sub(1));
+                    s.vm_recovery_at = s.containers.values().any(recover_after_vm_loss).then(|| std::time::Instant::now() + delay);
                 }
+                let containers = &s.containers;
+                let on_lost = |cid: &str| affected.contains(cid) || (is_agent && !containers.contains_key(cid));
+                s.execs.retain(|_, e| !on_lost(&e.container_id) || e.running || e.exit_code.is_some());
+                for e in s.execs.values_mut() {
+                    if on_lost(&e.container_id) {
+                        e.end_with_vm();
+                    }
+                }
+                for (cid, h) in &mut s.health {
+                    if affected.contains(cid) {
+                        close_monitor(h);
+                    }
+                }
+                let surviving_other: HashSet<String> = if is_agent {
+                    s.containers.values().filter(|c| !c.link.is_agent()).map(|c| c.id.clone()).collect()
+                } else {
+                    HashSet::new()
+                };
                 drop(st);
                 drop(closed);
-                self.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                self.k8s_lb.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                self.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                self.k8s_routes.lock().unwrap_or_else(|e| e.into_inner()).take();
-                *self.uplink.lock().unwrap_or_else(|e| e.into_inner()) = serde_json::Value::Null;
+                for (id, image, attrs, pid, start_owed) in auto_removed_events {
+                    if start_owed {
+                        self.emit_container_with("start", &id, &image, attrs.clone(), &[], pid);
+                    }
+                    self.emit_container_with("die", &id, &image, attrs.clone(), &[("exitCode", "255".to_owned())], pid);
+                    self.emit_container_with("destroy", &id, &image, attrs, &[], 0);
+                }
+                for log in removed_logs {
+                    lock_log(&log).remove();
+                }
+                self.release_image_blobs(&removed_blobs);
+                if !removed_anon.is_empty() {
+                    for v in self.unshared(removed_anon) {
+                        self.forget_volume(&v);
+                    }
+                }
+                if !touched_volumes.is_empty() {
+                    self.mark_volumes_dirty(&touched_volumes);
+                }
+                if !auto_remove_ids.is_empty() {
+                    self.mark_disk_dirty();
+                }
+                if let Some(h) = self.owned_hooks.get() {
+                    for (id, o) in &owned_lost {
+                        h.exited(id, o, 255, false);
+                    }
+                }
+                {
+                    let mut ops = self.stopping_ops.lock().unwrap_or_else(|e| e.into_inner());
+                    if is_agent {
+                        ops.retain(|id, _| surviving_other.contains(id));
+                    } else {
+                        for id in &affected {
+                            ops.remove(id);
+                        }
+                    }
+                }
+                if is_agent {
+                    self.k8s_lb.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    self.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    self.k8s_routes.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    *self.uplink.lock().unwrap_or_else(|e| e.into_inner()) = serde_json::Value::Null;
+                    self.memory_used.store(0, std::sync::atomic::Ordering::Relaxed);
+                    self.mem_available_kib.store(0, std::sync::atomic::Ordering::Relaxed);
+                    self.memory_stall.store(0, std::sync::atomic::Ordering::Relaxed);
+                    *self.last_shrink.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    *self.memory_status.lock().unwrap_or_else(|e| e.into_inner()) = BalloonStatusTracker::asleep();
+                    super::ports::set_shared_nat_active(None);
+                    super::ports::set_userspace_nat_active(None);
+                }
                 self.changed.notify_all();
-                match vm_end(self.sleeping.load(std::sync::atomic::Ordering::SeqCst), SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst)) {
-                    // sleep_if_idle says why it slept.
-                    VmEnd::Slept => {}
-                    // The daemon's own shutdown (`systemctl stop asagiri`, quitting Asagiri): asked for.
-                    VmEnd::ShutDown => {
-                        self.save();
-                        crate::diag::info!("the VM stopped");
+                if is_agent {
+                    match end {
+                        // sleep_if_idle says why it slept.
+                        VmEnd::Slept => {}
+                        // The daemon's own shutdown (`systemctl stop asagiri`, quitting Asagiri): asked for.
+                        VmEnd::ShutDown => {
+                            self.save();
+                            #[cfg(target_os = "linux")]
+                            if crate::node::node_mode() {
+                                crate::diag::info!("the node agent stopped");
+                            } else {
+                                crate::diag::info!("the host agent stopped");
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            crate::diag::info!("the VM stopped");
+                        }
+                        VmEnd::Crashed => {
+                            self.save();
+                            let reason = loss_reason.as_deref().unwrap_or("unknown");
+                            #[cfg(target_os = "linux")]
+                            if crate::node::node_mode() {
+                                crate::diag::error!(
+                                    "the node agent stopped unexpectedly",
+                                    reason = reason,
+                                    console = crate::diag::console::path().map(|p| p.display().to_string()).unwrap_or_default()
+                                );
+                            } else {
+                                crate::diag::error!(
+                                    "the host agent stopped unexpectedly",
+                                    reason = reason,
+                                    console = crate::diag::console::path().map(|p| p.display().to_string()).unwrap_or_default()
+                                );
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            crate::diag::error!(
+                                "the VM stopped unexpectedly",
+                                reason = reason,
+                                console = crate::diag::console::path().map(|p| p.display().to_string()).unwrap_or_default()
+                            );
+                            // vm() releases this dead link after the reader has
+                            // finished exit accounting. Never wait for it here.
+                            self.recover_vm();
+                        }
                     }
-                    VmEnd::Crashed => {
+                } else {
+                    if save {
                         self.save();
-                        crate::diag::error!("the VM stopped unexpectedly", console = crate::diag::console::path().map(|p| p.display().to_string()).unwrap_or_default());
-                        // vm() releases this dead link after the reader has
-                        // finished exit accounting. Never wait for it here.
-                        self.recover_vm();
                     }
+                    crate::diag::warn!("a pod keeper stopped", link = link.0, containers = affected.len());
                 }
             }
         }
     }
 
-    /// Every second: read what the guest holds and, on the Mac, give it that
-    /// plus headroom through the balloon, the rest back to macOS. Pressure
-    /// events grow it at once in between. On a Linux host there is no
-    /// balloon and nothing to give back: the reading is all, and it takes in
-    /// this process too, which runs beside the containers there.
-    fn start_balloon(self: &Arc<Self>) {
-        if std::env::var_os("ASAGIRI_NO_BALLOON").is_some() {
-            return;
+    fn balloon_enabled(&self) -> bool {
+        self.balloon_enabled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn active_containers(&self) -> usize {
+        self.lock().containers.values().filter(|c| c.status == Status::Running).count()
+    }
+
+    /// Records a balloon target in `memory_status` (filling in the balloon
+    /// size and `Committed_AS` an event lacks from the last ones known) and
+    /// returns the event when it is worth a log line.
+    fn update_balloon_log(&self, mut ev: BalloonLogEvent, now: std::time::Instant) -> Option<BalloonLogEvent> {
+        let mut status = self.memory_status.lock().unwrap_or_else(|e| e.into_inner());
+        if ev.balloon.is_some() {
+            status.balloon_bytes = ev.balloon;
+        } else {
+            ev.balloon = Some(status.balloon_bytes.unwrap_or_else(|| ev.ceiling.saturating_sub(ev.target)));
         }
+        if ev.committed.is_some() {
+            status.committed_bytes = ev.committed;
+        } else {
+            ev.committed = status.committed_bytes;
+        }
+        status.reason = Some(ev.reason);
+        if should_log_balloon(status.last_log, ev.reason, ev.target, now) {
+            status.last_log = Some(BalloonLogSnapshot { reason: ev.reason, target: ev.target, at: now });
+            Some(ev)
+        } else {
+            None
+        }
+    }
+
+    /// Every second: read what the guest holds and, on the Mac (unless
+    /// ballooning is disabled via `vm.json`'s `"balloon": false` or
+    /// `ASAGIRI_NO_BALLOON`), give it that plus headroom through the
+    /// balloon, the rest back to macOS. Even when ballooning is disabled,
+    /// stats polling keeps updating `memory_used`, `mem_available_kib`,
+    /// `memory_stall` and `oom_kills`. Pressure events grow it at once in
+    /// between. On a Linux host there is no balloon and nothing to give
+    /// back: the reading is all, and it takes in this process too, which
+    /// runs beside the containers there.
+    fn start_balloon(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("asagiri-balloon".into()).spawn(move || {
             loop {
@@ -2107,6 +5753,8 @@ impl Engine {
                 let Some(engine) = me.upgrade() else { return };
                 let Some(vm) = engine.awake() else { continue };
                 let Ok(stats) = vm.stats() else { continue };
+                // Taken before `memory_target`, as `grow_memory` does.
+                let active_containers = engine.active_containers();
                 let mut target = engine.memory_target.lock().unwrap_or_else(|e| e.into_inner());
                 let ceiling = engine.ceiling();
                 let used = if stats.mem_used_kib > 0 {
@@ -2129,28 +5777,107 @@ impl Engine {
                 engine.memory_used.store(used, std::sync::atomic::Ordering::Relaxed);
                 engine.memory_stall.store(stats.mem_stall, std::sync::atomic::Ordering::Relaxed);
                 engine.oom_kills.store(stats.oom_kills, std::sync::atomic::Ordering::Relaxed);
+                let committed = stats.mem_committed_kib.map(|k| k.saturating_mul(1024));
                 if !cfg!(target_os = "macos") {
+                    let mut status = engine.memory_status.lock().unwrap_or_else(|e| e.into_inner());
+                    status.balloon_bytes = None;
+                    status.committed_bytes = committed;
+                    status.reason = None;
                     continue;
                 }
-                let working_set = super::balloon::working_set_target(
-                    stats.mem_working_set_kib, stats.mem_total_kib, ceiling,
+                let live_balloon = stats.mem_balloon_kib.map(|k| k.saturating_mul(1024));
+                let avail = stats.mem_available_kib.saturating_mul(1024);
+                let now = std::time::Instant::now();
+                let prev_target = target.target;
+                let reason = if engine.balloon_enabled() {
+                    // Unfaulted `Committed_AS` (Go, V8 and JVM arenas, thread
+                    // stacks) sits inside MemAvailable: it is no second floor
+                    // above the working set and its headroom (Kiri-1148).
+                    let working_set = super::balloon::working_set_target(stats.mem_working_set_kib, stats.mem_total_kib, ceiling);
+                    match target.sample(used, working_set, stats.mem_refaults, stats.mem_stall, stats.oom_kills, ceiling, now) {
+                        Some(next) => {
+                            vm.set_memory_target(next);
+                            if next > prev_target { BalloonReason::DemandGrowth } else { BalloonReason::Reclaim }
+                        }
+                        None if target.target >= ceiling => BalloonReason::Ceiling,
+                        None => BalloonReason::LiveUsage,
+                    }
+                } else {
+                    BalloonReason::Disabled
+                };
+                let final_target = target.target;
+                let log_event = engine.update_balloon_log(
+                    BalloonLogEvent {
+                        reason,
+                        prev_target,
+                        target: final_target,
+                        ceiling,
+                        balloon: Some(live_balloon.unwrap_or_else(|| ceiling.saturating_sub(final_target))),
+                        used,
+                        avail,
+                        committed,
+                        active_containers,
+                    },
+                    now,
                 );
-                if let Some(next) = target.sample(used, working_set,
-                    stats.mem_refaults, stats.mem_stall, stats.oom_kills, ceiling, std::time::Instant::now())
-                {
-                    vm.set_memory_target(next);
+                drop(target);
+                // A shrink step arms the settle window (`SHRINK_SETTLE`).
+                if final_target < prev_target {
+                    *engine.last_shrink.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+                }
+                if let Some(ev) = log_event {
+                    emit_balloon_log(ev);
                 }
             }
         });
     }
 
+    /// Whether the balloon shrank so recently that a PSI stall is more likely
+    /// the shrink's own reclaim than a shortage (`SHRINK_SETTLE`).
+    fn settling_after_shrink(&self) -> bool {
+        self.last_shrink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at.elapsed() < SHRINK_SETTLE)
+    }
+
     fn grow_memory(&self) {
+        if !cfg!(target_os = "macos") || !self.balloon_enabled() {
+            return;
+        }
+        // Take `link` and `active_containers` before `memory_target`, matching `start_balloon`.
         let vm = self.awake();
-        let mut target = self.memory_target.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(next) = target.pressure(self.ceiling(), std::time::Instant::now()) {
-            if let Some(vm) = vm {
-                vm.set_memory_target(next);
+        let active_containers = self.active_containers();
+        let ceiling = self.ceiling();
+        let used = self.memory_used();
+        let avail = self.mem_available_kib.load(std::sync::atomic::Ordering::Relaxed).saturating_mul(1024);
+        let now = std::time::Instant::now();
+        let log_event = {
+            let mut target = self.memory_target.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = target.target;
+            if let Some(grown) = target.pressure(ceiling, now)
+                && let Some(vm) = vm
+            {
+                vm.set_memory_target(grown);
             }
+            let next = target.target;
+            self.update_balloon_log(
+                BalloonLogEvent {
+                    reason: BalloonReason::PsiStall,
+                    prev_target: prev,
+                    target: next,
+                    ceiling,
+                    balloon: None,
+                    used,
+                    avail,
+                    committed: None,
+                    active_containers,
+                },
+                now,
+            )
+        };
+        if let Some(ev) = log_event {
+            emit_balloon_log(ev);
         }
     }
 
@@ -2163,6 +5890,12 @@ impl Engine {
         let previous = vm.set_memory_target(ceiling)?;
         target.relieve(ceiling, std::time::Instant::now());
         drop(target);
+        {
+            let mut status = self.memory_status.lock().unwrap_or_else(|e| e.into_inner());
+            status.balloon_bytes = Some(0);
+            status.reason = Some(BalloonReason::MemoryKill);
+            status.last_log = Some(BalloonLogSnapshot { reason: BalloonReason::MemoryKill, target: ceiling, at: std::time::Instant::now() });
+        }
         if previous != ceiling {
             crate::diag::info!("requested full guest memory after kernel OOM", target_mib_old = previous >> 20, target_mib = ceiling >> 20);
         }
@@ -2238,11 +5971,63 @@ impl Engine {
         self.memory_used.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The guest's last `MemAvailable` in bytes; 0 while asleep.
+    pub fn memory_available_bytes(&self) -> u64 {
+        self.mem_available_kib.load(std::sync::atomic::Ordering::Relaxed).saturating_mul(1024)
+    }
+
+    /// Last recorded balloon size, guest `Committed_AS`, and balloon target reason.
+    pub fn memory_status(&self) -> MemoryStatus {
+        self.memory_status.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
+    }
+
     /// The share of the last 10 s the guest spent stalled on memory, in
     /// percent, and the processes it has killed for memory since it booted.
     pub fn memory_trouble(&self) -> (f64, u64) {
         let stall = self.memory_stall.load(std::sync::atomic::Ordering::Relaxed) as f64 / 100.0;
         (stall, self.oom_kills.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn sync_vmm_if_asleep_with(&self, apply: impl FnOnce()) -> bool {
+        if !cfg!(target_os = "macos") {
+            return false;
+        }
+        let Ok(_g) = self.waking.try_lock() else {
+            return false;
+        };
+        if self.is_awake() {
+            return false;
+        }
+        apply();
+        true
+    }
+
+    /// Refreshes `asagiri_vmm`'s `"vmm"` preference from `vm.json` whenever the VM
+    /// is asleep (and no boot/retirement holds `waking`) so `/info`, capability
+    /// probes, and image pull platform checks immediately reflect
+    /// `asagiri vm set --vmm` without racing an in-progress boot or overwriting a
+    /// live VM's active backend.
+    pub fn sync_vmm_if_asleep(&self) {
+        self.sync_vmm_if_asleep_with(|| asagiri_vmm::set_vmm_config(vm_vmm_config()));
+    }
+
+    /// Running VM backend when awake or booting, or live configured backend when asleep.
+    pub fn vmm_backend(&self) -> &'static str {
+        if !cfg!(target_os = "macos") {
+            return asagiri_vmm::vmm_backend();
+        }
+        if self.is_awake() {
+            return if self.running_hvf.load(std::sync::atomic::Ordering::Relaxed) { "hvf" } else { "vz" };
+        }
+        let Ok(_g) = self.waking.try_lock() else {
+            return if self.running_hvf.load(std::sync::atomic::Ordering::Relaxed) { "hvf" } else { "vz" };
+        };
+        if self.is_awake() {
+            if self.running_hvf.load(std::sync::atomic::Ordering::Relaxed) { "hvf" } else { "vz" }
+        } else {
+            asagiri_vmm::set_vmm_config(vm_vmm_config());
+            asagiri_vmm::vmm_backend()
+        }
     }
 
     /// How busy the VM is, in percent of all its CPUs; 0 while asleep.
@@ -2322,20 +6107,560 @@ impl Engine {
         }
     }
 
-    /// Sends the guest every layer of these (digest, media type) it doesn't
-    /// have unpacked, from the blob store.
-    fn ensure_layers<'a>(&self, vm: &VmLink, layers: impl Iterator<Item = (&'a str, &'a str)>, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
-        for (digest, media_type) in layers {
+    /// Finds an image by the name a client used, holding every blob it
+    /// references ([`asagiri_image::Store::hold_image`]) before releasing the
+    /// index lock so a concurrent tag replacement or removal cannot delete
+    /// them before the caller reads the config or sends layers.
+    pub fn image_pinned(&self, name: &str) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>)>> {
+        self.pinned(|images| image_named(images.to_vec(), name))
+    }
+
+    /// [`Engine::image_pinned`] for image inspect, which also takes an
+    /// unambiguous ID prefix of any length ([`image_inspected`]).
+    pub fn inspect_image_pinned(&self, name: &str) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>)>> {
+        self.pinned(|images| image_inspected(images, name))
+    }
+
+    fn pinned(&self, find: impl FnOnce(&[Image]) -> Option<Image>) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>)>> {
+        self.store.with_images(|images| {
+            let image = find(images)?;
+            let pins = self.store.hold_image(&image);
+            Some((image, pins))
+        })
+    }
+
+    /// As [`Engine::image_pinned`], and atomically pins all layer digests in
+    /// [`Engine::retained_layers`] while holding `INDEX_LOCK` so concurrent
+    /// `docker rmi` -> `prune_layers` cannot delete guest-only evicted layers.
+    pub(super) fn image_pinned_with_layers(
+        &self,
+        name: &str,
+    ) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>, LayerPin<'_>)>> {
+        self.image_pinned_with_layers_for_platforms(name, &[])
+    }
+
+    /// As [`Engine::image_pinned`], among the images of `platform` when one
+    /// is given (`docker history --platform`, Kiri-1503).
+    pub(super) fn image_pinned_for_platform(
+        &self,
+        name: &str,
+        platform: Option<&(String, String, Option<String>)>,
+    ) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>)>> {
+        self.pinned(|images| image_named_for_platforms(images, name, platform.map(std::slice::from_ref).unwrap_or_default()))
+    }
+
+    /// As [`Engine::image_pinned_with_layers`], among the images of one of
+    /// `platforms` when any are given (`docker save --platform`). A stored
+    /// platform keeps a real variant (`linux/arm/v7`), compared as
+    /// containerd does (`arm64/v8` is `arm64`, a bare `arm` is `arm/v7`).
+    pub(super) fn image_pinned_with_layers_for_platforms(
+        &self,
+        name: &str,
+        platforms: &[asagiri_image::Platform],
+    ) -> io::Result<Option<(Image, Vec<asagiri_image::store::Pin>, LayerPin<'_>)>> {
+        let wanted: Vec<(String, String, Option<String>)> = platforms
+            .iter()
+            .map(|p| asagiri_image::registry::normalize_platform_spec(&p.os, &p.architecture, p.variant.as_deref()))
+            .collect();
+        self.store.with_images(|images| {
+            let image = image_named_for_platforms(images, name, &wanted)?;
+            let pins = self.store.hold_image(&image);
+            let layer_pin = self.pin_layers(image.layers.iter().map(|l| l.digest.as_str()));
+            Some((image, pins, layer_pin))
+        })
+    }
+
+    /// The config Labels of each of `images`, which must be the whole image
+    /// list (`store.images()`): a config is read from disk only the first
+    /// time it is seen, and entries for images not in the list are dropped.
+    /// An image without labels has `null`, as image inspect, the image list
+    /// and Docker 28's `system df` rows show it (the reference run of
+    /// tests/image-label-inheritance.py).
+    pub fn image_labels(&self, images: &[Image]) -> Vec<serde_json::Value> {
+        let mut cache = self.image_labels.lock().unwrap_or_else(|e| e.into_inner());
+        // Rebuilt from the list each time, which drops removed images.
+        let mut old = std::mem::take(&mut *cache);
+        images
+            .iter()
+            .map(|i| {
+                let digest = &i.config_digest;
+                if let Some(labels) = cache.get(digest) {
+                    return labels.clone();
+                }
+                let labels = match old.remove(digest) {
+                    Some(labels) => labels,
+                    None => {
+                        // Not kept when the config could not be read, so a
+                        // passing read error does not stick.
+                        let Some(cfg) = self.store.read_config(digest).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else {
+                            return serde_json::Value::Null;
+                        };
+                        super::api::image_labels_from(&cfg)
+                    }
+                };
+                cache.insert(digest.clone(), labels.clone());
+                labels
+            })
+            .collect()
+    }
+
+    /// The IDs of the images that `docker ps --filter ancestor=` values name.
+    pub fn ancestor_ids(&self, values: &[String]) -> io::Result<Vec<String>> {
+        Ok(ancestor_ids(&self.store.images()?, values))
+    }
+
+    fn pin_layer_digests(&self, digests: &[String]) {
+        if digests.is_empty() {
+            return;
+        }
+        let mut st = self.lock();
+        for d in digests {
+            *st.pinned_layers.entry(d.clone()).or_insert(0) += 1;
+        }
+    }
+
+    fn unpin_layer_digests(&self, digests: &[String]) {
+        if digests.is_empty() {
+            return;
+        }
+        let mut st = self.lock();
+        for d in digests {
+            if let Some(n) = st.pinned_layers.get_mut(d) {
+                *n -= 1;
+                if *n == 0 {
+                    st.pinned_layers.remove(d);
+                }
+            }
+        }
+    }
+
+    /// Keeps `digests` in `retained_layers` until the returned guard drops,
+    /// so a concurrent `prune_layers` cannot delete layers while a container
+    /// is being created from them (Kiri-722).
+    pub(super) fn pin_layers<'a, 'b>(&'a self, digests: impl IntoIterator<Item = &'b str>) -> LayerPin<'a> {
+        let digests: Vec<String> = digests.into_iter().map(str::to_owned).collect();
+        self.pin_layer_digests(&digests);
+        LayerPin { engine: self, digests }
+    }
+
+    pub(super) fn pin_layers_owned(&self, digests: &[String]) -> OwnedLayerPin {
+        let owned = digests.to_vec();
+        self.pin_layer_digests(&owned);
+        OwnedLayerPin {
+            engine: self.me.get().cloned().unwrap_or_default(),
+            digests: owned,
+        }
+    }
+
+    /// Every layer digest the guest must keep (every image's, every running
+    /// and stopped container's, and every in-flight create's). `None` when
+    /// either list is damaged or unreadable: then nothing is deleted (Kiri-440).
+    pub(super) fn retained_layers(&self) -> Option<Vec<String>> {
+        // Gate every RetainLayers (boot and prune_layers) until node-mode keeper
+        // adoption finishes (design.md K13, R6, Piece 3r-2).
+        if !self.adoption_done.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        if self.keeps_everything() {
+            return None;
+        }
+        let image_damage = self.store.index_damage();
+        if !matches!(image_damage, Ok(None)) {
+            crate::diag::warn!(
+                "kept every unpacked layer: the image list was damaged",
+                detail = image_damage_message(&image_damage, self.store.root()).unwrap_or_default()
+            );
+            return None;
+        }
+        let images = match self.store.images() {
+            Ok(images) => images,
+            Err(e) => {
+                crate::diag::warn!("kept every unpacked layer: images unreadable", error = e);
+                return None;
+            }
+        };
+        let mut layers: std::collections::BTreeSet<String> = images
+            .iter()
+            .flat_map(|i| i.layers.iter().map(|l| l.digest.clone()))
+            .collect();
+        let st = self.lock();
+        layers.extend(st.containers.values().flat_map(|c| c.layers.iter().chain(&c.spec.volume_layers).cloned()));
+        layers.extend(st.pinned_layers.keys().cloned());
+        drop(st);
+        // And containerd's snapshots'.
+        layers.extend(self.meta.snapshot_layers());
+        // And CRI pods' layers from cri.json + adopted keeper inventories (K2, R1).
+        if let Some(ref provider) = *self.pod_layers_fn.lock().unwrap_or_else(|e| e.into_inner()) {
+            layers.extend(provider());
+        }
+        Some(layers.into_iter().collect())
+    }
+
+    /// Whether any digest in `layers` is no longer listed by any image in the
+    /// store: removing a container that held it may now free the unpacked layer.
+    fn has_unlisted_layer(&self, layers: &[String]) -> bool {
+        let Ok(images) = self.store.images() else { return false };
+        layers.iter().any(|d| !images.iter().any(|i| i.layers.iter().any(|l| &l.digest == d)))
+    }
+
+    /// [`Engine::has_unlisted_layer`] for `layers` (false when there are
+    /// none) and whether `config_digest` is no longer listed by any image,
+    /// from one read of the image index.
+    fn unlisted(&self, layers: &[String], config_digest: &str) -> (bool, bool) {
+        if layers.is_empty() && config_digest.is_empty() {
+            return (false, false);
+        }
+        let Ok(images) = self.store.images() else { return (false, false) };
+        let layer = layers.iter().any(|d| !images.iter().any(|i| i.layers.iter().any(|l| &l.digest == d)));
+        let config = !config_digest.is_empty() && !images.iter().any(|i| i.config_digest == config_digest);
+        (layer, config)
+    }
+
+    /// Advances the forge build-handoff epoch before `Ports` releases build pins.
+    pub(super) fn bump_forge_epoch(&self) {
+        self.forge_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// True if any container, in-flight `create`, or containerd/CRI namespace
+    /// (content record, image target, or snapshot layer) references `digest`.
+    /// Must never acquire `Store` locks (`INDEX_LOCK` or `BLOB_LOCK`) while
+    /// holding `self.lock()` so `still_needed` inside `BLOB_LOCK` stays deadlock-free.
+    fn uses_blob(&self, digest: &str) -> bool {
+        let used_by_engine = {
+            let st = self.lock();
+            st.pinned_layers.contains_key(digest)
+                || st
+                    .containers
+                    .values()
+                    .any(|c| c.spec.image_id == digest || c.layers.iter().any(|l| l == digest))
+        };
+        if used_by_engine {
+            return true;
+        }
+        self.meta.spaces().values().any(|s| {
+            s.content.contains_key(digest)
+                || s.images.values().any(|i| i.target.digest == digest)
+                || s.snapshots.values().any(|n| n.layer.as_deref() == Some(digest))
+        })
+    }
+
+    /// Deletes unreferenced host blobs (`blobs/sha256/`), orphaned `layer-tars/`,
+    /// and stale `tmp/` / `ingest/` files left by exited writers, returning
+    /// `(deleted_blobs, bytes_reclaimed)`.
+    pub fn prune_blobs(&self) -> (usize, u64) {
+        #[cfg(not(test))]
+        let sd = super::state_dir().ok();
+        #[cfg(test)]
+        let sd = self.forge_state_dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.prune_blobs_with(sd.as_deref())
+    }
+
+    /// As [`Engine::prune_blobs`], checking `forge_state_dir` (when provided) for
+    /// `asagiri-forge` step-cache digests and retrying if a concurrent build
+    /// releases pins mid-pass.
+    pub(super) fn prune_blobs_with(&self, forge_state_dir: Option<&Path>) -> (usize, u64) {
+        self.prune_blobs_inner(forge_state_dir, forge_cache_records)
+    }
+
+    fn prune_blobs_inner(
+        &self,
+        forge_state_dir: Option<&Path>,
+        read_cache: impl Fn(&Path) -> io::Result<(Vec<serde_json::Value>, Vec<String>)>,
+    ) -> (usize, u64) {
+        const MAX_ATTEMPTS: usize = 3;
+        let (mut total_deleted, mut total_reclaimed) = (0usize, 0u64);
+        for attempt in 0..MAX_ATTEMPTS {
+            if self.keeps_everything() {
+                crate::diag::warn!("kept every host blob: the container list was damaged");
+                break;
+            }
+            if !self.adoption_done.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            let _gc_read = self.gc.read();
+            let epoch0 = self.forge_epoch.load(std::sync::atomic::Ordering::SeqCst);
+            let mut keep: Vec<String> = {
+                let st = self.lock();
+                let mut out: Vec<String> = st
+                    .containers
+                    .values()
+                    .flat_map(|c| c.layers.iter().cloned().chain(std::iter::once(c.spec.image_id.clone())))
+                    .collect();
+                out.extend(st.pinned_layers.keys().cloned());
+                out
+            };
+            // Preserve every blob referenced by any containerd / CRI namespace
+            // (`k8s.io`, `default`, etc.): content records, image targets, and
+            // snapshot layers live in `self.meta`, not Docker's `images.json`.
+            for space in self.meta.spaces().values() {
+                keep.extend(space.content.keys().cloned());
+                keep.extend(space.images.values().map(|i| i.target.digest.clone()));
+                keep.extend(space.snapshots.values().filter_map(|n| n.layer.clone()));
+            }
+            if let Some(sd) = forge_state_dir {
+                // Skip spawning `asagiri-forge worker` when `build/steps` exists on disk
+                // but nothing exists outside `images.json` + container/pin digests.
+                if sd.join("build/steps").exists() && !crate::forge_mgr::worker_running(sd) {
+                    match self.store.has_prune_candidates(&keep) {
+                        Ok(false) => break,
+                        Ok(true) => {}
+                        Err(e) => {
+                            crate::diag::warn!("kept every host blob: store pre-check failed", error = e);
+                            break;
+                        }
+                    }
+                }
+                match read_cache(sd) {
+                    Ok((entries, retired)) => {
+                        for e in entries {
+                            if let Some(layer) = e["layer"].as_str() {
+                                keep.push(layer.to_owned());
+                            }
+                        }
+                        keep.extend(retired);
+                    }
+                    Err(e) => {
+                        crate::diag::warn!("kept every host blob: build cache list unavailable", error = e);
+                        break;
+                    }
+                }
+            }
+            if self.forge_epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch0 {
+                if attempt + 1 < MAX_ATTEMPTS {
+                    continue;
+                }
+                crate::diag::warn!("kept remaining host blobs after concurrent build activity");
+                break;
+            }
+            let retry_epoch = std::sync::atomic::AtomicBool::new(false);
+            let still_needed = |digest: &str| -> bool {
+                if self.keeps_everything() {
+                    return true;
+                }
+                if self.forge_epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch0 {
+                    retry_epoch.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+                if self.uses_blob(digest) {
+                    return true;
+                }
+                self.store
+                    .blob_path(digest)
+                    .ok()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .and_then(|m| m.modified().ok())
+                    .is_some_and(|t| self.gc.too_new(t))
+            };
+            match self.store.prune_unreferenced_blobs_with(&keep, &still_needed) {
+                Ok((deleted, reclaimed)) => {
+                    total_deleted = total_deleted.saturating_add(deleted);
+                    total_reclaimed = total_reclaimed.saturating_add(reclaimed);
+                    if !retry_epoch.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    crate::diag::warn!("unreferenced host blobs left behind", error = e);
+                    break;
+                }
+            }
+        }
+        let (evicted_tars, evicted_tar_bytes) = self.store.evict_layer_tars(self.store.layer_tar_cap_bytes());
+        total_reclaimed = total_reclaimed.saturating_add(evicted_tar_bytes);
+        if total_deleted > 0 || total_reclaimed > 0 || evicted_tars > 0 {
+            crate::diag::info!(
+                "pruned unreferenced host blobs",
+                deleted = total_deleted,
+                evicted_tars = evicted_tars,
+                bytes = total_reclaimed
+            );
+        }
+        (total_deleted, total_reclaimed)
+    }
+
+    /// Records `keep` as the latest retained layer set and returns how many
+    /// previously retained digests were dropped.
+    fn record_retained_layers(&self, keep: &[String]) -> usize {
+        let next: HashSet<String> = keep.iter().cloned().collect();
+        let mut known = self.retained_layers_known.lock().unwrap_or_else(|e| e.into_inner());
+        let dropped = match known.as_ref() {
+            Some(prev) => prev.iter().filter(|d| !next.contains(*d)).count(),
+            None => 0,
+        };
+        *known = Some(next);
+        dropped
+    }
+
+    fn note_ensured_layer(&self, digest: &str) {
+        let mut known = self.retained_layers_known.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(set) = known.as_mut() {
+            set.insert(digest.to_owned());
+        }
+    }
+
+    /// Deletes unpacked layers in the guest that no image, container or
+    /// in-flight create uses any more (Kiri-722). Does not boot a sleeping VM:
+    /// the next boot runs the same pass (`vm_inner`). Waits for the guest
+    /// (`ping`), so an immediate `docker system df` or listing of
+    /// `/var/lib/asagiri/layers` sees the space freed.
+    pub fn prune_layers(&self) {
+        if !self.is_awake() {
+            return;
+        }
+        let _awake = self.hold_awake();
+        let Some(vm) = self.awake() else { return };
+        let mut evicted = 0usize;
+        match self.prune_layers_with(|keep| {
+            evicted = vm.retain_layers(keep)?;
+            vm.ping()
+        }) {
+            Ok(dropped) if dropped > 0 || evicted > 0 => self.mark_disk_dirty(),
+            Ok(_) => {}
+            Err(e) => crate::diag::warn!("unpacked layers left for the next boot", error = e),
+        }
+    }
+
+    /// Runs a live `retain_layers` pass that no image preparation overlaps:
+    /// a preparation registers under `waking` (`image_preparation`), so none
+    /// starts while this holds it, and one already under way leaves the pass
+    /// to the next one or the next boot. A streamed guest unpack
+    /// (`StreamUnpackGuard`) defers it the same way (Kiri-1480). Layer
+    /// transfers themselves keep their verified admission (`LayerTransfers`).
+    /// Returns the number of previously retained layer digests dropped.
+    fn prune_layers_with(&self, send: impl FnOnce(&[String]) -> io::Result<()>) -> io::Result<usize> {
+        let _waking = self.waking.lock().unwrap_or_else(|e| e.into_inner());
+        if self.active_stream_unpacks.load(std::sync::atomic::Ordering::Acquire) > 0 || self.lock().image_preparations != 0 {
+            return Ok(0);
+        }
+        let Some(keep) = self.retained_layers() else { return Ok(0) };
+        send(&keep)?;
+        let keep_set: std::collections::HashSet<&str> = keep.iter().map(String::as_str).collect();
+        self.lock().durable_unpacked.retain(|d, _| keep_set.contains(d.as_str()));
+        Ok(self.record_retained_layers(&keep))
+    }
+
+    pub(super) fn note_durable_unpacked(&self, digest: &str, diff_id: &str) {
+        if !digest.is_empty() && !diff_id.is_empty() {
+            self.lock().durable_unpacked.insert(digest.to_owned(), diff_id.to_owned());
+        }
+    }
+
+    /// Whether `digest` was durably `.done`-unpacked in the active VM session
+    /// with matching `diff_id`.
+    pub(super) fn has_durable_guest_unpack(&self, digest: &str, expected_diff_id: &str) -> bool {
+        !expected_diff_id.is_empty()
+            && self
+                .lock()
+                .durable_unpacked
+                .get(digest)
+                .is_some_and(|d| d == expected_diff_id)
+    }
+
+    /// Whether `digest` is confirmed durably committed (`.done`) in the guest
+    /// via the active session's `.done` tracker or a verified `images.json` entry.
+    pub(super) fn is_layer_durable(&self, digest: &str, expected_diff_id: &str) -> bool {
+        !expected_diff_id.is_empty()
+            && (self.has_durable_guest_unpack(digest, expected_diff_id)
+                || self
+                    .store
+                    .verified_layer_entry(digest)
+                    .is_some_and(|e| e.diff_id.as_deref() == Some(expected_diff_id)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_durable_unpacked_for_test(&self, inv: &[(String, String, u64)], retained: Option<&[String]>) {
+        seed_durable_unpacked_map(&mut self.lock().durable_unpacked, inv, retained);
+    }
+
+    /// Sends the guest every layer of these `(digest, expected_diff_id, size_hint)`
+    /// it doesn't already have durably unpacked with the matching `diff_id` (or
+    /// any present copy for `NO_SYNC` build steps when `require_durable == false`),
+    /// from the blob store, until `cancelled` says to stop.
+    /// Records durably unpacked `(digest, diff_id, unpacked_bytes)` in `images.json`
+    /// and evicts unpinned host copies for digests marked in `images.json`;
+    /// returns the subset of updates that were marked in `images.json`.
+    fn ensure_layers<'a>(
+        &self,
+        vm: &VmLink,
+        layers: impl Iterator<Item = (&'a str, &'a str, Option<u64>)>,
+        require_durable: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<(String, String, u64)>> {
+        self.ensure_layers_with(
+            |d, w| vm.has_layer(d, w).map_err(|e| self.map_guest_rofs_io(e, true)),
+            |d, w, p| vm.send_layer(d, w, p).map_err(|e| self.map_guest_rofs_io(e, true)),
+            layers,
+            require_durable,
+            cancelled,
+        )
+    }
+
+    fn ensure_layers_with<'a>(
+        &self,
+        mut has_layer: impl FnMut(&str, &str) -> io::Result<bool>,
+        mut send_layer: impl FnMut(&str, &str, &std::path::Path) -> io::Result<(String, u64)>,
+        layers: impl Iterator<Item = (&'a str, &'a str, Option<u64>)>,
+        require_durable: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<(String, String, u64)>> {
+        let mut unpacked: Vec<(String, String, u64)> = Vec::new();
+        for (digest, expected_diff_id, layer_size) in layers {
             check_preparation(cancelled)?;
+            // One transfer per digest at a time, through its verified
+            // admission (`LayerTransfers`); a cancelled wait gives up.
             self.layers.run(digest, cancelled, || {
                 check_preparation(cancelled)?;
-                if !vm.has_layer(digest)? {
-                    vm.send_layer(digest, media_type, &self.store.blob_path(digest)?)?;
+                let _blob_pin = self.store.pin(digest);
+                let durable_confirmed = self.is_layer_durable(digest, expected_diff_id);
+                let guest_has = has_layer(digest, expected_diff_id)?;
+                if !guest_has || (require_durable && !durable_confirmed) {
+                    // Checked first: a blob changed on disk since it was
+                    // verified is hashed again, and a damaged one is never sent.
+                    let (got_diff_id, unpacked_bytes) =
+                        send_layer(digest, expected_diff_id, &self.store.verified_blob_path(digest)?)?;
+                    if !got_diff_id.is_empty() {
+                        self.note_durable_unpacked(digest, &got_diff_id);
+                        unpacked.push((digest.to_owned(), got_diff_id, unpacked_bytes));
+                    }
+                } else if durable_confirmed
+                    && !expected_diff_id.is_empty()
+                    && self.store.blob_path(digest).is_ok_and(|p| p.is_file())
+                {
+                    let unpacked_bytes = self
+                        .store
+                        .known_unpacked_len(digest)
+                        .or(layer_size)
+                        .or_else(|| {
+                            self.store
+                                .verified_layer_entry(digest)
+                                .map(|e| e.unpacked_bytes.unwrap_or(e.size))
+                        })
+                        .or_else(|| {
+                            self.store
+                                .blob_path(digest)
+                                .ok()
+                                .and_then(|p| std::fs::metadata(&p).ok().map(|m| m.len()))
+                        })
+                        .unwrap_or(0);
+                    unpacked.push((digest.to_owned(), expected_diff_id.to_owned(), unpacked_bytes));
                 }
                 Ok::<_, io::Error>(())
             })?;
+            self.note_ensured_layer(digest);
         }
-        check_preparation(cancelled)
+        if !unpacked.is_empty() {
+            let marked = self.store.mark_layers_unpacked_matching(&unpacked)?;
+            unpacked.retain(|(d, _, _)| {
+                asagiri_image::store::digest_hex(d)
+                    .ok()
+                    .is_some_and(|h| marked.contains(&format!("sha256:{}", h.to_ascii_lowercase())))
+            });
+            for (d, _, _) in &unpacked {
+                self.store.evict_unpacked_blob(d);
+            }
+        }
+        check_preparation(cancelled)?;
+        Ok(unpacked)
     }
 
     fn image_preparation(&self) -> ImagePreparation<'_> {
@@ -2352,43 +6677,131 @@ impl Engine {
             return Ok(());
         }
         let _preparing = self.image_preparation();
+        let diff_ids = self.store.checked_diff_ids(image)?;
         let vm = self.vm()?;
-        self.ensure_layers(&vm, image.layers.iter().map(|l| (l.digest.as_str(), l.media_type.as_str())), cancelled)
+        self.ensure_layers(&vm, image.layers.iter().zip(&diff_ids).map(|(l, d)| (l.digest.as_str(), d.as_str(), Some(l.size))), true, cancelled)?;
+        Ok(())
     }
 
-    /// A container's layers back in the guest before it runs again: the
-    /// guest deletes an unpacked layer at boot when it isn't whole (an unpack
-    /// cut short, or one from before layers were marked whole), and a
-    /// container created before that would otherwise fail to start with
-    /// "layer ... is not unpacked". After forced image deletion its container
-    /// still owns the compressed blob, whose format supplies the media type.
-    fn restore_layers(&self, vm: &VmLink, layers: &[String]) -> Result<(), Error> {
-        let mut missing = Vec::new();
-        for digest in layers {
-            if !vm.has_layer(digest)? {
-                missing.push(digest);
+    /// Readies a fetched, not yet recorded image's layers in the guest and
+    /// records it, the fetch's blob `pins` held until it is recorded.
+    pub fn prepare_and_record(&self, image: &Image, pins: Vec<asagiri_image::store::Pin>, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
+        self.record_prepared(image, pins, || self.prepare_image(image, cancelled))
+    }
+
+    /// `prepare` marks the layers it finds unpacked in the guest on the
+    /// records already in the index and evicts their blobs. An image pulled
+    /// again is not one of them yet: its record, which replaces the old one,
+    /// has no diff_ids, so a blob evicted now would leave its layer with
+    /// neither a blob nor a diff_id. Its blobs stay held until it is recorded.
+    fn record_prepared(&self, image: &Image, pins: Vec<asagiri_image::store::Pin>, prepare: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        prepare()?;
+        self.store.put_image(image.clone())?;
+        drop(pins);
+        Ok(())
+    }
+
+    /// Evicts any host compressed layer blobs of `image` that are already
+    /// durably marked unpacked in `images.json` and can be re-fetched from a
+    /// registry (preserving locally loaded/built layers so `docker save` keeps
+    /// their exact `rootfs.diff_ids` and config digest, Kiri issue 1478).
+    pub(super) fn evict_image_blobs(&self, image: &Image) {
+        for l in &image.layers {
+            // Once evicted (every container after an image's first), there
+            // is nothing left to free: skip the index and config reads.
+            if !has_host_copy(&self.store, &l.digest) {
+                continue;
+            }
+            if self.store.verified_layer_entry(&l.digest).is_some() {
+                self.store.evict_unpacked_blob(&l.digest);
             }
         }
-        // The usual case: nothing to send, and no need to read the image index.
+    }
+
+    /// Whether `digest` is durably unpacked in the guest VM with verified
+    /// `expected_diff_id`.
+    pub(super) fn has_unpacked_layer(&self, digest: &str, expected_diff_id: &str) -> bool {
+        #[cfg(test)]
+        if let Some(fixture) = self.has_layer_fixture.get() {
+            return fixture(digest, expected_diff_id);
+        }
+        self.vm()
+            .ok()
+            .is_some_and(|vm| vm.has_layer(digest, expected_diff_id).unwrap_or(false))
+    }
+
+    /// Streams an uncompressed OCI tar for evicted layer `digest` from the
+    /// guest VM (`PackLayer`), returning bytes written.
+    pub(crate) fn pack_layer(&self, digest: &str, out: &mut dyn io::Write) -> io::Result<u64> {
+        #[cfg(test)]
+        if let Some(fixture) = self.pack_layer_fixture.get() {
+            return fixture(digest, out);
+        }
+        let _awake = self.hold_awake();
+        self.vm()?.pack_layer(digest, out)
+    }
+
+    /// Ensures a container's layers are durably `.done`-unpacked in the guest
+    /// with their verified `diff_id`s before it starts again or is copied from.
+    fn restore_layers(&self, vm: &VmLink, layers: &[String]) -> Result<(), Error> {
+        let mut missing: Vec<(&str, String)> = Vec::new();
+        for digest in layers {
+            let expected = match self.store.known_diff_id(digest) {
+                Some(d) => Some(d),
+                None if self.store.blob_path(digest).is_ok_and(|p| p.is_file()) => Some(self.store.diff_id(digest).map_err(io::Error::from)?),
+                None => None,
+            };
+            let want = expected.as_deref().unwrap_or("");
+            let durable_ok = want.is_empty() || self.is_layer_durable(digest, want);
+            if !vm.has_layer(digest, want)? || !durable_ok {
+                let Some(want) = expected else {
+                    return Err(Error::Conflict(format!(
+                        "layer {digest} is gone from the engine and no image has it any more: remove this container and create it again"
+                    )));
+                };
+                missing.push((digest.as_str(), want));
+            }
+        }
         if missing.is_empty() {
             return Ok(());
         }
-        let images = self.store.images()?;
-        let mut wanted = Vec::with_capacity(missing.len());
-        for digest in missing {
-            let media_type = match images.iter().flat_map(|i| &i.layers).find(|l| &l.digest == digest) {
-                Some(layer) => layer.media_type.as_str(),
-                None => asagiri_image::archive::media_type_of(&self.store.blob_path(digest)?)?,
-            };
-            wanted.push((digest.as_str(), media_type));
+        let mut pins = Vec::with_capacity(missing.len());
+        for (digest, _) in &missing {
+            pins.push(self.store.pin(digest));
+            if !self.store.blob_path(digest)?.is_file() {
+                return Err(Error::Conflict(format!(
+                    "layer {digest} is gone from the engine and no image has it any more: remove this container and create it again"
+                )));
+            }
         }
-        Ok(self.ensure_layers(vm, wanted.into_iter(), &|| false)?)
+        let unpacked = self.ensure_layers(vm, missing.iter().map(|(d, w)| (*d, w.as_str(), None)), true, &|| false)?;
+        drop(pins);
+        for (d, _, _) in &unpacked {
+            self.store.evict_unpacked_blob(d);
+        }
+        Ok(())
+    }
+
+    fn prepare_create_layers(&self, image: &Image) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(fixture) = self.create_layer_fixture.get() {
+            self.store.checked_diff_ids(image)?;
+            return fixture(self);
+        }
+        self.prepare_image(image, &|| false)
     }
 
     /// Records a container and makes sure its layers are in the guest, so
     /// `start` has nothing left to do but run it.
-    pub fn create(&self, name: Option<String>, spec: Spec, image: &Image) -> Result<String, Error> {
-        self.prepare_image(image, &|| false)?;
+    pub fn create(&self, name: Option<String>, mut spec: Spec, image: &Image) -> Result<String, Error> {
+        let _pin = self.pin_layers(image.layers.iter().map(|l| l.digest.as_str()));
+        let _blob_pins = self.store.hold_image(image);
+        if !image.layers.is_empty() {
+            // Take the hold before obtaining the VM link so idle retirement
+            // cannot start while create is waiting for the guest to unpack.
+            let _awake = self.hold_awake();
+            self.prepare_create_layers(image)?;
+        }
         let id = random_hex(32);
         let persist = !spec.auto_remove;
         let (log_dir, log_config) = (super::logfile::dir(self.store.root(), &id), spec.log_config.clone());
@@ -2399,10 +6812,8 @@ impl Engine {
                 if !valid_container_name(&n) {
                     return Err(Error::BadRequest(format!("Invalid container name ({n}), only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed")));
                 }
-                if st.containers.values().any(|c| c.name == n) {
-                    return Err(Error::Conflict(format!(
-                        "Conflict. The container name \"/{n}\" is already in use. You have to remove (or rename) that container to be able to reuse that name."
-                    )));
+                if let Some(c) = st.containers.values().find(|c| c.name == n) {
+                    return Err(name_in_use(&n, &c.id));
                 }
                 n
             }
@@ -2413,12 +6824,39 @@ impl Engine {
                 }
             },
         };
+        if spec.process_label.is_empty() && spec.mount_label.is_empty() {
+            let ipc_mode = spec.host_opts["IpcMode"].as_str().unwrap_or("");
+            let unconfined_by_mode = spec.privileged || ipc_mode == "host" || spec.pid_mode == "host";
+            let label_opts = super::selinux::parse_label_opts(&spec.security_opt).map_err(Error::BadRequest)?;
+            if let Some(donor_id) = ipc_mode.strip_prefix("container:")
+                && !label_opts.disabled
+                && !label_opts.has_process_override()
+                && label_opts.filetype.is_none()
+                && !unconfined_by_mode
+                && let Some(donor) = st.containers.get(donor_id)
+                && (!donor.spec.process_label.is_empty() || !donor.spec.mount_label.is_empty())
+            {
+                spec.process_label = donor.spec.process_label.clone();
+                spec.mount_label = donor.spec.mount_label.clone();
+                super::selinux::reserve_container_labels(&spec.process_label, &spec.mount_label);
+            } else {
+                let (proc_lbl, mnt_lbl) = super::selinux::labels_for(&spec.security_opt, unconfined_by_mode).map_err(Error::BadRequest)?;
+                spec.process_label = proc_lbl.unwrap_or_default();
+                spec.mount_label = mnt_lbl.unwrap_or_default();
+            }
+        } else {
+            super::selinux::reserve_container_labels(&spec.process_label, &spec.mount_label);
+        }
         st.containers.insert(
             id.clone(),
             Container {
                 #[cfg(target_os = "macos")]
                 bind_start_event: 0,
                 lifecycle: Arc::new(Mutex::new(0)),
+                names_sync: Arc::default(),
+                start_gate: Arc::default(),
+                runtime_gpu: None,
+                link: LinkId::AGENT,
                 id: id.clone(),
                 name,
                 layers: image.layers.iter().rev().map(|l| l.digest.clone()).collect(),
@@ -2427,15 +6865,13 @@ impl Engine {
                 status: Status::Created,
                 started: None,
                 finished: None,
+                network_ids: BTreeMap::new(),
                 exit_code: 0,
                 start_error: String::new(),
                 oom_killed: false,
                 vm_stopped: false,
                 stopped_by_user: false,
                 restart_count: 0,
-                checkpoint_fence: None,
-                checkpoint_retired: false,
-                paused_checkpoint: None,
                 restart_pending: false,
                 exits: 0,
                 size: None,
@@ -2443,10 +6879,12 @@ impl Engine {
                 pid: 0,
                 forwards: None,
                 detached_ports: Vec::new(),
+                checkpoint: Default::default(),
                 in_guest: false,
                 live: false,
                 early_input: Vec::new(),
                 early_close: false,
+                start_owed: false,
                 paused: false,
                 extra_ips: Vec::new(),
                 extra_ifs: Vec::new(),
@@ -2460,14 +6898,285 @@ impl Engine {
         if persist {
             self.save();
         }
+        drop(_blob_pins);
+        self.evict_image_blobs(image);
         self.emit_container("create", &id, &[]);
         Ok(id)
+    }
+
+    /// Makes sure the guest has these layers (blob digests, as containerd's
+    /// snapshots name them), sending the ones it lacks. Each is checked
+    /// against the diffID Asagiri computes from the stored blob, as an image's
+    /// layers are; returns those diffIDs, in the order given.
+    pub fn ensure_layers_of(&self, digests: &[String]) -> Result<Vec<String>, Error> {
+        if digests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut pins = Vec::with_capacity(digests.len());
+        let mut diff_ids = Vec::with_capacity(digests.len());
+        for d in digests {
+            pins.push(self.store.pin(d));
+            let diff_id = match self.store.known_diff_id(d) {
+                Some(x) => x,
+                None => self.store.diff_id(d).map_err(io::Error::from)?,
+            };
+            diff_ids.push(diff_id);
+        }
+        let vm = self.vm()?;
+        self.ensure_layers(&vm, digests.iter().zip(&diff_ids).map(|(d, w)| (d.as_str(), w.as_str(), None)), true, &|| false)?;
+        Ok(diff_ids)
+    }
+
+    /// Records a containerd task's container on [`LinkId::AGENT`].
+    #[cfg(test)]
+    pub fn create_owned(&self, id: &str, spec: Spec, layers: Vec<String>) -> Result<(), Error> {
+        self.create_owned_on_link(id, spec, layers, LinkId::AGENT)
+    }
+
+    /// Records a containerd/CRI task's container on a specific [`LinkId`]
+    /// (`LinkId::AGENT` outside node mode, or the pod's keeper link in node
+    /// mode; Pieces 3b-2b, 3b-2c).
+    pub fn create_owned_on_link(&self, id: &str, mut spec: Spec, layers: Vec<String>, link: LinkId) -> Result<(), Error> {
+        if spec.owner.is_none() || id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::BadRequest("not a task's container".into()));
+        }
+        let mut st = self.lock();
+        if st.containers.contains_key(id) {
+            return Err(Error::Conflict(format!("{id} is in use")));
+        }
+        // Apply SELinux labels on enforcing hosts (matching `Engine::create`)
+        // so CRI pods/containers and containerd tasks are confined instead of
+        // running unlabeled (H5). On non-SELinux hosts `labels_for` is a no-op.
+        // Containers in the same CRI pod inherit the pod holder's MCS label so
+        // they can share `:Z` / `selinux_relabel` pod volumes without AVC denials.
+        if spec.process_label.is_empty() && spec.mount_label.is_empty() {
+            let donor_raw = spec
+                .pod_id
+                .as_deref()
+                .or_else(|| spec.pod.as_ref().and_then(|p| p.uts.as_deref()));
+            let donor = donor_raw.and_then(|pid| {
+                st.containers
+                    .get(pid)
+                    .or_else(|| st.containers.get(&format!("{OWNED_KEY}{pid}")))
+                    .filter(|c| c.id != id)
+            });
+            let donor_labels = donor.map(|d| (d.spec.process_label.as_str(), d.spec.mount_label.as_str()));
+            let (proc_lbl, mnt_lbl) = resolve_owned_selinux_labels(&spec, donor_labels, super::selinux::host())
+                .map_err(Error::BadRequest)?;
+            spec.process_label = proc_lbl;
+            spec.mount_label = mnt_lbl;
+        } else {
+            super::selinux::reserve_container_labels(&spec.process_label, &spec.mount_label);
+        }
+        let log_dir = super::logfile::dir(self.store.root(), id);
+        let log = Arc::new(Mutex::new(super::logfile::Log::new(log_dir, &super::logfile::LogConfig { kind: "none".into(), ..Default::default() })));
+        st.containers.insert(
+            id.to_owned(),
+            Container {
+                #[cfg(target_os = "macos")]
+                bind_start_event: 0,
+                lifecycle: Arc::new(Mutex::new(0)),
+                names_sync: Arc::default(),
+                start_gate: Arc::default(),
+                runtime_gpu: None,
+                link,
+                id: id.to_owned(),
+                name: format!("{OWNED_KEY}{id}"),
+                layers,
+                spec,
+                created: SystemTime::now(),
+                status: Status::Created,
+                started: None,
+                finished: None,
+                network_ids: BTreeMap::new(),
+                exit_code: 0,
+                start_error: String::new(),
+                oom_killed: false,
+                vm_stopped: false,
+                stopped_by_user: false,
+                restart_count: 0,
+                restart_pending: false,
+                exits: 0,
+                size: None,
+                ip: None,
+                pid: 0,
+                forwards: None,
+                detached_ports: Vec::new(),
+                checkpoint: Default::default(),
+                in_guest: false,
+                live: false,
+                early_input: Vec::new(),
+                early_close: false,
+                start_owed: false,
+                paused: false,
+                extra_ips: Vec::new(),
+                extra_ifs: Vec::new(),
+                ip6: None,
+                extra_ip6s: Vec::new(),
+                log,
+                attached: Vec::new(),
+            },
+        );
+        self.owned.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_owned());
+        Ok(())
+    }
+
+    /// Rebuilds an owned engine container entry for an adopted CRI holder or
+    /// container after a node-mode daemon restart (design.md K13, Piece 3r-2).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn adopt_owned(
+        &self,
+        id: &str,
+        spec: Spec,
+        layers: Vec<String>,
+        link: LinkId,
+        pid: u32,
+        running: bool,
+        paused: bool,
+    ) -> Result<(), Error> {
+        if spec.owner.is_none() || id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::BadRequest("not a task's container".into()));
+        }
+        let mut st = self.lock();
+        let log_dir = super::logfile::dir(self.store.root(), id);
+        let log = Arc::new(Mutex::new(super::logfile::Log::new(
+            log_dir,
+            &super::logfile::LogConfig { kind: "none".into(), ..Default::default() },
+        )));
+        let now = SystemTime::now();
+        st.containers.insert(
+            id.to_owned(),
+            Container {
+                #[cfg(target_os = "macos")]
+                bind_start_event: 0,
+                lifecycle: Arc::new(Mutex::new(0)),
+                names_sync: Arc::default(),
+                start_gate: Arc::default(),
+                runtime_gpu: None,
+                link,
+                id: id.to_owned(),
+                name: format!("{OWNED_KEY}{id}"),
+                layers,
+                spec,
+                created: now,
+                status: if running { Status::Running } else { Status::Created },
+                started: running.then_some(now),
+                finished: None,
+                network_ids: BTreeMap::new(),
+                exit_code: 0,
+                start_error: String::new(),
+                oom_killed: false,
+                vm_stopped: false,
+                stopped_by_user: false,
+                restart_count: 0,
+                restart_pending: false,
+                exits: 0,
+                size: None,
+                ip: None,
+                pid,
+                forwards: None,
+                detached_ports: Vec::new(),
+                checkpoint: Default::default(),
+                in_guest: running,
+                live: running,
+                early_input: Vec::new(),
+                early_close: false,
+                start_owed: false,
+                paused,
+                extra_ips: Vec::new(),
+                extra_ifs: Vec::new(),
+                ip6: None,
+                extra_ip6s: Vec::new(),
+                log,
+                attached: Vec::new(),
+            },
+        );
+        self.owned.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_owned());
+        Ok(())
+    }
+
+    /// Starts a task's container held: its process exists, stopped just
+    /// before exec, until [`Engine::go`]. Returns its pid.
+    pub fn start_owned(&self, id: &str) -> Result<u32, Error> {
+        let key = format!("{OWNED_KEY}{id}");
+        self.start_inner(&key, Start::User)?;
+        self.with(&key, |c| c.pid)
+    }
+
+    /// Lets a held task's process exec.
+    pub fn go(&self, id: &str) -> Result<(), Error> {
+        Ok(self.container_link(id)?.go(id)?)
+    }
+
+    /// Asks the node agent to spawn a per-pod keeper for `pod_id` (Piece 3k-4).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn spawn_keeper(&self, pod_id: &str, cgroup_parent: &str) -> Result<(u32, u64), Error> {
+        Ok(self.vm()?.spawn_keeper(pod_id, cgroup_parent)?)
+    }
+
+    /// Forgets a task's container that is not running. Its writable layer
+    /// stays: it belongs to the snapshot.
+    /// Marks an owned container as exited in the engine (used when its pod
+    /// keeper dies or is torn down without emitting an `Exited` frame) so
+    /// subsequent `forget_owned` and `RemovePodSandbox` succeed immediately.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn mark_owned_dead(&self, id: &str, exit_code: i32) {
+        let mut st = self.lock();
+        if let Some(c) = st.containers.get_mut(id)
+            && c.spec.owner.is_some()
+            && c.status == Status::Running
+        {
+            c.status = Status::Exited;
+            c.exit_code = exit_code;
+            c.finished = Some(SystemTime::now());
+            c.pid = 0;
+            drop(st);
+            self.changed.notify_all();
+        }
+    }
+
+    pub fn forget_owned(&self, id: &str) -> Result<(), Error> {
+        let mut st = self.lock();
+        match st.containers.get(id) {
+            Some(c) if c.spec.owner.is_none() => return Err(Error::NotFound(format!("No such container: {id}"))),
+            Some(c) if c.status == Status::Running => return Err(Error::Conflict("task is running".into())),
+            Some(_) => {}
+            None => return Ok(()),
+        }
+        let anon = st.containers.remove(id).map(|c| c.spec.anon_volumes).unwrap_or_default();
+        st.execs.retain(|_, e| e.container_id != id);
+        drop(st);
+        self.owned.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.changed.notify_all();
+        // Only a CRI container's image VOLUMEs: they go with its task.
+        for v in anon {
+            self.delete_volume_data(&v);
+        }
+        Ok(())
+    }
+
+    /// Deletes a snapshot's writable layer in the guest, if the VM is
+    /// awake; a sleeping one drops it at its next boot (`retain`).
+    pub fn remove_writable(&self, id: &str) {
+        if let Some(vm) = self.awake_container_link(id) {
+            let _ = vm.remove(id);
+        }
+    }
+
+    /// Where the task service hears about its containers' output and exits.
+    pub fn set_owned_hooks(&self, hooks: Arc<dyn OwnedHooks>) {
+        let _ = self.owned_hooks.set(hooks);
     }
 
     /// Resolves an id, an id prefix or a name to the full id.
     pub fn resolve(&self, key: &str) -> Result<String, Error> {
         let st = self.lock();
         resolve(&st, key)
+    }
+
+    /// The lock that orders a container's DNS name changes (see `names_sync`).
+    fn names_sync(&self, id: &str) -> Option<Arc<Mutex<()>>> {
+        self.lock().containers.get(id).map(|c| c.names_sync.clone())
     }
 
     fn lifecycle(&self, key: &str) -> Result<Arc<Mutex<u64>>, Error> {
@@ -2485,28 +7194,42 @@ impl Engine {
         let lifecycle = self.lifecycle(key)?;
         let _starting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let generation = *_starting;
-        {
+        let link = {
             let st = self.lock();
             let id = resolve(&st, key)?;
             let c = &st.containers[&id];
             c.ensure_unfenced()?;
+            // A start by the restart policy only while it is still pending:
+            // nothing to boot a VM for otherwise.
             if c.status == Status::Running || (reason == Start::VmRecovery && !recover_after_vm_loss(c))
                 || (reason == Start::Restart && c.stopped_by_user)
-                || (matches!(reason, Start::Restart | Start::DaemonRestart) && !c.restart_pending)
+                || (reason != Start::User && !c.restart_pending)
             {
                 return Ok(());
             }
             if !c.spec.checkpoint_wait && c.spec.entrypoint.is_empty() && c.spec.cmd.is_empty() {
                 return Err(Error::BadRequest("no command specified".into()));
             }
-        }
+            // Checked again in start_on_vm, under the lock Stop's holds take.
+            if reason != Start::User && (self.is_stopped() || self.parking.load(std::sync::atomic::Ordering::SeqCst)) {
+                return Err(Error::Io(io::Error::new(io::ErrorKind::WouldBlock, STOPPED)));
+            }
+            c.link
+        };
         drop(_starting);
+        let _awake = self.hold_awake();
         // Retirement and boot own no container lock. A manual action can
         // invalidate this attempt while the previous VM is stopping.
         let _preparing = self.image_preparation();
-        let prepared = self.vm_inner(reason == Start::VmRecovery);
+        let prepared = if link.is_agent() {
+            self.vm_inner(reason == Start::VmRecovery).map(ContainerLink::Vm)
+        } else {
+            self.link_of(link)
+        };
         let _starting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         if !super::lifecycle_generation::is_current(*_starting, generation) {
+            // Removed meanwhile: "No such container", as on Docker.
+            self.resolve(key)?;
             return Err(Error::Conflict("container start was canceled".into()));
         }
         let vm = match prepared {
@@ -2524,8 +7247,8 @@ impl Engine {
 
     /// Own the lifecycle lock through guest creation, then release it before
     /// input delivery, which may wait indefinitely for the program to read.
-    fn start_on_vm(&self, key: &str, reason: Start, vm: Arc<VmLink>, starting: MutexGuard<'_, u64>) -> Result<(), Error> {
-        let (id, layers, argv, mut spec, size) = {
+    fn start_on_vm(&self, key: &str, reason: Start, vm: ContainerLink, starting: MutexGuard<'_, u64>) -> Result<(), Error> {
+        let (id, layers, argv, mut spec, size, gate) = {
             let mut st = self.lock();
             let id = resolve(&st, key)?;
             // Under the same lock as Lost: either this claim belongs to
@@ -2539,6 +7262,11 @@ impl Engine {
                 }
                 return Err(Error::Io(io::Error::other("the VM stopped")));
             }
+            // Asagiri stopped or stopping (Stop, the VM's sleep on request): the
+            // restart policy waits for Start, still pending, so Stop holds it.
+            if reason != Start::User && (self.is_stopped() || self.parking.load(std::sync::atomic::Ordering::SeqCst)) {
+                return Err(Error::Io(io::Error::new(io::ErrorKind::WouldBlock, STOPPED)));
+            }
             let c = st.containers.get_mut(&id).expect("resolved");
             if (reason == Start::VmRecovery && !recover_after_vm_loss(c)) || (reason == Start::Restart && c.stopped_by_user) {
                 return Ok(());
@@ -2551,7 +7279,7 @@ impl Engine {
             // A start by the restart policy: only while it is still pending.
             // A `stop` takes that away (mark_stopped) and answered as if it
             // ended the container, so it must not start after all.
-            if matches!(reason, Start::Restart | Start::DaemonRestart) && !std::mem::take(&mut c.restart_pending) {
+            if reason != Start::User && !std::mem::take(&mut c.restart_pending) {
                 return Ok(());
             }
             let argv = c.argv();
@@ -2580,13 +7308,62 @@ impl Engine {
                 c.stopped_by_user = false;
                 c.restart_count = 0;
             }
-            (id, c.layers.clone(), argv, c.spec.clone(), c.size.or(c.spec.console_size))
+            // Shut under the same lock that marks it Running: an exec or
+            // copy that sees Running also finds the gate shut.
+            let gate = c.begin_start();
+            // This run's exit, once reported, counts one more.
+            let exits = c.exits;
+            c.start_owed = true;
+            let out = (id.clone(), c.layers.clone(), argv, c.spec.clone(), c.size.or(c.spec.console_size), (gate, exits));
+            drop_unstarted_execs(&mut st.execs, &id);
+            // A volume is filled from the image by the first start that
+            // finds it empty, while that start is under way. Collected
+            // here, under the lock that shut the gate just above, and only
+            // of gates shut already by other containers: every wait below
+            // is for a start that began earlier than this one, and each of
+            // those gates belongs to that one start alone (see `StartGate`),
+            // so no two starts can wait for each other. (A container that
+            // shares nothing with an earlier start has no wait at all.)
+            let earlier = shared_volume_gates(&st, &id, &out.3);
+            let halted = self.halting();
+            (out.0, out.1, out.2, out.3, out.4, (out.5.0, out.5.1, earlier, halted))
         };
         self.clear_stopping_op(&id);
+        self.mark_volumes_dirty(spec.volumes.iter().chain(&spec.anon_volumes));
+        let (gate, exits, earlier, halted_at_claim) = gate;
         // A bind source that is a link is followed again at every start, as
         // Docker does: re-pointing it between runs (a `current` release
-        // link) mounts the new target.
-        spec.mounts = super::api::fresh_bind_sources(&spec.mounts, &spec.mount_info);
+        // link) mounts the new target; stale pre-fix mounts are refused here.
+        spec.mounts = match super::api::revalidate_and_refresh_mounts(self, &spec.mounts, &spec.mount_info, !spec.mount_label.is_empty(), spec.owner.is_some()) {
+            Ok(m) => m,
+            Err(e) => {
+                self.fail_start(&id, &spec, &e);
+                return Err(e);
+            }
+        };
+        // Resolve GPU DeviceRequests / CDI devices live on every start so host
+        // driver upgrades and revoked CDI specs take effect immediately, and
+        // runtime GPU env never leaks into `Config.Env` or `docker commit`.
+        let gpu_edits = match super::gpu::resolve_request_for_host(&spec.host_opts, spec.privileged) {
+            Ok(edits) => edits,
+            Err(e) => {
+                let e = Error::BadRequest(e);
+                self.fail_start(&id, &spec, &e);
+                return Err(e);
+            }
+        };
+        if !gpu_edits.is_empty() {
+            spec.mounts.extend(gpu_edits.mounts.iter().cloned());
+            super::gpu::merge_env(&mut spec.env, &gpu_edits);
+        }
+        if let Some(c) = self.lock().containers.get_mut(&id) {
+            c.runtime_gpu = (!gpu_edits.is_empty()).then(|| gpu_edits.clone());
+        }
+        super::api::refresh_ssh_agent_mounts(&spec.mount_info);
+        #[cfg(target_os = "macos")]
+        if spec.mounts.iter().any(|m| m.starts_with("/mnt/mac/")) {
+            super::watch::notify();
+        }
         let mut hostname = if spec.hostname.is_empty() { id[..12].to_owned() } else { spec.hostname.clone() };
         let mut domainname = spec.domainname.clone();
         // `--network container:<id>`: that container's namespace, hostname
@@ -2606,12 +7383,39 @@ impl Engine {
             },
             None => None,
         };
+        // `--ipc container:<id>`: that container's IPC namespace and /dev/shm;
+        // it has to be running and shareable, as with Docker.
+        let ipc_joined = match spec.host_opts["IpcMode"].as_str().and_then(|m| m.strip_prefix("container:")).map(|t| self.ipc_container(&id, t)) {
+            Some(Ok(target)) => Some(target),
+            Some(Err(e)) => {
+                self.fail_start(&id, &spec, &e);
+                return Err(e);
+            }
+            None => None,
+        };
         let mut flags = 0;
-        let net = self.lock_networks().find(&spec.network_mode).cloned();
+        // The network's subnet, checked against the host's once more before
+        // its first container (Kiri-489). A node-mode pod holder with a pinned
+        // netns (`spec.netns_path`) skips Asagiri's bridge and IPAM entirely.
+        let net = if spec.netns_path.is_some() {
+            None
+        } else {
+            let mut nets = self.lock_networks();
+            match nets.settle(&spec.network_mode) {
+                Ok(()) => nets.find(&spec.network_mode).cloned(),
+                Err(e) => {
+                    drop(nets);
+                    let e = Error::Conflict(e);
+                    self.fail_start(&id, &spec, &e);
+                    return Err(e);
+                }
+            }
+        };
         if let Some(Err(e)) = net.as_ref().map(|n| n.check_mac(&spec.mac_address)) {
             self.fail_start(&id, &spec, &e);
             return Err(Error::Io(io::Error::other(e)));
         }
+        self.sync_internal_subnets();
         let links = match net.as_ref().map(|n| self.link_hosts(&id, &spec, n)).transpose() {
             Ok(l) => l.unwrap_or_default(),
             Err(e) => {
@@ -2619,12 +7423,26 @@ impl Engine {
                 return Err(e);
             }
         };
+        let prospective_net = {
+            let nets = self.lock_networks();
+            prospective_forwarding_network(&spec, net.as_ref(), &nets)
+        };
+        if let Err(e) = bridge_host_binding(prospective_net.as_ref(), &spec.ports) {
+            let e = Error::BadRequest(e);
+            self.fail_start(&id, &spec, &e);
+            return Err(e);
+        }
         let mut dns_names: Vec<String> = Vec::new();
         let mut net6_opts: Vec<String> = Vec::new();
         let (bridge, ip, prefix, gateway) = match net.as_ref().map(|n| n.driver.as_str()) {
             Some("host") => {
                 flags |= run_flags::NET_HOST;
-                (String::new(), [0; 4], 0, [0; 4])
+                // Pass the default bridge's gateway and prefix so the VM's
+                // agent can bring up asagiri0 on demand for host-network DNS
+                // before any bridged container starts, while keeping `bridge`
+                // empty so this container is not treated as bridged.
+                let (prefix, gateway) = self.lock_networks().find("bridge").map_or((0, [0; 4]), |b| (b.prefix, b.gateway));
+                (String::new(), [0; 4], prefix, gateway)
             }
             Some("bridge" | "macvlan" | "ipvlan") => {
                 let n = net.as_ref().expect("matched");
@@ -2661,6 +7479,9 @@ impl Engine {
                         if spec.gw_priority != 0 {
                             net6_opts.push(format!("{}={}", asagiri_proto::net_opts::GW_PRIORITY, spec.gw_priority));
                         }
+                        if n.no_gateway4() {
+                            net6_opts.push(format!("{}=1", asagiri_proto::net_opts::NO_GATEWAY4));
+                        }
                         net6_opts.push(format!("{}={}", asagiri_proto::net_opts::NETWORK, n.name));
                         if let Some(mtu) = n.mtu() {
                             net6_opts.push(format!("{}={mtu}", asagiri_proto::net_opts::MTU));
@@ -2688,6 +7509,19 @@ impl Engine {
                     flags |= run_flags::DNS_GATEWAY;
                     let name = self.lock().containers.get(&id).map(|c| c.name.clone()).unwrap_or_default();
                     dns_names = endpoint_names(&name, &spec.aliases, &id, &hostname);
+                } else {
+                    // On the default bridge and connected to a user network
+                    // before it started (k3d's load balancer): its other
+                    // networks are plugged in only once it runs, so the
+                    // embedded DNS is its resolver from the start, and answers
+                    // their names from the start, as on Docker, not after the
+                    // program has looked them up (Kiri-449). Its own name is not
+                    // registered on the bridge.
+                    let user = self.user_network_bridges(&spec);
+                    if !user.is_empty() {
+                        flags |= run_flags::DNS_GATEWAY;
+                        net6_opts.extend(user.iter().map(|b| format!("{}={b}", asagiri_proto::net_opts::DNS_BRIDGE)));
+                    }
                 }
                 (n.bridge.clone(), ip, n.prefix, n.gateway)
             }
@@ -2695,7 +7529,7 @@ impl Engine {
                 flags |= run_flags::NET_NONE;
                 (String::new(), [0; 4], 0, [0; 4])
             }
-            None if joined.is_some() => (String::new(), [0; 4], 0, [0; 4]),
+            None if joined.is_some() || spec.netns_path.is_some() => (String::new(), [0; 4], 0, [0; 4]),
             None => {
                 let e = Error::NotFound(format!("network {} not found", spec.network_mode));
                 self.fail_start(&id, &spec, &e);
@@ -2723,6 +7557,11 @@ impl Engine {
         if spec.init == Some(true) {
             flags |= run_flags::INIT;
         }
+        if spec.pause {
+            flags |= run_flags::PAUSE;
+        } else if spec.owner.is_some() {
+            flags |= run_flags::HOLD;
+        }
         if spec.checkpoint_wait {
             flags |= run_flags::CHECKPOINT_WAIT;
         }
@@ -2730,28 +7569,36 @@ impl Engine {
         let hosts = hosts_lines(&spec.extra_hosts, links);
         let mut opts = net_opts(&spec, joined.as_deref(), &domainname);
         opts.extend(net6_opts);
-        let net_args = asagiri_proto::Net { bridge: &bridge, ip, prefix, gateway, extra_hosts: &hosts, dns_names: &dns_names, opts: &opts };
+        if let Some(ref pod_id) = spec.pod_id {
+            opts.push(format!("{}={pod_id}", asagiri_proto::net_opts::POD_ID));
+        }
+        if let Some(ref netns_path) = spec.netns_path {
+            opts.push(format!("{}={netns_path}", asagiri_proto::net_opts::NETNS_PATH));
+        }
+        // A CRI pod's container: its holder's namespaces (or a target's PID one).
+        if let Some(pod) = &spec.pod {
+            for (key, target) in [(asagiri_proto::net_opts::IPCNS, &pod.ipc), (asagiri_proto::net_opts::UTSNS, &pod.uts), (asagiri_proto::net_opts::PIDNS, &pod.pid)] {
+                if let Some(t) = target
+                    && !opts.iter().any(|o| o.strip_prefix(key).is_some_and(|r| r.starts_with('=')))
+                {
+                    opts.push(format!("{key}={t}"));
+                }
+            }
+        }
         // Joining a host-network container is the host's namespace too: its
         // net.* sysctls would change the whole VM (or Linux host).
         let joined_host = joined_mode.is_some_and(|m| self.lock_networks().find(&m).is_some_and(|n| n.driver == "host"));
-        let mut host_opts = match spec.guest_opts(flags & run_flags::NET_HOST != 0 || joined_host) {
+        let mut host_opts = match spec.start_opts(flags & run_flags::NET_HOST != 0 || joined_host) {
             Ok(o) => o,
             Err(e) => {
                 self.fail_start(&id, &spec, &e);
                 return Err(e);
             }
         };
+        // `--pid container:<id>`: that container's PID namespace; it has to
+        // be another running container, as with Docker.
         if let Some(donor) = spec.host_opts["PidMode"].as_str().and_then(super::hostopts::pid_donor) {
-            let resolved = {
-                let st = self.lock();
-                resolve(&st, donor).and_then(|target| {
-                    if target == id || st.containers[&target].status != Status::Running {
-                        return Err(Error::Conflict(format!("PID donor {donor} must be another running container")));
-                    }
-                    Ok(target)
-                })
-            };
-            match resolved {
+            match self.pid_container(&id, donor) {
                 Ok(target) => host_opts.push(format!("pid-donor\t{target}")),
                 Err(e) => {
                     self.fail_start(&id, &spec, &e);
@@ -2759,7 +7606,33 @@ impl Engine {
                 }
             }
         }
-        if let Err(e) = self.restore_layers(&vm, &layers) {
+        if !gpu_edits.is_empty() {
+            match gpu_edits.guest_opt_lines() {
+                Ok(lines) => host_opts.extend(lines),
+                Err(e) => {
+                    let e = Error::BadRequest(e);
+                    self.fail_start(&id, &spec, &e);
+                    return Err(e);
+                }
+            }
+        }
+        if let Some(target) = ipc_joined {
+            host_opts.retain(|l| !l.starts_with("ipc\tcontainer\t"));
+            host_opts.push(format!("ipc\tcontainer\t{target}"));
+        }
+        let container_name = self.lock().containers.get(&id).map(|c| c.name.clone()).unwrap_or_default();
+        if let Some(opt) = k8s_timer_slack_opt(&container_name, &spec) {
+            host_opts.push(opt);
+        }
+        if let Some(opt) = k8s_rootfs_rshared_opt(&container_name, &spec) {
+            host_opts.push(opt);
+        }
+        if let Some(opt) = machine_devsync_opt(&container_name, &spec) {
+            host_opts.push(opt);
+        }
+        if let Some(agent_vm) = vm.as_vm()
+            && let Err(e) = self.restore_layers(agent_vm, &layers)
+        {
             self.fail_start(&id, &spec, &e);
             return Err(e);
         }
@@ -2775,53 +7648,198 @@ impl Engine {
             Vec::new()
         };
         let extra_args: Vec<_> = extra_networks.iter().map(Attachment::wire).collect();
-        match vm.run(&id, &layers, &argv, &spec.env, &spec.cwd, &spec.user, &hostname, flags, net_args, &spec.mounts, &spec.limits.wire(), spec.caps, &host_opts, &extra_args) {
-            Ok(pid) => {
-                if let Some(c) = self.lock().containers.get_mut(&id).filter(|c| c.status == Status::Running) {
+        // Waits for the fill of a volume this container shares with a start
+        // still under way, as it did when the guest's one thread did the
+        // fill: else it would run on a half-filled volume. No lock is held.
+        // If that start failed, its gate is open too and this one finds the
+        // volume still empty and fills it; if that container was removed,
+        // its gate (an Arc kept here) was opened by its start's guard all
+        // the same.
+        for g in &earlier {
+            g.wait();
+        }
+        // The guest knows nothing of this container while it waits, so a
+        // stop signal sent meanwhile (Asagiri's Stop, the VM's sleep, the
+        // daemon's shutdown: each sets its flag before it signals) was
+        // dropped there. Looked at again under the lock Stop reads the
+        // containers with: running it now would leave it running after Stop.
+        // It ends as a start that failed, which Stop sees as no longer Running.
+        if !earlier.is_empty()
+            && let Some(e) = self.refuse_waited_start(&id, &spec, reason, halted_at_claim, || vm.is_disconnected())
+        {
+            return Err(e);
+        }
+        let cancelled = || gate.0.cancel.load(std::sync::atomic::Ordering::SeqCst);
+        // Pieces 3g-2 & 3g-3: under the Linux systemd cgroup driver, create a
+        // transient delegated scope `asagiri-<id>.scope` in the pod's slice (CRI)
+        // or `asagiri.slice` (Docker / containerd-API) via D-Bus StartTransientUnit
+        // with a short-lived helper process, pass its exact path to asagiri-init
+        // for CLONE_INTO_CGROUP, then reap the helper on success (or stop the
+        // scope on failure so a failed clone leaves no scope).
+        #[cfg(target_os = "linux")]
+        let scope_guard = if crate::daemon::cgroups::systemd_driver_active() && !cancelled() {
+            let raw_parent = spec.host_opts["CgroupParent"].as_str().unwrap_or("");
+            let is_cri_pod = spec.pod_id.is_some()
+                || spec.owner.as_ref().is_some_and(|o| o.namespace == super::cri::NS);
+            let slice = crate::daemon::cgroups::slice_for_container(raw_parent, is_cri_pod);
+            let unit = crate::daemon::cgroups::scope_unit_name(&id);
+            match crate::daemon::cgroups::ScopeGuard::create(&unit, &slice) {
+                Ok(sg) => {
+                    host_opts.retain(|l| !l.starts_with("cgroup_parent\t"));
+                    host_opts.push(format!("cgroup_parent\t{}", sg.cgroup_path()));
+                    Some(sg)
+                }
+                Err(e) => {
+                    let err = Error::Io(e);
+                    self.fail_start(&id, &spec, &err);
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(agent_vm) = vm.as_vm() {
+            let watched = self.lock().containers.get(&id).is_some_and(watches_host_binds);
+            super::watch::prepare_start(agent_vm, &spec.mounts, watched);
+        }
+        let run_once = || {
+            let net_args = asagiri_proto::Net { bridge: &bridge, ip, prefix, gateway, extra_hosts: &hosts, dns_names: &dns_names, opts: &opts };
+            vm.run(&id, &layers, &argv, &spec.env, &spec.cwd, &spec.user, &hostname, flags, net_args, &spec.mounts, &spec.limits.wire(), spec.caps, &host_opts, &extra_args, &gate.0.cancel)
+        };
+        let mut started = if cancelled() {
+            Err(io::Error::other("cancelled before it reached the guest"))
+        } else {
+            run_once()
+        };
+        // `VmLink::layers` avoids redundant `LayerQuery` round-trips on hot starts;
+        // if an unpacked layer was deleted on the guest's disk while the VM stayed
+        // up (`start-restores-layer`), evict its cached digests, re-query/re-send
+        // the missing layer(s), and retry once.
+        if let Err(ref e) = started
+            && !cancelled()
+            && is_missing_unpacked_layer_error(&e.to_string())
+        {
+            let restore_res = if let Some(agent_vm) = vm.as_vm() {
+                agent_vm.forget_layers(&layers);
+                self.restore_layers(agent_vm, &layers)
+            } else {
+                self.vm().map_err(Error::Io).and_then(|agent_vm| {
+                    agent_vm.forget_layers(&layers);
+                    self.restore_layers(&agent_vm, &layers)
+                })
+            };
+            if let Err(restore_err) = restore_res {
+                self.fail_start(&id, &spec, &restore_err);
+                return Err(restore_err);
+            }
+            started = if cancelled() {
+                Err(io::Error::other("cancelled before it reached the guest"))
+            } else {
+                run_once()
+            };
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(sg) = scope_guard {
+            if started.is_ok() {
+                sg.commit(spec.limits.pids_max);
+            } else {
+                drop(sg);
+            }
+        }
+        if let Ok(pid) = started {
+            let mut exited = false;
+            if let Some(c) = self.lock().containers.get_mut(&id) {
+                // A short command may already have exited; it was on its
+                // networks all the same.
+                for n in net.iter().chain(extra_networks.iter().map(|a| &a.network)) {
+                    c.network_ids.insert(n.name.clone(), n.id.clone());
+                }
+                exited = c.status != Status::Running;
+                if !exited {
                     c.pid = pid;
                 }
             }
-            Err(e) => {
-                crate::diag::warn!("container did not start", id = &id[..12], image = spec.image, error = e);
-                self.fail_start(&id, &spec, &e);
-                return Err(start_error(e));
+            // Its exit was saved without them, and nothing below saves again.
+            if exited && !spec.auto_remove {
+                self.save();
             }
         }
+        // A failed start is cleaned up before the gate opens, as on every
+        // earlier failure above: an exec or a copy waiting on it then finds
+        // the container as the failure left it, not half-way there.
+        if let Err(e) = started {
+            let e = self.map_guest_rofs_io(e, false);
+            crate::diag::warn!("container did not start", id = &id[..12], image = spec.image, error = e);
+            let msg = asagiri_proto::fmt_err_chain(&e);
+            let oci_refused = msg.starts_with("unable to start container process: ");
+            let user_refused = msg.starts_with("unable to find user ") || msg.starts_with("unable to find group ");
+            match gate.0.cancelled_by() {
+                // Docker refuses a start that a removal got to first before
+                // the start touches the container: its exit code stays 0,
+                // which is what a waiter on the removed container gets.
+                Some(Cancel::Removed) => self.fail_start_code(&id, &spec, 0, e.to_string()),
+                // A stuck start that a stop or kill ended: its first process
+                // was killed, as the stop or kill would have killed it.
+                Some(Cancel::Stopped) => self.fail_start_code(&id, &spec, 128 + libc::SIGKILL, e.to_string()),
+                None => {
+                    self.fail_start(&id, &spec, &e);
+                    if (oci_refused || user_refused) && exits == 0 && !spec.auto_remove {
+                        let mut st = self.lock();
+                        if let Some(c) = st.containers.get_mut(&id).filter(|c| c.status == Status::Exited && c.exits == 1) {
+                            c.status = Status::Created;
+                            c.exits = 0;
+                            c.started = None;
+                            c.finished = None;
+                        }
+                        drop(st);
+                        self.save();
+                    }
+                }
+            }
+            if let Some(cancelled_err) = cancelled_start_error(gate.0.cancelled_by(), &id) {
+                return Err(cancelled_err);
+            }
+            if oci_refused {
+                return Err(Error::BadRequest(msg));
+            }
+            return Err(start_error(e));
+        }
+        // Before anything below, which may itself exec (a health probe),
+        // and after the pid and all configured networks are in place: order
+        // port publishing against operations waiting on the start gate.
+        let sync = self.names_sync(&id);
+        let order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+        drop(gate);
         if let (true, Some((rows, cols))) = (spec.tty, size) {
             let _ = vm.resize(&id, rows, cols);
         }
-        // Nothing outside a macvlan or ipvlan network reaches its
-        // containers: Docker publishes no ports for them either.
-        let own_link = net.as_ref().is_some_and(|n| n.own_link());
-        let forward_mode = if flags & run_flags::NET_HOST != 0 { "host" } else { spec.network_mode.as_str() };
-        if !spec.ports.is_empty() && !own_link && flags & run_flags::NET_NONE == 0
-            && let Some(target) = port_forward_target(forward_mode, Some(ip), cfg!(target_os = "linux"))
+        // A container that left all its networks or lives only on `--internal`
+        // networks keeps its `-p` bindings but has no open endpoint for them,
+        // as on Docker, where it publishes none. On a Linux host, `--network
+        // host` is the daemon's own network namespace, so published ports are
+        // discarded at start as on Docker and the container binds them itself
+        // (#764); on macOS it runs in the VM's network namespace, so the Mac
+        // still forwards to 127.0.0.1 there. Nothing outside a macvlan or
+        // ipvlan network reaches its containers: Docker publishes no ports
+        // for them either.
+        if spec.netns_path.is_none()
+            && let Some(agent_vm) = vm.as_vm()
+            && let Err(e) = self.publish_started_ports(Some(agent_vm), &id, &spec.ports)
         {
-            match super::ports::start(vm.clone(), &id, &spec.ports, target) {
-                Ok(fw) => {
-                    let mut st = self.lock();
-                    if let Some(c) = st.containers.get_mut(&id).filter(|c| c.status == Status::Running && !vm.is_disconnected()) {
-                        c.forwards = Some(fw);
-                    } else {
-                        drop(st);
-                        drop(fw);
-                    }
-                }
-                Err(e) => {
-                    crate::diag::warn!("ports not published; container stopped", id = &id[..12], error = e);
-                    let message = e.to_string();
-                    if let Some(c) = self.lock().containers.get_mut(&id) {
-                        c.start_error = message.clone();
-                    }
-                    // Docker refuses to run a container whose ports clash.
-                    let _ = vm.kill(&id, libc::SIGKILL as u32);
-                    if !spec.auto_remove {
-                        self.save();
-                    }
-                    return Err(Error::Conflict(message));
-                }
+            // Docker refuses to run a container whose ports clash:
+            // no `start` for it.
+            if let Some(c) = self.lock().containers.get_mut(&id) {
+                c.start_error = e.to_string();
+                c.start_owed = false;
             }
+            let _ = vm.kill(&id, libc::SIGKILL as u32);
+            if !spec.auto_remove {
+                self.save();
+            }
+            return Err(e);
         }
+        drop(order);
         if vm.is_disconnected() {
             self.fail_start(&id, &spec, &"the VM stopped");
             return Err(Error::Io(io::Error::other("the VM stopped")));
@@ -2844,16 +7862,13 @@ impl Engine {
         // arriving meanwhile (and its CloseStdin) queues behind it rather
         // than overtaking it.
         loop {
-            let (early, close) = {
-                let mut st = self.lock();
-                let Some(c) = st.containers.get_mut(&id) else { break };
-                let early = std::mem::take(&mut c.early_input);
-                if !early.is_empty() {
-                    (early, false)
-                } else {
-                    c.live = true;
-                    (early, std::mem::take(&mut c.early_close))
-                }
+            let (early, close) = match self.take_early(&id, exits) {
+                Early::Input(early) => (early, false),
+                Early::Live { close } => (Vec::new(), close),
+                // Exited already (its exit overtook the end of a start that
+                // waited for its root): not live, and no `start` after its
+                // `die`.
+                Early::Gone => return Ok(()),
             };
             if early.is_empty() {
                 if close {
@@ -2861,14 +7876,56 @@ impl Engine {
                 }
                 break;
             }
+            // The guest takes no more of this than the program reads, which
+            // may be never: a stop or kill must not wait behind it for the
+            // container's lock. The process is there to signal now, and its
+            // exit ends this hand-over (its window closes) and the loop.
             let _ = vm.input(&id, &early);
         }
         self.health_start(&id);
         if !spec.auto_remove {
             self.save();
         }
-        self.emit_container("start", &id, &[]);
         Ok(())
+    }
+
+    /// The next step in making a started container live (see
+    /// `start_on_vm`), under the lock: input that arrived early to deliver
+    /// first, or live now (and whether its stdin closed early), its `start`
+    /// sent, or nothing, when this run (`exits`: its count of exits when it
+    /// started) has already exited. Its exit is reported apart from the
+    /// start, and with a start that waits for a new volume to fill it can
+    /// come first: the container is then not made live again, which would
+    /// send the next run's early input straight to a guest that has no
+    /// process for it; what was early for this run goes with it, and its
+    /// exit sent the `start` before its `die`.
+    fn take_early(&self, id: &str, exits: u64) -> Early {
+        let mut st = self.lock();
+        let Some(c) = st.containers.get_mut(id) else { return Early::Gone };
+        if c.status != Status::Running || c.exits != exits {
+            c.early_input.clear();
+            c.early_close = false;
+            return Early::Gone;
+        }
+        let early = std::mem::take(&mut c.early_input);
+        if !early.is_empty() {
+            drop(st);
+            self.changed.notify_all();
+            return Early::Input(early);
+        }
+        c.live = true;
+        if std::mem::take(&mut c.start_owed)
+            && let Some(attrs) = container_attrs(c)
+        {
+            // Under the lock, so its exit, reported under it too, sends its
+            // `die` only after this.
+            let (image, pid) = (c.spec.image.clone(), c.pid);
+            self.emit_container_with("start", id, &image, attrs, &[], pid);
+        }
+        let close = std::mem::take(&mut c.early_close);
+        drop(st);
+        self.changed.notify_all();
+        Early::Live { close }
     }
 
     /// Sends an event to every listener and keeps it for `--since`.
@@ -2889,6 +7946,17 @@ impl Engine {
             ev["id"] = id.into();
             ev["from"] = from.into();
         }
+        if let Some(pe) = match (typ, action) {
+            ("container", "create") => Some("container.created"),
+            ("container", "start") => Some("container.started"),
+            ("container", "stop" | "die") => Some("container.stopped"),
+            ("container", "destroy") => Some("container.removed"),
+            ("image", "pull") => Some("image.pulled"),
+            ("image", "delete") => Some("image.removed"),
+            _ => None,
+        } {
+            self.plugins.notify_event(pe, serde_json::json!({ "id": actor, "attributes": ev["Actor"]["Attributes"] }));
+        }
         let mut e = self.events.lock().unwrap_or_else(|e| e.into_inner());
         e.recent.push_back(ev.clone());
         while e.recent.len() > RECENT_EVENTS {
@@ -2907,15 +7975,34 @@ impl Engine {
 
     /// A container event, with its name, image and labels as attributes.
     pub fn emit_container(&self, action: &str, id: &str, extra: &[(&str, String)]) {
-        let Some((image, attrs)) = self.lock().containers.get(id).and_then(|c| container_attrs(c).map(|attrs| (c.spec.image.clone(), attrs))) else { return };
-        self.emit_container_with(action, id, &image, attrs, extra);
+        let exec = extra.iter().find(|(k, _)| *k == "execID").map(|(_, v)| v.as_str());
+        let found = {
+            let st = self.lock();
+            // The process the event is about, for containerd's task events.
+            let pid = |c: &Container| exec.map_or(c.pid, |e| st.execs.get(e).map_or(0, |e| e.pid));
+            // A containerd task's container has its own events (tasks.rs).
+            st.containers
+                .get(id)
+                .filter(|c| c.spec.owner.is_none())
+                .and_then(|c| container_attrs(c).map(|attrs| (c.spec.image.clone(), attrs, pid(c))))
+        };
+        let Some((image, attrs, pid)) = found else { return };
+        self.emit_container_with(action, id, &image, attrs, extra, pid);
     }
 
-    fn emit_container_with(&self, action: &str, id: &str, image: &str, mut attrs: serde_json::Map<String, serde_json::Value>, extra: &[(&str, String)]) {
+    fn emit_container_with(&self, action: &str, id: &str, image: &str, mut attrs: serde_json::Map<String, serde_json::Value>, extra: &[(&str, String)], pid: u32) {
+        // A task's container: the task service sends containerd's events.
+        if self.owned.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+            return;
+        }
         for (k, v) in extra {
             attrs.insert((*k).to_owned(), v.clone().into());
         }
-        self.emit("container", action, id, attrs, Some((id, image)));
+        self.bus.docker_container(action, id, image, &attrs, pid);
+        // Docker has no `oom` event of its own here: its `die` says so.
+        if action != "oom" {
+            self.emit("container", action, id, attrs, Some((id, image)));
+        }
     }
 
     /// An image event, as Docker sends one: `pull`, `tag`, `untag`,
@@ -2923,6 +8010,7 @@ impl Engine {
     pub fn emit_image(&self, action: &str, id: &str, name: &str) {
         let mut attrs = serde_json::Map::new();
         attrs.insert("name".into(), name.into());
+        self.bus.docker_image(action, name);
         self.emit("image", action, id, attrs, None);
     }
 
@@ -2939,6 +8027,13 @@ impl Engine {
         attrs.insert("name".into(), net.name.clone().into());
         attrs.insert("type".into(), net.driver.clone().into());
         self.emit("network", action, &net.id, attrs, None);
+    }
+
+    /// The guest bridges of the container's other networks that are
+    /// user-defined, whose names its embedded DNS resolves.
+    fn user_network_bridges(&self, spec: &Spec) -> Vec<String> {
+        let nets = self.lock_networks();
+        spec.extra_networks.iter().filter_map(|x| nets.find(&x.name).filter(|n| n.driver == "bridge" && !n.builtin() && !n.bridge.is_empty()).map(|n| n.bridge.clone())).collect()
     }
 
     /// Fixed addresses containers not running ask for on a network: an
@@ -2976,6 +8071,37 @@ impl Engine {
             mode = next.spec.network_mode.clone();
         }
         Ok((target, hostname, c.spec.domainname.clone(), mode))
+    }
+
+    /// For `--pid container:<target>`: the target's id. It has to be
+    /// running, as with Docker.
+    fn pid_container(&self, id: &str, target: &str) -> Result<String, Error> {
+        let st = self.lock();
+        let target = resolve(&st, target)?;
+        if target == id {
+            return Err(Error::BadRequest("cannot join own PID namespace".into()));
+        }
+        if st.containers.get(&target).is_none_or(|c| c.status != Status::Running) {
+            return Err(Error::Conflict(format!("cannot join PID of a non running container: {target}")));
+        }
+        Ok(target)
+    }
+
+    /// For `--ipc container:<target>`: the target's id. It has to be running
+    /// and created with `IpcMode: "shareable"`, as with Docker.
+    fn ipc_container(&self, id: &str, target: &str) -> Result<String, Error> {
+        let st = self.lock();
+        let target = resolve(&st, target)?;
+        if target == id {
+            return Err(Error::BadRequest("cannot join own IPC".into()));
+        }
+        let Some(c) = st.containers.get(&target).filter(|c| c.status == Status::Running) else {
+            return Err(Error::Conflict(format!("cannot join IPC of a non running container: {target}")));
+        };
+        if c.spec.host_opts["IpcMode"].as_str() != Some("shareable") {
+            return Err(Error::BadRequest(format!("container {target}: non-shareable IPC (hint: use IpcMode:shareable for the donor container)")));
+        }
+        Ok(target)
     }
 
     /// `--link` lines for /etc/hosts, as Docker writes them: `ip alias
@@ -3019,13 +8145,48 @@ impl Engine {
         Ok(out)
     }
 
+    /// The look after a start's wait (see the call): `Some(error)` when the
+    /// start must end instead of running, already failed (`fail_start`).
+    /// `vm_gone` is read under the engine lock. A start by the restart
+    /// policy or recovery took `restart_pending` at its claim; refused
+    /// because Asagiri began to stop, it puts it back under that same lock, so
+    /// Stop's hold keeps the container (Exited, pending) whether its loop
+    /// ran before or after this, and Start brings it back, as the same error
+    /// at the top of `start_on_vm` leaves it. Not when the VM is gone
+    /// (recovery and Lost own that) and not for `--rm` (`comes_back`).
+    fn refuse_waited_start(&self, id: &str, spec: &Spec, reason: Start, halted_at_claim: bool, vm_gone: impl FnOnce() -> bool) -> Option<Error> {
+        let (gone, refuse) = {
+            let mut st = self.lock();
+            let gone = vm_gone();
+            let refuse = refuse_after_wait(halted_at_claim, self.halting(), gone);
+            if refuse && !gone && reason != Start::User
+                && let Some(c) = st.containers.get_mut(id)
+            {
+                c.restart_pending = true;
+            }
+            (gone, refuse)
+        };
+        if !refuse {
+            return None;
+        }
+        let e = if gone { Error::Io(io::Error::other("the VM stopped")) } else { Error::Io(io::Error::new(io::ErrorKind::WouldBlock, STOPPED)) };
+        self.fail_start(id, spec, &e);
+        Some(e)
+    }
+
     /// Records a start that never reached the guest as an immediate exit,
     /// with the exit code Docker gives that failure (see `start_exit_code`).
+    /// A start the VM's crash ended keeps the crash's exit (255).
     fn fail_start(&self, id: &str, spec: &Spec, err: &dyn std::fmt::Display) {
         let message = err.to_string();
         let code = start_exit_code(&message);
-        let vm = self.link.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(vm) = vm {
+        self.fail_start_code(id, spec, code, message);
+    }
+
+    /// `fail_start` with the exit code given, and the message the start
+    /// failed with (`start_error`).
+    fn fail_start_code(&self, id: &str, spec: &Spec, code: i32, message: String) {
+        if let Some(vm) = self.raw_link(self.container_link_id(id)) {
             let _ = vm.is_lost();
         }
         let mut st = self.lock();
@@ -3033,6 +8194,8 @@ impl Engine {
         // Reclaim those even when preserving the crash's exit accounting.
         if let Some(c) = st.containers.get_mut(id) {
             c.start_error = message;
+            // A start that failed sends no `start`.
+            c.start_owed = false;
             if let Some(ip) = c.ip.take() {
                 self.release_ip(&c.spec.network_mode, ip);
             }
@@ -3052,6 +8215,9 @@ impl Engine {
         if let Some(c) = st.containers.get_mut(id) {
             c.status = Status::Exited;
             c.exits += 1;
+            c.live = false;
+            c.early_input.clear();
+            c.early_close = false;
             c.exit_code = code;
             c.finished = Some(SystemTime::now());
             c.attached.clear();
@@ -3065,21 +8231,27 @@ impl Engine {
         // "removed") before it reports the error; without it, it hung.
         let removed = if spec.auto_remove { st.containers.remove(id) } else { None };
         if removed.is_some() {
+            st.execs.retain(|_, e| e.container_id != id);
             note_removed(&mut st, id, code);
+        } else {
+            drop_unstarted_execs(&mut st.execs, id);
         }
         drop(st);
         self.changed.notify_all();
         if let Some(c) = removed {
+            super::selinux::release_container_labels(&c.spec.process_label, &c.spec.mount_label);
             self.release_image_blobs(&std::iter::once(c.spec.image_id.clone()).chain(c.layers.iter().cloned()).collect::<Vec<_>>());
-            if let Some(vm) = self.awake() {
-                let _ = vm.remove(id);
+            if let Some(vm) = self.awake_link_of(c.link)
+                && vm.remove(id).is_ok()
+            {
+                self.mark_disk_dirty();
             }
             lock_log(&c.log).remove();
             for v in c.spec.anon_volumes {
                 let _ = self.volume_remove(&v, false);
             }
             if let Some((image, attrs)) = actor {
-                self.emit_container_with("destroy", id, &image, attrs, &[]);
+                self.emit_container_with("destroy", id, &image, attrs, &[], 0);
             }
         }
         if !spec.auto_remove {
@@ -3144,23 +8316,49 @@ impl Engine {
         })
     }
 
-    /// Where `<host>` (a `*.asagiri.localhost` name) should go: the container
-    /// and the ports that could be its web port (domains.rs picks one).
-    /// Names are the container name, or `<service>.<project>` for Compose
-    /// services.
+    /// Where `<host>` (a `*.asagiri.localhost` or `*.asagiri.local` name) should go:
+    /// deterministic 3-tier resolution ordered by `(c.created, &c.id)` so a
+    /// container's `dev.asagiri.domain` label can never shadow another container's
+    /// name/ID or Compose `<service>.<project>`, nor blackhole routing via an
+    /// unroutable `--network none` container.
     pub fn route(&self, host: &str) -> Option<super::domains::Target> {
-        let host = host.split(':').next()?.to_ascii_lowercase();
+        let host = super::domains::parse_host_name(host)?;
         let name = host.strip_suffix(".asagiri.localhost").or_else(|| host.strip_suffix(".asagiri.local"))?.to_owned();
+        if !valid_domain_name(&name) {
+            return None;
+        }
         let st = self.lock();
-        let c = st.containers.values().find(|c| {
-            c.status == Status::Running && {
-                let label = |k: &str| c.spec.labels.get(k).and_then(|v| v.as_str()).unwrap_or("");
-                let service = format!("{}.{}", label("com.docker.compose.service"), label("com.docker.compose.project"));
-                // `dev.asagiri.domain=api.myapp` (comma-separated for several) picks the names.
-                let chosen = label(DOMAIN_LABEL).split(',').map(|d| own_name(d.trim())).any(|d| !d.is_empty() && d.eq_ignore_ascii_case(&name));
-                chosen || c.name.eq_ignore_ascii_case(&name) || service.eq_ignore_ascii_case(&name) || (name.len() >= 12 && c.id.starts_with(&name))
-            }
-        })?;
+        let mut running: Vec<&Container> = st.containers.values().filter(|c| c.status == Status::Running).collect();
+        running.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        fn label_of<'a>(c: &'a Container, k: &str) -> &'a str {
+            c.spec.labels.get(k).and_then(|v| v.as_str()).unwrap_or("")
+        }
+
+        // Tier 1: container name or >= 12-char container ID prefix.
+        let tier1 = running
+            .iter()
+            .copied()
+            .find(|c| c.name.eq_ignore_ascii_case(&name) || (name.len() >= 12 && c.id.starts_with(&name)));
+        // Tier 2: Compose `<service>.<project>` when both labels are non-empty.
+        let tier2 = || {
+            running.iter().copied().find(|c| {
+                let s = label_of(c, "com.docker.compose.service");
+                let p = label_of(c, "com.docker.compose.project");
+                !s.is_empty() && !p.is_empty() && format!("{s}.{p}").eq_ignore_ascii_case(&name)
+            })
+        };
+        // Tier 3: routable container (`--network host` or assigned IP) matching `dev.asagiri.domain`.
+        let tier3 = || {
+            running.iter().copied().find(|c| {
+                (c.spec.network_mode == "host" || c.ip.is_some())
+                    && label_of(c, DOMAIN_LABEL)
+                        .split(',')
+                        .map(own_name)
+                        .any(|d| !d.is_empty() && d.eq_ignore_ascii_case(&name))
+            })
+        };
+
+        let c = tier1.or_else(tier2).or_else(tier3)?;
         let ip = if c.spec.network_mode == "host" { [127, 0, 0, 1] } else { c.ip? };
         Some(super::domains::Target {
             ip,
@@ -3171,22 +8369,71 @@ impl Engine {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn mark_running_for_test(&self, id: &str, ip: [u8; 4]) {
+        let mut st = self.lock();
+        let c = st.containers.get_mut(id).unwrap();
+        c.status = Status::Running;
+        c.ip = Some(ip);
+    }
+
+    /// Checks whether a `/proc/<pid>/cgroup` snapshot belongs to one of this
+    /// engine's currently running containers under a root-owned `asagiri/<id>`
+    /// cgroup directory (#127). Prevents unprivileged host `unshare -Um` +
+    /// `newuidmap` processes from impersonating containers on `docker.container.sock`.
+    #[cfg(target_os = "linux")]
+    pub fn has_running_container_cgroup(&self, cgroup_text: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        for line in cgroup_text.lines() {
+            let Some((_, rest)) = line.split_once(':') else { continue };
+            let Some((_, rel_path)) = rest.split_once(':') else { continue };
+            if !rel_path.starts_with('/') {
+                continue;
+            }
+            let segs: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
+            for i in 1..segs.len() {
+                let id = segs[i];
+                if segs[i - 1] != "asagiri" || id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                    continue;
+                }
+                let is_running = self.lock().containers.get(id).is_some_and(|c| c.status == Status::Running);
+                if !is_running {
+                    continue;
+                }
+                let prefix = format!("/sys/fs/cgroup/{}", segs[..=i].join("/"));
+                let parent = format!("/sys/fs/cgroup/{}", segs[..i].join("/"));
+                if std::fs::symlink_metadata(&prefix).is_ok_and(|m| m.is_dir() && m.uid() == 0)
+                    && std::fs::symlink_metadata(&parent).is_ok_and(|m| m.is_dir() && m.uid() == 0)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// For the Finder view (macOS).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn fs_stat(&self, id: &str, path: &str) -> io::Result<super::vmlink::FileInfo> {
-        self.vm()?.fs_stat(id, path)
+        self.container_link(id)?.require_vm("fs_stat")?.fs_stat(id, path)
     }
 
     /// For the Finder view (macOS).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn fs_list(&self, id: &str, path: &str) -> io::Result<Vec<super::vmlink::FileInfo>> {
-        self.vm()?.fs_list(id, path)
+        self.container_link(id)?.require_vm("fs_list")?.fs_list(id, path)
     }
 
     /// For the Finder view (macOS).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn fs_read(&self, id: &str, path: &str, offset: u64, len: u32) -> io::Result<Vec<u8>> {
-        self.vm()?.fs_read(id, path, offset, len)
+        self.container_link(id)?.require_vm("fs_read")?.fs_read(id, path, offset, len)
+    }
+
+    /// For the Finder view (macOS).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn fs_read_link(&self, id: &str, path: &str) -> io::Result<Vec<u8>> {
+        self.container_link(id)?.require_vm("fs_read_link")?.fs_read_link(id, path)
     }
 
     /// A stream into the guest relay towards `ip:port`.
@@ -3195,9 +8442,63 @@ impl Engine {
         super::ports::open_relay(&vm, ip, port)
     }
 
+    /// Waits for a start of the container (see `StartGate`) and gives its
+    /// id, or the not-found error when it is gone by then: a `--rm`
+    /// container whose start failed, or that exited, while the call waited.
+    fn resolve_after_start(&self, key: &str) -> Result<String, Error> {
+        let id = self.resolve(key)?;
+        self.wait_for_start(&id);
+        // Again by its id; a task's container only answers to its task key.
+        if key.starts_with(OWNED_KEY) {
+            return resolve(&self.lock(), &format!("{OWNED_KEY}{id}"));
+        }
+        resolve(&self.lock(), &id)
+    }
+
+    /// Waits for a start of this container still under way (see
+    /// `StartGate`). Holds no lock while it waits.
+    fn wait_for_start(&self, id: &str) {
+        let gate = self.lock().containers.get(id).map(|c| c.start_gate.clone());
+        if let Some(gate) = gate {
+            gate.wait();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_copy_transport(&self, op: u8, id: &str, path: &str, flags: u32, layers: &[String], user: &str, mounts: &[String]) -> Result<CopyTransport, Error> {
+        #[cfg(test)]
+        if let Some(fixture) = self.copy_fixture.get() {
+            return fixture(self, op, id, path, flags).map(CopyTransport::Test);
+        }
+        let vm = self.vm()?;
+        vm.wait_cleanup(id)?;
+        self.restore_layers(&vm, layers)?;
+        let stream = vm.connect(asagiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        asagiri_proto::encode_copy(&mut out, op, id, path, flags, layers, user, mounts);
+        std::io::Write::write_all(&mut std::fs::File::from(stream.fd.try_clone()?), &out)?;
+        Ok(CopyTransport::Vm(stream))
+    }
+
     /// Opens a `docker cp` session with the guest for a container, running
-    /// or not: the request frame is sent, the caller does the rest.
-    pub fn copy(&self, key: &str, op: u8, path: &str, flags: u32) -> Result<asagiri_vmm::VsockStream, Error> {
+    /// or not: the request frame is sent, the caller does the rest while the
+    /// returned [`CopyStream`] keeps the VM awake.
+    pub fn copy(&self, key: &str, op: u8, path: &str, flags: u32) -> Result<CopyStream<'_>, Error> {
+        let use_mounts = matches!(op, asagiri_proto::copy_op::IN | asagiri_proto::copy_op::OUT | asagiri_proto::copy_op::STAT);
+        let (self_gate, shared_gates) = {
+            let st = self.lock();
+            let id = resolve(&st, key)?;
+            let c = st.containers.get(&id).expect("resolved");
+            let shared = if use_mounts { shared_volume_gates(&st, &id, &c.spec) } else { Vec::new() };
+            (c.start_gate.clone(), shared)
+        };
+        self_gate.wait();
+        for gate in shared_gates {
+            gate.wait();
+        }
+        // Looked up after the wait: a `--rm` start that failed meanwhile has
+        // removed the container, and a copy must not then write into a
+        // folder made again for a container that no longer exists.
         // Lock order: container lifecycle, short state snapshot, then cleanup
         // wait and frame submission with no state lock. The reader's Exited
         // callback never takes this lifecycle lock. This serializes setup with
@@ -3207,166 +8508,446 @@ impl Engine {
         self.open_copy(key, op, path, flags)
     }
 
-    pub fn verify_checkpoint_receiver(&self, key: &str, name: &str) -> Result<(), Error> {
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
-        let _verifying = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let volumes = self.with(&id, |c| {
-            if c.status != Status::Running || !c.in_guest {
-                return Err(Error::Conflict("mount verification requires a running receiver".into()));
-            }
-            Ok(checkpoint_receiver_volumes(c))
-        })??;
-        let vm = self.awake().ok_or_else(|| Error::Conflict("receiver guest stopped".into()))?;
-        vm.verify_checkpoint_receiver(&id, name, &volumes).map_err(|e| Error::Conflict(e.to_string()))
-    }
-
-    pub fn install_checkpoint_process(&self, key: &str, name: &str) -> Result<(), Error> {
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
-        let _restoring = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let volumes = self.with(&id, |c| {
-            c.ensure_unfenced()?;
-            if c.status != Status::Running || !c.in_guest || !c.spec.checkpoint_wait || c.paused {
-                return Err(Error::Conflict("process installation requires a running checkpoint receiver".into()));
-            }
-            Ok(checkpoint_receiver_volumes(c))
-        })??;
-        let vm = self.awake().ok_or_else(|| Error::Conflict("receiver guest stopped".into()))?;
-        vm.install_checkpoint_process(&id, name, &volumes).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock { Error::Conflict(error.to_string()) }
-            else { Error::Io(error) }
-        })
-    }
-
-    pub fn fence_checkpoint_receiver(&self, key: &str, fenced: bool) -> Result<(), Error> {
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
-        let _restoring = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        self.with(&id, |c| {
-            c.ensure_unfenced()?;
-            if c.status != Status::Running || !c.in_guest || !c.spec.checkpoint_wait || c.paused {
-                return Err(Error::Conflict("network fencing requires a running checkpoint receiver".into()));
-            }
-            Ok(())
-        })??;
-        let vm = self.awake().ok_or_else(|| Error::Conflict("receiver guest stopped".into()))?;
-        vm.fence_checkpoint_receiver(&id, fenced).map_err(|error| Error::Conflict(error.to_string()))
-    }
-
-    pub fn restore_checkpoint_input(&self, key: &str, name: &str) -> Result<(), Error> {
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
-        let _restoring = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        self.with(&id, |c| {
-            c.ensure_unfenced()?;
-            if c.status != Status::Running || !c.in_guest || !c.spec.open_stdin || c.spec.tty {
-                return Err(Error::Conflict("input replay requires a running receiver with non-TTY stdin".into()));
-            }
-            Ok(())
-        })??;
-        let vm = self.awake().ok_or_else(|| Error::Conflict("receiver guest stopped".into()))?;
-        vm.restore_checkpoint_input(&id, name).map_err(|e| match e.to_string().strip_prefix("conflict: ") {
-            Some(reason) => Error::Conflict(reason.into()),
-            None => Error::Io(e),
-        })
-    }
-
-    /// Keep the receiver stopped until the guest publishes the requested files.
-    pub fn restore_checkpoint_files(&self, key: &str, name: &str, op: u8) -> Result<(), Error> {
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
-        let _restoring = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        self.with(&id, |c| {
-            if c.status != Status::Created {
-                return Err(Error::Conflict("checkpoint restore requires a freshly created receiver".into()));
-            }
-            if op == asagiri_proto::copy_op::CHECKPOINT_NETWORK_FILES {
-                if c.spec.network_mode.starts_with("container:") {
-                    return Err(Error::Conflict("receiver uses another container's network files".into()));
-                }
-                let covered = c.spec.mounts.iter().filter_map(|m| m.split('\t').nth(1)).any(|target| {
-                    ["/etc/hosts", "/etc/hostname", "/etc/resolv.conf"].iter().any(|path| std::path::Path::new(path).starts_with(target))
-                });
-                if covered { return Err(Error::Conflict("a receiver mount covers its network files".into())); }
-            }
-            Ok(())
-        })??;
-        let stream = self.open_copy(&id, op, name, 0)?;
-        Self::restore_reply(&stream)
-    }
-
-    fn restore_reply(stream: &asagiri_vmm::VsockStream) -> Result<(), Error> {
-        let frame = super::api::guest_frame(&mut std::fs::File::from(stream.fd.try_clone()?))?;
-        match asagiri_proto::decode(&frame) {
-            Ok(asagiri_proto::Msg::CopyDone) => Ok(()),
-            Ok(asagiri_proto::Msg::Error(message)) => {
-                let message = message.strip_prefix("error: ").unwrap_or(message);
-                if let Some(reason) = message.strip_prefix("conflict: ") { return Err(Error::Conflict(reason.into())); }
-                Err(super::api::copy_error(message))
-            }
-            _ => Err(Error::Io(io::Error::other("invalid checkpoint restore reply"))),
-        }
-    }
-
-    /// Restore into a new volume before attaching any destination containers.
-    /// The catalog reservation prevents another create, attach or delete during
-    /// extraction. A successful catalog entry is visible only after publication.
-    pub fn restore_checkpoint_volume(&self, key: &str, name: &str, source: &str, destination: &str) -> Result<(), Error> {
-        if !super::volumes::valid_name(source) || !super::volumes::valid_name(destination) { return Err(Error::BadRequest("invalid volume name".into())); }
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
-        let _restoring = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.with(&id, |c| c.status == Status::Created)? { return Err(Error::Conflict("checkpoint restore requires a freshly created receiver".into())); }
-        let vm = self.vm()?;
-        vm.wait_cleanup(&id)?;
-        {
-            let mut volumes = self.lock_volumes();
-            if volumes.get(destination).is_some_and(|v| !v.options.is_empty()) { return Err(Error::Conflict("destination uses external volume driver options".into())); }
-            volumes.reserve(destination).map_err(Error::Conflict)?;
-        }
-        let result = (|| {
-            // Volume removal is one-way on the control link. Complete earlier
-            // removals before publishing on the independent archive connection.
-            vm.control_barrier()?;
-            let stream = vm.connect(asagiri_proto::COPY_PORT)?;
-            let mut frame = Vec::new();
-            asagiri_proto::encode_copy(&mut frame, asagiri_proto::copy_op::CHECKPOINT_VOLUME, &id, name, 0, &[] as &[&str], source, &[destination]);
-            std::io::Write::write_all(&mut std::fs::File::from(stream.fd.try_clone()?), &frame)?;
-            Self::restore_reply(&stream)?;
-            self.lock_volumes().publish_restored(destination).map_err(Error::Io)
-        })();
-        self.lock_volumes().release(destination);
-        if result? { self.emit_volume("create", destination); }
-        Ok(())
-    }
-
-    fn open_copy(&self, key: &str, op: u8, path: &str, flags: u32) -> Result<asagiri_vmm::VsockStream, Error> {
-        let (id, layers, user, mounts, readonly_rootfs) = {
+    /// The session itself. The caller holds the container's lifecycle lock.
+    fn open_copy(&self, key: &str, op: u8, path: &str, flags: u32) -> Result<CopyStream<'_>, Error> {
+        let (id, layers, spec) = {
             let st = self.lock();
             let id = resolve(&st, key)?;
             let c = &st.containers[&id];
-            (id.clone(), c.layers.clone(), c.spec.user.clone(), c.spec.mounts.clone(), c.spec.readonly_rootfs)
+            (id.clone(), c.layers.clone(), c.spec.clone())
         };
+        let (mounts, flags) = copy_mounts_and_flags(self, &spec, op, flags)?;
+        let awake = self.hold_awake();
+        let transport = self.open_copy_transport(op, &id, path, flags, &layers, &spec.user, &mounts)?;
+        if op == asagiri_proto::copy_op::IN {
+            self.mark_volumes_dirty(spec.volumes.iter().chain(&spec.anon_volumes));
+        }
+        Ok(CopyStream { transport, _awake: awake })
+    }
+
+    /// Runs a build step to its end and returns its exit code, its output
+    /// passed to `output` as it comes. A container on the normal runtime
+    /// (the same start as `docker run`, Docker's default capabilities and
+    /// seccomp filter, hostname `buildkitsandbox`), but not in the container
+    /// list. Its writable layer stays until [`Engine::step_remove`], for
+    /// [`Engine::step_layer`].
+    pub fn step_run(&self, step: &StepSpec<'_>, cancelled: &dyn Fn() -> bool, output: &mut dyn FnMut(Stream, &[u8])) -> Result<(i32, bool), Error> {
         let vm = self.vm()?;
-        vm.wait_cleanup(&id)?;
+        self.ensure_layers(
+            &vm,
+            step.layers
+                .iter()
+                .chain(step.mount_layers)
+                .map(|(d, m)| (d.as_str(), m.as_str(), None)),
+            false,
+            cancelled,
+        )?;
+        // stdin is a pipe closed at once, as BuildKit gives a RUN (a fifo
+        // that reads end of file), not /dev/null.
+        let mut flags = run_flags::STEP | run_flags::STDIN;
+        if step.privileged {
+            // BuildKit's insecure mode: every capability, no seccomp filter,
+            // the host's devices, /sys and the cgroups writable, as runc's
+            // privileged spec, which is what `docker run --privileged` gets.
+            flags |= run_flags::PRIVILEGED;
+        }
+        let mut lease = None;
+        let (bridge, ip, prefix, gateway) = match step.network {
+            StepNetwork::Host => {
+                flags |= run_flags::NET_HOST;
+                (String::new(), [0; 4], 0, [0; 4])
+            }
+            StepNetwork::None => {
+                flags |= run_flags::NET_NONE;
+                (String::new(), [0; 4], 0, [0; 4])
+            }
+            StepNetwork::Bridge => {
+                let n = {
+                    let mut nets = self.lock_networks();
+                    nets.settle("bridge").map_err(Error::Conflict)?;
+                    nets.find("bridge").cloned().ok_or_else(|| Error::NotFound("network bridge not found".into()))?
+                };
+                let avoid = self.wanted_addresses(&n.name);
+                let ip = self.lock_networks().allocate_avoiding(&n.name, &avoid).ok_or_else(|| Error::Conflict(format!("no free address left on network {}", n.name)))?;
+                lease = Some((n.name.clone(), ip));
+                (n.bridge.clone(), ip, n.prefix, n.gateway)
+            }
+        };
+        let opts: Vec<String> = lease.iter().map(|(n, _)| format!("{}={n}", asagiri_proto::net_opts::NETWORK)).collect();
+        let hosts = super::buildports::step_extra_hosts(crate::hostrelay::wsl_host_active());
+        let net = asagiri_proto::Net { bridge: &bridge, ip, prefix, gateway, extra_hosts: &hosts, dns_names: &[], opts: &opts };
+        let env = super::buildports::step_env_with_proxy(step.env, super::proxy::container_env());
+        let layers: Vec<String> = step.layers.iter().map(|(d, _)| d.clone()).collect();
+        let (tx, rx) = mpsc::channel();
+        self.lock().steps.insert(step.id.to_owned(), tx);
+        // A step fills no volume, so its start is never held back
+        // (`Engine::cancel_start` is for containers): nothing sets this.
+        let no_cancel = std::sync::atomic::AtomicBool::new(false);
+        let started = vm.run(step.id, &layers, step.argv, &env, step.cwd, step.user, step.hostname, flags, net, step.mounts, &asagiri_proto::Limits::default(), 0, step.opts, &[], &no_cancel);
+        let result = match started {
+            Err(e) => {
+                self.lock().steps.remove(step.id);
+                Err(Error::Io(self.map_guest_rofs_io(e, false)))
+            }
+            Ok(_) => {
+                // A cancelled build kills the step (its init, so the whole
+                // pid namespace goes) and waits for its exit, as BuildKit
+                // kills a step's process on cancel; a step that does not
+                // exit within 10 s of the kill is left to the VM.
+                let mut killed: Option<std::time::Instant> = None;
+                loop {
+                    if std::mem::take(&mut flags) != 0 {
+                        let _ = vm.close_stdin(step.id);
+                    }
+                    match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                        Ok(StepEvent::Output(stream, data)) => output(stream, &data),
+                        Ok(StepEvent::Exited { code, oom }) => break Ok((code, oom)),
+                        Err(mpsc::RecvTimeoutError::Timeout) => match killed {
+                            None if cancelled() => {
+                                let _ = vm.kill(step.id, libc::SIGKILL as u32);
+                                killed = Some(std::time::Instant::now());
+                            }
+                            Some(t) if t.elapsed() > std::time::Duration::from_secs(10) => {
+                                self.lock().steps.remove(step.id);
+                                break Err(Error::Io(io::Error::other("the cancelled step did not exit")));
+                            }
+                            _ => {}
+                        },
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break Err(Error::Io(io::Error::other("the VM stopped while the step ran"))),
+                    }
+                }
+            }
+        };
+        if let Some((net, ip)) = lease {
+            self.release_ip(&net, ip);
+        }
+        result
+    }
+
+    /// Opens the stream of a finished step's layer (`copy_op::STEP_LAYER`);
+    /// `mount_targets` are where the step had mounts, one per line.
+    pub fn step_layer(&self, id: &str, layers: &[String], mount_targets: &str) -> Result<asagiri_vmm::VsockStream, Error> {
+        let _awake = self.hold_awake();
+        let vm = self.vm()?;
         let stream = vm.connect(asagiri_proto::COPY_PORT)?;
         let mut out = Vec::new();
-        let flags = if readonly_rootfs { flags | asagiri_proto::copy_flags::READONLY_ROOTFS } else { flags };
-        asagiri_proto::encode_copy(&mut out, op, &id, path, flags, &layers, &user, &mounts);
+        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::STEP_LAYER, id, mount_targets, 0, layers, "", &[]);
         std::io::Write::write_all(&mut std::fs::File::from(stream.fd.try_clone()?), &out)?;
         Ok(stream)
     }
 
-    /// Running containers' domains, for the router's "not found" page.
-    pub fn domains(&self) -> Vec<String> {
+    /// Keeps a finished step's writable folder in the guest as the unpacked
+    /// layer `digest` (`copy_op::STEP_ADOPT`), so the next step on it needs
+    /// no copy of the layer from the host. Its tar is in the store already.
+    #[allow(dead_code)]
+    pub fn step_adopt(&self, id: &str, digest: &str) -> Result<(), Error> {
+        self.step_adopt_opts(id, digest, true)
+    }
+
+    pub fn step_adopt_opts(&self, id: &str, digest: &str, sync: bool) -> Result<(), Error> {
+        let _awake = self.hold_awake();
+        let vm = self.vm()?;
+        let stream = vm.connect(asagiri_proto::COPY_PORT)?;
+        let flags = if sync { 0 } else { asagiri_proto::copy_flags::NO_SYNC };
+        let mut out = Vec::new();
+        asagiri_proto::encode_copy::<&str>(&mut out, asagiri_proto::copy_op::STEP_ADOPT, id, digest, flags, &[], "", &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match asagiri_proto::decode(&frame) {
+            Ok(asagiri_proto::Msg::CopyDone) => Ok(()),
+            Ok(asagiri_proto::Msg::Error(m)) => Err(Error::Io(self.map_guest_rofs_io(io::Error::other(m.to_owned()), true))),
+            other => Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+    }
+
+    /// Adopts a finished step's `upper` folder directly into `layers/<digest>`
+    /// (`copy_op::STEP_ADOPT_EPHEMERAL`), validating `.wh.` / overlay xattrs,
+    /// cleaning runtime mount stubs, and returning encoded `folder_times`
+    /// without reading file bodies or streaming a tar.
+    pub fn step_adopt_ephemeral(&self, id: &str, digest: &str, layers: &[String], mount_targets: &str) -> Result<asagiri_vmm::VsockStream, Error> {
+        let _awake = self.hold_awake();
+        let vm = self.vm()?;
+        let stream = vm.connect(asagiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::STEP_ADOPT_EPHEMERAL, id, &format!("{digest}\n{mount_targets}"), 0, layers, "", &[]);
+        std::io::Write::write_all(&mut std::fs::File::from(stream.fd.try_clone()?), &out)?;
+        Ok(stream)
+    }
+
+    /// Opens a containerd client's FIFO or log file inside its own
+    /// container (`container` running, `pid` its process there): the guest
+    /// does the open, confined to that root, as that process's ids
+    /// (crates/asagiri-init/src/linux/peerio.rs). The stream then carries the
+    /// file's bytes. `flags`: `asagiri_proto::peer_open`.
+    pub fn peer_open(&self, container: &str, pid: u32, path: &str, flags: u32) -> Result<asagiri_vmm::VsockStream, Error> {
+        let _link = self
+            .lock()
+            .containers
+            .get(container)
+            .filter(|c| c.status == Status::Running)
+            .map(|c| c.link)
+            .ok_or_else(|| Error::NotFound(format!("the client's container {} is not running", &container[..container.len().min(12)])))?;
+        let vm = self.vm()?;
+        let stream = vm.connect(asagiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::PEER_OPEN, container, path, flags, &[pid.to_string()], "", &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match asagiri_proto::decode(&frame) {
+            Ok(asagiri_proto::Msg::CopyDone) => Ok(stream),
+            Ok(asagiri_proto::Msg::Error(m)) => Err(Error::BadRequest(m.to_owned())),
+            other => Err(Error::Io(io::Error::other(format!("unexpected reply: {other:?}")))),
+        }
+    }
+
+    /// Commits staged build layers (`+digest`) with one `syncfs` barrier and/or
+    /// deletes ephemeral builder layers (`-digest`). Returns `Ok(true)` only when
+    /// `SYNC_LAYERS` ran on a live guest and committed with `CopyDone`.
+    pub fn sync_build_layers(&self, ops: &[String]) -> Result<bool, Error> {
+        if ops.is_empty() || !self.is_awake() {
+            return Ok(false);
+        }
+        let _awake = self.hold_awake();
+        let Some(vm) = self.awake() else {
+            return Ok(false);
+        };
+        let stream = vm.connect(asagiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::SYNC_LAYERS, "-", "", 0, ops, "", &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match asagiri_proto::decode(&frame) {
+            Ok(asagiri_proto::Msg::CopyDone) => Ok(true),
+            Ok(asagiri_proto::Msg::Error(m)) => Err(Error::Io(self.map_guest_rofs_io(io::Error::other(m.to_owned()), true))),
+            other => Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+    }
+
+    /// Ensures `layers` `(digest, expected_diff_id)` are unpacked in the guest
+    /// layer store so Linux `mount_view` can stack them directly.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(super) fn ensure_build_layers<'a>(&self, layers: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(), Error> {
+        let _awake = self.hold_awake();
+        let vm = self.vm()?;
+        self.ensure_layers(&vm, layers.map(|(d, w)| (d, w, None)), true, &|| false)?;
+        Ok(())
+    }
+
+    /// Unpacks a build-created tar layer into the guest layer store via
+    /// `COPY_PORT` (`LAYER_UNPACK` + `NO_SYNC`) without stalling `agent::serve_loop`
+    /// or calling `syncfs`.
+    pub fn unpack_build_tar(&self, digest: &str, blob_path: &std::path::Path) -> Result<(), Error> {
+        let _awake = self.hold_awake();
+        let vm = self.vm()?;
+        if vm.has_layer(digest, digest).map_err(|e| self.map_guest_rofs_io(e, true))? {
+            return Ok(());
+        }
+        let stream = vm.connect(asagiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        asagiri_proto::encode_copy::<&str>(
+            &mut out,
+            asagiri_proto::copy_op::LAYER_UNPACK,
+            "-",
+            &format!("{digest}\napplication/vnd.oci.image.layer.v1.tar"),
+            asagiri_proto::copy_flags::CHUNKED | asagiri_proto::copy_flags::NO_SYNC,
+            &[],
+            "",
+            &[],
+        );
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let mut blob = std::fs::File::open(blob_path)?;
+        super::api::send_chunks(&mut blob, &mut f)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match asagiri_proto::decode(&frame) {
+            Ok(asagiri_proto::Msg::CopyDone) => {}
+            Ok(asagiri_proto::Msg::Error(m)) => return Err(Error::Io(self.map_guest_rofs_io(io::Error::other(m.to_owned()), true))),
+            other => return Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+        let mut line = Vec::with_capacity(80);
+        loop {
+            let mut b = [0u8; 1];
+            std::io::Read::read_exact(&mut f, &mut b)?;
+            if b[0] == b'\n' {
+                break;
+            }
+            line.push(b[0]);
+            if line.len() > 128 {
+                return Err(Error::Io(io::Error::other("guest diff_id line too long")));
+            }
+        }
+        let got = String::from_utf8_lossy(&line);
+        let ok = got.trim() == digest;
+        std::io::Write::write_all(&mut f, if ok { b"y" } else { b"n" })?;
+        let frame2 = super::api::guest_frame(&mut f)?;
+        match asagiri_proto::decode(&frame2) {
+            Ok(asagiri_proto::Msg::CopyDone) if ok => Ok(()),
+            Ok(asagiri_proto::Msg::Error(m)) => Err(Error::Io(self.map_guest_rofs_io(io::Error::other(m.to_owned()), true))),
+            _ => Err(Error::Io(io::Error::other(format!("layer {digest} unpacked as {got}")))),
+        }
+    }
+
+    /// Makes the guest's unpacked layer `new` from its layer `base`
+    /// (`copy_op::LAYER_DELTA`): every file of `base` not in `removed` is
+    /// hard-linked, then `delta` (every folder entry and every new or
+    /// changed entry of `new`'s tar, in tar order) is unpacked over it. Only
+    /// the delta's bytes cross to the guest. The layer's full tar must be in
+    /// the store as well, for push, save and a guest that lost the layer.
+    // The large-context COPY (take_copy_layer_from) is its caller; until it
+    // lands only the guest side is used, by its own test.
+    #[allow(dead_code)]
+    pub fn layer_delta(&self, base: &str, new: &str, removed: &[String], delta: &mut dyn io::Read) -> Result<(), Error> {
+        self.layer_delta_opts(base, new, removed, delta, true)
+    }
+
+    pub fn layer_delta_opts(&self, base: &str, new: &str, removed: &[String], delta: &mut dyn io::Read, sync: bool) -> Result<(), Error> {
+        let _awake = self.hold_awake();
+        let vm = self.vm()?;
+        let stream = vm.connect(asagiri_proto::COPY_PORT)?;
+        let mut flags = asagiri_proto::copy_flags::CHUNKED;
+        if !sync {
+            flags |= asagiri_proto::copy_flags::NO_SYNC;
+        }
+        let mut out = Vec::new();
+        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::LAYER_DELTA, "-", &format!("{base}\n{new}"), flags, removed, "", &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        super::api::send_chunks(delta, &mut f)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match asagiri_proto::decode(&frame) {
+            Ok(asagiri_proto::Msg::CopyDone) => Ok(()),
+            Ok(asagiri_proto::Msg::Error(m)) => Err(Error::Io(self.map_guest_rofs_io(io::Error::other(m.to_owned()), true))),
+            other => Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+    }
+
+    /// What a pull gives each layer's blob to, so the guest unpacks the
+    /// layer while it downloads (`copy_op::LAYER_UNPACK`); None when there
+    /// is no VM up to take them (a `docker pull` does not wake it: the
+    /// layers are sent at first use then, as before).
+    ///
+    /// Only for the native builder ([`asagiri_image::Store::use_native_checks`]):
+    /// with it switched off a pull does what it did before the builder,
+    /// with no guest involved.
+    pub fn layer_tee(&self) -> Option<GuestUnpack<'_>> {
+        if !self.store.native_checks() || !self.is_awake() {
+            return None;
+        }
+        let awake = self.hold_awake();
+        let vm = self.awake()?;
+        let stream_guard = StreamUnpackGuard::new(self);
+        Some(GuestUnpack {
+            engine: self,
+            vm: Some(vm),
+            diff_ids: self.store.diff_ids(),
+            _awake: Some(awake),
+            _stream_guard: Some(stream_guard),
+            pins: Mutex::default(),
+            unpacked: Arc::default(),
+        })
+    }
+
+    /// Pull tee that streams unpacks into the guest when `stream_unpack` is true
+    /// and the VM is already awake, while still checking already-unpacked
+    /// shared layers (`has_unpacked`) even when the VM is asleep on macOS.
+    /// Asagiri's pull keeps `fetch_with` and `prepare_image` (api.rs), so only
+    /// the upstream test calls this.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pull_tee(&self, stream_unpack: bool) -> Option<GuestUnpack<'_>> {
+        if !self.store.native_checks() {
+            return None;
+        }
+        let (awake, vm) = if stream_unpack && self.is_awake() {
+            let awake = self.hold_awake();
+            match self.awake() {
+                Some(vm) => (Some(awake), Some(vm)),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        let stream_guard = vm.as_ref().map(|_| StreamUnpackGuard::new(self));
+        Some(GuestUnpack {
+            engine: self,
+            vm,
+            diff_ids: self.store.diff_ids(),
+            _awake: awake,
+            _stream_guard: stream_guard,
+            pins: Mutex::default(),
+            unpacked: Arc::default(),
+        })
+    }
+
+    /// Sends the guest the layer (blob digest, expected diff_id) if it lacks
+    /// it, then sets these xattrs on its unpacked copy (`copy_op::LAYER_XATTRS`,
+    /// lines `path\tname\thex`): what a COPY's files carry beyond what the
+    /// layer tar keeps, for the later steps that see the layer in place.
+    pub fn layer_xattrs(&self, digest: &str, expected_diff_id: &str, lines: &[String]) -> Result<(), Error> {
+        let _awake = self.hold_awake();
+        let vm = self.vm()?;
+        self.ensure_layers(&vm, std::iter::once((digest, expected_diff_id, None)), false, &|| false)?;
+        let stream = vm.connect(asagiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        asagiri_proto::encode_copy(&mut out, asagiri_proto::copy_op::LAYER_XATTRS, "-", digest, 0, lines, "", &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match asagiri_proto::decode(&frame) {
+            Ok(asagiri_proto::Msg::CopyDone) => Ok(()),
+            Ok(asagiri_proto::Msg::Error(m)) => Err(Error::Io(self.map_guest_rofs_io(io::Error::other(m.to_owned()), true))),
+            other => Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+    }
+
+    /// Deletes a step's files in the guest.
+    pub fn step_remove(&self, id: &str) {
+        if let Some(vm) = self.awake() {
+            let _ = vm.remove(id);
+        }
+    }
+
+    /// Running containers for the router's index page: where each answers,
+    /// and its Compose project. Earliest `(created, id)` wins a
+    /// domain two containers claim, as `route` resolves it.
+    pub fn index(&self) -> Vec<super::domains::IndexEntry> {
         let suffix = if super::dns::installed() { "asagiri.local" } else { "asagiri.localhost" };
         let mut v = self.each(|c| {
-            let chosen = c.spec.labels.get(DOMAIN_LABEL).and_then(|v| v.as_str()).map(|d| own_name(d.split(',').next().unwrap_or("").trim()).to_owned());
-            (c.status == Status::Running).then(|| format!("{}.{suffix}", chosen.filter(|d| !d.is_empty()).unwrap_or_else(|| c.name.clone())))
+            if c.status != Status::Running || (c.spec.network_mode != "host" && c.ip.is_none()) {
+                return None;
+            }
+            let label = |k: &str| c.spec.labels.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let (project, service) = (label("com.docker.compose.project"), label("com.docker.compose.service"));
+            let compose = valid_domain_name(&project) && valid_domain_name(&service);
+            let chosen = c
+                .spec
+                .labels
+                .get(DOMAIN_LABEL)
+                .and_then(|v| v.as_str())
+                .and_then(|raw| raw.split(',').map(own_name).find(|d| !d.is_empty()));
+            let base = if compose && chosen.is_none() {
+                format!("{}.{}", service.to_ascii_lowercase(), project.to_ascii_lowercase())
+            } else {
+                chosen.or_else(|| valid_domain_name(&c.name).then(|| c.name.to_ascii_lowercase()))?
+            };
+            Some((
+                c.created,
+                c.id.clone(),
+                super::domains::IndexEntry {
+                    domain: format!("{base}.{suffix}"),
+                    name: c.name.clone(),
+                    project: compose.then_some(project),
+                    service: compose.then_some(service),
+                },
+            ))
         });
-        v.sort();
-        v
+        v.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<_> = v.into_iter().filter(|(_, _, e)| seen.insert(e.domain.clone())).map(|(_, _, e)| e).collect();
+        out.sort_by(|a, b| a.domain.cmp(&b.domain));
+        out
     }
 
     /// Containers attached to a network.
@@ -3385,11 +8966,25 @@ impl Engine {
         })
     }
 
+    fn sync_internal_subnets(&self) {
+        let subnets = self.lock_networks().internal_subnets();
+        if self.awake().is_some() {
+            super::ports::set_internal_subnets(subnets);
+        }
+    }
+
+    pub fn network_create(&self, name: &str, settings: super::network::Settings) -> Result<super::network::Network, String> {
+        let n = self.lock_networks().create(name, settings)?;
+        self.sync_internal_subnets();
+        Ok(n)
+    }
+
     /// `DELETE /networks/{id}`: the network goes, and with it its bridge in
     /// the guest (addresses, routes, DNS, the IPv6 NAT rule), if the VM is up.
     pub fn network_remove(&self, key: &str) -> Result<(), String> {
         let n = self.lock_networks().find(key).cloned();
         self.lock_networks().remove(key)?;
+        self.sync_internal_subnets();
         if let Some(n) = n.filter(|n| !n.bridge.is_empty()) {
             if let Some(vm) = self.awake() {
                 let _ = vm.remove_bridge(&n.bridge);
@@ -3398,9 +8993,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Subscribes to a container's output from now on. Returns the full id
-    /// and whether it runs on a terminal (raw stream, no multiplexing).
-    pub fn attach(&self, key: &str) -> Result<(String, bool, Receiver<(Stream, Vec<u8>)>), Error> {
+    /// Subscribes to a container's output; returns its full id, whether it
+    /// runs on a terminal (raw stream, no multiplexing), its exit generation
+    /// at attach time (so stdin from this attach stops if that run exits),
+    /// and the output receiver.
+    pub fn attach(&self, key: &str) -> Result<(String, bool, u64, Receiver<(Stream, Vec<u8>)>), Error> {
         let mut st = self.lock();
         let id = resolve(&st, key)?;
         let (tx, rx) = mpsc::channel();
@@ -3408,7 +9005,7 @@ impl Engine {
         if c.status != Status::Exited || !c.spec.auto_remove {
             c.attached.push(tx);
         }
-        Ok((id, c.spec.tty, rx))
+        Ok((id, c.spec.tty, c.exits, rx))
     }
 
     /// Output so far, plus a live subscription if `follow` and still
@@ -3423,16 +9020,21 @@ impl Engine {
         let (tty, running) = (c.spec.tty, c.status != Status::Exited);
         // Under the engine's lock, so an exit can't end followers between
         // the status check and joining them.
-        let log = c.log.clone();
-        let mut log = lock_log(&log);
+        let shared = c.log.clone();
+        let mut log = lock_log(&shared);
         drop(st);
-        let (tx, live) = if follow && running {
+        let (past, live) = if follow && running {
             let (tx, rx) = mpsc::channel();
-            (Some(tx), Some(rx))
+            // A reader past the cap gets an error, not a stream that never
+            // sends anything (logfile::MAX_FOLLOWERS).
+            let (past, id) = log.follow(tx).ok_or_else(|| Error::Conflict("too many log readers on this container: close a `docker logs -f` and try again".into()))?;
+            (past, Some((rx, id)))
         } else {
-            (None, None)
+            (log.snapshot(None), None)
         };
-        let past = log.snapshot(tx);
+        // The log's lock goes first: dropping a `Follow` takes it.
+        drop(log);
+        let live = live.map(|(rx, id)| Follow { rx, log: shared, id });
         Ok(Some(Logs { tty, past, live }))
     }
 
@@ -3442,49 +9044,101 @@ impl Engine {
     }
 
     pub fn input(&self, id: &str, data: &[u8]) -> io::Result<()> {
-        {
-            let mut st = self.lock();
-            if let Some(c) = st.containers.get_mut(id) {
-                if !c.live {
-                    if c.status == Status::Exited {
+        self.input_for(id, data, None)
+    }
+
+    /// Sends stdin bytes to a container (or buffers them as early input while
+    /// `!c.live`). When `attached_exits` is `Some(n)`, the write belongs to an
+    /// `attach` taken at exit generation `n`: it buffers for a `Created` or
+    /// `Exited` container that is about to start (`c.exits == n`, Kiri-1399), and
+    /// returns `BrokenPipe` if that run has since exited (`c.exits != n`) so a
+    /// finished run's stdin never leaks into a later start. Early buffering is
+    /// bounded to 8 MiB with Condvar backpressure so large streams such as
+    /// `stdin-200mb` block until `take_early` drains them instead of breaking
+    /// the pipe or growing unboundedly.
+    pub fn input_for(&self, id: &str, data: &[u8], attached_exits: Option<u64>) -> io::Result<()> {
+        const MAX_EARLY_INPUT: usize = 8 * 1024 * 1024;
+        let mut off = 0;
+        while off < data.len() {
+            let live_rest = {
+                let mut st = self.lock();
+                loop {
+                    let Some(c) = st.containers.get_mut(id) else {
+                        if off > 0 {
+                            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "container removed"));
+                        }
+                        break None;
+                    };
+                    if let Some(exits) = attached_exits
+                        && c.exits != exits
+                    {
                         return Err(io::Error::new(io::ErrorKind::BrokenPipe, "container has exited"));
                     }
-                    c.early_input.extend_from_slice(data);
-                    return Ok(());
+                    if c.live {
+                        break Some(&data[off..]);
+                    }
+                    if attached_exits.is_none() && c.status == Status::Exited {
+                        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "container has exited"));
+                    }
+                    let avail = MAX_EARLY_INPUT.saturating_sub(c.early_input.len());
+                    if avail > 0 {
+                        let take = avail.min(data.len() - off);
+                        c.early_input.extend_from_slice(&data[off..off + take]);
+                        off += take;
+                        break None;
+                    }
+                    st = self.changed.wait(st).unwrap_or_else(|e| e.into_inner());
                 }
+            };
+            if let Some(rest) = live_rest {
+                return self.proc_link(id)?.input(id, rest);
+            }
+            if off == 0 {
+                // Not a container ID (for example an exec ID): send straight to its link.
+                return self.proc_link(id)?.input(id, data);
             }
         }
-        self.vm()?.input(id, data)
+        Ok(())
     }
 
     pub fn close_stdin(&self, id: &str) -> io::Result<()> {
+        self.close_stdin_for(id, None)
+    }
+
+    pub fn close_stdin_for(&self, id: &str, attached_exits: Option<u64>) -> io::Result<()> {
         {
             let mut st = self.lock();
             if let Some(c) = st.containers.get_mut(id) {
+                if let Some(exits) = attached_exits
+                    && c.exits != exits
+                {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "container has exited"));
+                }
                 if !c.live {
                     c.early_close = true;
                     return Ok(());
                 }
             }
         }
-        self.vm()?.close_stdin(id)
+        self.proc_link(id)?.close_stdin(id)
     }
 
     /// Resizes a container's (or exec's) terminal; remembered for a container
     /// that has not started yet.
     pub fn resize(&self, key: &str, rows: u16, cols: u16) -> Result<(), Error> {
         let mut st = self.lock();
-        if st.execs.contains_key(key) {
+        if let Some(e) = st.execs.get(key) {
+            let link = st.containers.get(&e.container_id).map_or(LinkId::AGENT, |c| c.link);
             drop(st);
-            return Ok(self.vm()?.resize(key, rows, cols)?);
+            return Ok(self.link_of(link)?.resize(key, rows, cols)?);
         }
         let id = resolve(&st, key)?;
         let c = st.containers.get_mut(&id).expect("resolved");
         c.size = Some((rows, cols));
-        let running = c.status == Status::Running;
+        let (running, link) = (c.status == Status::Running, c.link);
         drop(st);
         if running {
-            self.vm()?.resize(&id, rows, cols)?;
+            self.link_of(link)?.resize(&id, rows, cols)?;
         }
         Ok(())
     }
@@ -3504,7 +9158,8 @@ impl Engine {
         loop {
             match st.containers.get(&id) {
                 None => {
-                    let code = st.removed.iter().rev().find(|(r, _)| *r == id).map_or(0, |(_, c)| *c);
+                    // Its first exit is the real one: ids are never reused.
+                    let code = st.removed.iter().find(|(r, _)| *r == id).map_or(0, |(_, c)| *c);
                     return Ok(Some(code));
                 }
                 Some(c) => match condition {
@@ -3522,12 +9177,20 @@ impl Engine {
         }
     }
 
-    fn attach_extra(&self, vm: &VmLink, id: &str, extra: &ExtraNetwork) -> Result<(), Error> {
+    fn attach_extra(&self, vm: Option<&Arc<VmLink>>, id: &str, extra: &ExtraNetwork) -> Result<(), Error> {
+        // Held from the name read to the network being recorded, so a rename
+        // lands before (and the guest then has the new name) or after (and
+        // renames this network too).
+        let sync = self.names_sync(id);
+        let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         let attachment = self.reserve_attachment(id, extra)?;
         let wire = attachment.wire();
-        let net = wire.net;
-        vm.net_attach(id, wire.number, net.bridge, net.ip, net.prefix, net.gateway, net.dns_names, net.opts)
-            .map_err(Error::Io).inspect_err(|_| {
+        self.attach_guest_net(vm, id, wire.number, &wire.net)
+            .map_err(Error::Io).inspect(|()| {
+                if let Some(c) = self.lock().containers.get_mut(id) {
+                    c.network_ids.insert(attachment.network.name.clone(), attachment.network.id.clone());
+                }
+            }).inspect_err(|_| {
                 let mut state = self.lock();
                 if let Some(c) = state.containers.get_mut(id) {
                     let name = &attachment.network.name;
@@ -3545,10 +9208,148 @@ impl Engine {
             })
     }
 
+    fn container_link_or_test(&self, id: &str, what: &str) -> Result<Option<Arc<VmLink>>, Error> {
+        #[cfg(test)]
+        if self.guest_net_fixture.get().is_some() {
+            return Ok(None);
+        }
+        let link = self.container_link(id)?;
+        Ok(Some(link.require_vm(what)?.clone()))
+    }
+
+    fn awake_container_link_or_test(&self, id: &str) -> Option<Option<Arc<VmLink>>> {
+        #[cfg(test)]
+        if self.guest_net_fixture.get().is_some() {
+            return Some(None);
+        }
+        self.awake_container_link(id).and_then(|l| l.as_vm().cloned()).map(Some)
+    }
+
+    fn vm_or_test(&self) -> Result<Option<Arc<VmLink>>, Error> {
+        #[cfg(test)]
+        if self.guest_net_fixture.get().is_some() {
+            return Ok(None);
+        }
+        Ok(self.vm().map(Some)?)
+    }
+
+    fn awake_or_test(&self) -> Option<Option<Arc<VmLink>>> {
+        #[cfg(test)]
+        if self.guest_net_fixture.get().is_some() {
+            return Some(None);
+        }
+        self.awake().map(Some)
+    }
+
+    fn is_vm_disconnected(&self, vm: Option<&Arc<VmLink>>) -> bool {
+        #[cfg(test)]
+        if self.guest_net_fixture.get().is_some() {
+            return false;
+        }
+        vm.is_none_or(|v| v.is_disconnected())
+    }
+
+    /// Which of our Docker-visible containers holds `(port, proto, ip)` on the
+    /// host, for a friendly "in use by container ..." bind error. Best effort:
+    /// the holder can be gone by the time we look, so `None` keeps Docker's
+    /// plain words. Internal containerd/CRI tasks (`spec.owner.is_some()`) are
+    /// skipped so Docker errors never leak internal `ctrd:` identifiers.
+    fn port_holder(&self, port: u16, proto: &str, ip: &str, exclude: &str) -> Option<String> {
+        let name = {
+            let st = self.lock();
+            st.containers
+                .values()
+                .find(|c| {
+                    c.id.as_str() != exclude
+                        && c.spec.owner.is_none()
+                        && c.forwards.as_ref().is_some_and(|fw| fw.holds_port(port, proto, ip))
+                })
+                .map(|c| c.name.clone())
+        };
+        name.map(|n| format!("container \"{n}\""))
+    }
+
+    fn start_container_ports(
+        &self,
+        vm: Option<&Arc<VmLink>>,
+        id: &str,
+        ports: &[super::ports::Binding],
+        target_ip: [u8; 4],
+        default_ip: Option<std::net::IpAddr>,
+    ) -> io::Result<super::ports::Forwards> {
+        #[cfg(test)]
+        if let Some(fixture) = self.guest_net_fixture.get() {
+            return (fixture.publish)(id, ports, target_ip, default_ip);
+        }
+        let vm = vm.ok_or_else(|| io::Error::other("the VM stopped"))?;
+        super::ports::start_with_holder(vm.clone(), id, ports, target_ip, default_ip, &|port, proto, ip| self.port_holder(port, proto, ip, id))
+    }
+
+    fn detach_guest_net(&self, vm: Option<&Arc<VmLink>>, id: &str, n: u32, bridge: &str, ip: [u8; 4]) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(fixture) = self.guest_net_fixture.get() {
+            return (fixture.detach)(id, n, bridge, ip);
+        }
+        let Some(vm) = vm else {
+            return Ok(());
+        };
+        vm.net_detach(id, n, bridge, ip)
+    }
+
+    fn publish_started_ports(&self, vm: Option<&Arc<VmLink>>, id: &str, ports: &[super::ports::Binding]) -> Result<(), Error> {
+        if ports.is_empty() {
+            return Ok(());
+        }
+        let target = {
+            let st = self.lock();
+            let nets = self.lock_networks();
+            st.containers
+                .get(id)
+                .and_then(|c| resolve_forwarding_target(c, &nets, cfg!(target_os = "linux")))
+        };
+        let Some(target) = target else {
+            return Ok(());
+        };
+        let host_binding = bridge_host_binding(target.net.as_ref(), ports).map_err(|e| {
+            crate::diag::warn!("ports not published; container stopped", id = &id[..12], error = &e);
+            Error::BadRequest(e)
+        })?;
+        match self.start_container_ports(vm, id, ports, target.ip, host_binding) {
+            Ok(fw) => {
+                let mut st = self.lock();
+                if let Some(c) = st.containers.get_mut(id).filter(|c| c.status == Status::Running && !self.is_vm_disconnected(vm)) {
+                    c.forwards = Some(fw);
+                } else {
+                    drop(st);
+                    drop(fw);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                crate::diag::warn!("ports not published; container stopped", id = &id[..12], error = e);
+                Err(Error::Conflict(e.to_string()))
+            }
+        }
+    }
+
+    fn attach_guest_net(&self, vm: Option<&Arc<VmLink>>, id: &str, n: u32, net: &asagiri_proto::Net<'_, String>) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(fixture) = self.guest_net_fixture.get() {
+            return (fixture.attach)(id, n, net.bridge, net.ip);
+        }
+        let vm = vm.ok_or_else(|| io::Error::other("the VM stopped"))?;
+        vm.net_attach(id, n, net.bridge, net.ip, net.prefix, net.gateway, net.dns_names, net.opts)
+    }
+
     /// Record an attachment before handing it to the guest, so even an
     /// application that exits immediately returns the reserved addresses.
     fn reserve_attachment(&self, id: &str, extra: &ExtraNetwork) -> Result<Attachment, Error> {
-        let net = self.lock_networks().find(&extra.name).cloned().ok_or_else(|| Error::NotFound(format!("network {} not found", extra.name)))?;
+        let net = {
+            let mut nets = self.lock_networks();
+            nets.settle(&extra.name).map_err(Error::Conflict)?;
+            nets.find(&extra.name).cloned().ok_or_else(|| Error::NotFound(format!("network {} not found", extra.name)))?
+        };
+        self.sync_internal_subnets();
         if !matches!(net.driver.as_str(), "bridge" | "macvlan" | "ipvlan") {
             return Err(Error::BadRequest(format!("only bridge, macvlan and ipvlan networks can be connected, not {}", net.driver)));
         }
@@ -3578,7 +9379,7 @@ impl Engine {
         let ip6 = match if ipv6_disabled == Some(true) { Ok(None) } else { self.allocate_ip6(&net, &extra.ipv6_address) } {
             Ok(a) => a,
             Err(e) => {
-                self.lock_networks().release(&net.name, ip);
+                self.release_ip(&net.name, ip);
                 return Err(e);
             }
         };
@@ -3634,10 +9435,15 @@ impl Engine {
 
     /// `docker network connect`.
     pub fn connect(&self, network: &str, key: &str, aliases: Vec<String>, ipv4_address: String, ipv6_address: String, mac_address: String, gw_priority: i64) -> Result<(), Error> {
-        let id = self.resolve(key)?;
+        // After the start, as when the guest answered nothing else during
+        // it, so this and the start's own networks are numbered in turn.
+        let id = self.resolve_after_start(key)?;
         let lifecycle = self.lifecycle(&id)?;
         let _connecting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let net = self.lock_networks().find(network).cloned().ok_or_else(|| Error::NotFound(format!("network {network} not found")))?;
+        if net.driver == "null" && (!ipv4_address.is_empty() || !ipv6_address.is_empty() || !mac_address.is_empty()) {
+            return Err(Error::BadRequest("user specified IP or MAC address is not supported on none network".into()));
+        }
         if let Some(ip) = super::network::parse_ip(&ipv4_address) {
             net.check_static(ip).map_err(Error::BadRequest)?;
         }
@@ -3650,7 +9456,10 @@ impl Engine {
         let (running, detached) = {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
-            if c.spec.network_detached && c.status != Status::Running {
+            // `docker network connect none` on a container with no network
+            // gives it `none` again, running or not: only loopback, which it
+            // already has (Kiri-1092).
+            if c.spec.network_detached && (c.status != Status::Running || net.driver == "null") {
                 c.spec.set_primary_endpoint(extra);
                 c.spec.network_detached = false;
                 drop(st);
@@ -3658,7 +9467,13 @@ impl Engine {
                 self.emit_network("connect", &net, &id);
                 return Ok(());
             }
-            if c.spec.network_mode == net.name || c.spec.extra_networks.iter().any(|x| x.name == net.name) {
+            if c.spec.first_network_is(&net.name) || c.spec.extra_networks.iter().any(|x| x.name == net.name) {
+                // Docker refuses this only for a running container. For any
+                // other it is a success that changes nothing, which
+                // Testcontainers relies on.
+                if c.status != Status::Running {
+                    return Ok(());
+                }
                 return Err(Error::Conflict(format!("endpoint with name {} already exists in network {}", c.name, net.name)));
             }
             if !c.spec.network_detached && matches!(c.spec.network_mode.as_str(), "host" | "none") {
@@ -3667,12 +9482,21 @@ impl Engine {
             if c.spec.network_mode.starts_with("container:") {
                 return Err(Error::BadRequest("container sharing network namespace with another container or host cannot be connected to any other network".into()));
             }
+            if net.driver == "null" {
+                return Err(Error::BadRequest("container cannot be connected to multiple networks with one of the networks in private (none) mode".into()));
+            }
             (c.status == Status::Running, c.spec.network_detached)
         };
         if running {
-            let vm = self.vm()?;
-            self.attach_extra(&vm, &id, &extra)?;
+            let vm = self.container_link_or_test(&id, "network connect")?;
+            self.attach_extra(vm.as_ref(), &id, &extra)?;
         }
+        // Ports with no open endpoint yet (every network the container is on
+        // is `--internal`) are published on the first open network it joins.
+        let publish_here = running && !detached && !net.internal && {
+            let st = self.lock();
+            st.containers.get(&id).is_some_and(|c| c.forwards.is_none() && c.detached_ports.is_empty() && !c.spec.ports.is_empty())
+        };
         {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
@@ -3683,61 +9507,133 @@ impl Engine {
                 c.spec.network_detached = false;
             } else {
                 c.spec.extra_networks.push(extra);
+                if publish_here {
+                    c.detached_ports = c.spec.ports.clone();
+                }
             }
+        }
+        if publish_here && let Err(e) = self.restore_endpoint_ports(&id) {
+            // Docker refuses the connect whose ports clash: the network is
+            // left again, in the guest and in the record.
+            let left = {
+                let mut st = self.lock();
+                st.containers.get_mut(&id).map(|c| {
+                    c.detached_ports.clear();
+                    c.network_ids.remove(&net.name);
+                    c.spec.extra_networks.retain(|x| x.name != net.name);
+                    let n = c.extra_ifs.iter().find(|(name, _)| *name == net.name).map(|(_, n)| *n);
+                    c.extra_ifs.retain(|(name, _)| *name != net.name);
+                    (n, take_network_address(&mut c.extra_ips, &net.name), take_network_address(&mut c.extra_ip6s, &net.name))
+                })
+            };
+            if let Some((n, ip, ip6)) = left {
+                if let (Some(n), Some(ip), Some(vm)) = (n, ip, self.awake_or_test()) {
+                    let _ = self.detach_guest_net(vm.as_ref(), &id, n, &net.bridge, ip);
+                }
+                let mut nets = self.lock_networks();
+                if let Some(ip) = ip {
+                    nets.release(&net.name, ip);
+                }
+                if let Some(ip) = ip6 {
+                    nets.release6(&net.name, ip);
+                }
+            }
+            return Err(e);
         }
         self.save();
         self.emit_network("connect", &net, &id);
         self.restore_endpoint_ports(&id)
     }
 
+    /// Publishes the ports a running container keeps for later
+    /// (`detached_ports`) on its open endpoint: the first network, else the
+    /// first other one, that is not `--internal`. With none, they stay kept.
     fn restore_endpoint_ports(&self, id: &str) -> Result<(), Error> {
-        let (ip, ports) = {
+        let (target, ports) = {
             let st = self.lock();
             let Some(c) = st.containers.get(id) else { return Ok(()) };
-            let Some(ip) = c.ip else { return Ok(()) };
             if c.status != Status::Running || c.detached_ports.is_empty() { return Ok(()) }
-            (ip, c.detached_ports.clone())
+            let nets = self.lock_networks();
+            let Some(target) = resolve_forwarding_target(c, &nets, cfg!(target_os = "linux")) else { return Ok(()) };
+            (target, c.detached_ports.clone())
         };
-        let forwards = super::ports::start(self.vm()?, id, &ports, ip)?;
-        if let Some(c) = self.lock().containers.get_mut(id).filter(|c| c.status == Status::Running && c.ip == Some(ip)) {
+        let default = bridge_host_binding(target.net.as_ref(), &ports).map_err(Error::BadRequest)?;
+        let vm = self.vm_or_test()?;
+        let mut forwards = self.start_container_ports(vm.as_ref(), id, &ports, target.ip, default).map_err(|e| Error::Conflict(e.to_string()))?;
+        let mut st = self.lock();
+        if let Some(c) = st.containers.get_mut(id).filter(|c| c.status == Status::Running && c.has_attached_ip(target.ip)) {
+            restore_binding_host_ports(&c.spec.ports, &ports, &mut forwards.bound);
             c.detached_ports.clear();
             c.forwards = Some(forwards);
+        } else {
+            // Closing listeners joins their threads: never under self.lock().
+            drop(st);
+            drop(forwards);
         }
         Ok(())
     }
 
     /// `docker network disconnect`.
     pub fn disconnect(&self, network: &str, key: &str) -> Result<(), Error> {
-        let id = self.resolve(key)?;
+        // As for connect.
+        let id = self.resolve_after_start(key)?;
         let lifecycle = self.lifecycle(&id)?;
         let _disconnecting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        // A rename sees the network gone, or is done before it goes: never
+        // names put back on an address the container has left.
+        let sync = self.names_sync(&id);
+        let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         let net = self.lock_networks().find(network).cloned().ok_or_else(|| Error::NotFound(format!("network {network} not found")))?;
         let endpoint = {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
-            if c.spec.network_mode == net.name {
-                // A created container has no live interfaces or leased addresses.
-                // Its next endpoint supplies the primary interface at first start.
-                if c.status == Status::Created && net.driver == "bridge" {
-                    let next = if c.spec.extra_networks.is_empty() {
-                        c.spec.network_detached = true;
-                        ExtraNetwork { name: "none".into(), ..Default::default() }
-                    } else {
-                        c.spec.extra_networks.remove(0)
-                    };
-                    c.spec.set_primary_endpoint(next);
+            // `docker network disconnect none` leaves a `--network none`
+            // container with no network at all, as on Docker; it can be
+            // connected to one again (Kiri-1092).
+            if c.spec.first_network_is(&net.name) && net.name == "none" && !c.spec.network_detached {
+                c.spec.network_detached = true;
+                c.network_ids.remove(&net.name);
+                drop(st);
+                self.save();
+                self.emit_network("disconnect", &net, &id);
+                return Ok(());
+            }
+            if c.spec.first_network_is(&net.name) && matches!(net.name.as_str(), "host" | "none") {
+                if c.spec.network_detached {
+                    return Err(Error::NotFound(format!("container {} is not connected to network {}", &id[..12], net.name)));
+                }
+                return Err(Error::BadRequest(format!("container cannot be disconnected from {} network", net.name)));
+            }
+            if c.spec.first_network_is(&net.name) {
+                // A container that is not running has no live interfaces or
+                // leased addresses: the next endpoint becomes its primary
+                // interface at its next start.
+                if c.status != Status::Running {
+                    let left = (c.ip.take(), c.ip6.take());
+                    c.network_ids.remove(&net.name);
+                    let nets = self.lock_networks();
+                    c.spec.leave_first_network(|name| nets.find(name).is_some_and(|n| n.internal));
+                    drop(nets);
                     drop(st);
+                    // Not running, it holds no address; one left from a run that
+                    // did not hand it back goes back to the pool all the same.
+                    if let Some(ip) = left.0 {
+                        self.release_ip(&net.name, ip);
+                    }
+                    if let Some(a) = left.1 {
+                        self.lock_networks().release6(&net.name, a);
+                    }
                     self.save();
                     self.emit_network("disconnect", &net, &id);
                     return Ok(());
                 }
-                if c.status != Status::Running || net.driver != "bridge" {
+                if net.driver != "bridge" {
                     return Err(Error::BadRequest(format!("Asagiri cannot disconnect a container from its first network ({})", net.name)));
                 }
             } else if !c.spec.extra_networks.iter().any(|x| x.name == net.name) {
                 return Err(Error::NotFound(format!("container {} is not connected to network {}", &id[..12], net.name)));
             }
-            if c.spec.network_mode == net.name {
+            if c.spec.first_network_is(&net.name) {
                 let number = c.extra_ifs.iter().find(|(name, _)| *name == net.name).map_or(0, |(_, n)| *n);
                 Some((number, c.ip.ok_or_else(|| Error::Conflict("primary interface has no live address".into()))?))
             } else {
@@ -3747,8 +9643,8 @@ impl Engine {
             }
         };
         if let Some((number, ip)) = endpoint {
-            let vm = self.awake().ok_or_else(|| Error::Conflict("guest unavailable during network disconnect".into()))?;
-            vm.net_detach(&id, number, &net.bridge, ip)?;
+            let vm = self.awake_container_link_or_test(&id).ok_or_else(|| Error::Conflict("guest unavailable during network disconnect".into()))?;
+            self.detach_guest_net(vm.as_ref(), &id, number, &net.bridge, ip)?;
         }
         // Exit cleanup can release addresses while the guest is replying.
         // Return only leases still held by this container after detachment.
@@ -3756,27 +9652,31 @@ impl Engine {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
             c.extra_ifs.retain(|(name, _)| *name != net.name);
-            if c.spec.network_mode == net.name {
-                if let Some(fw) = &c.forwards {
-                    c.detached_ports = fw.bound.iter().map(|(binding, address, port)| super::ports::Binding {
-                        host_ip: address.clone(), host_port: *port, ..binding.clone()
-                    }).collect();
+            c.network_ids.remove(&net.name);
+            let first = c.spec.first_network_is(&net.name);
+            // Published ports leave with the endpoint they point to, kept to
+            // be published again on the open endpoint that remains, if any.
+            let leaving = if first { c.ip } else { c.extra_ips.iter().find(|(name, _)| *name == net.name).map(|(_, ip)| *ip) };
+            let moves = c.forwards.as_ref().is_some_and(|fw| leaving.is_some_and(|a| fw.target_ip == a) || (first && fw.target_ip == [0; 4]));
+            if moves && let Some(fw) = &c.forwards {
+                c.detached_ports = rebind_bindings(&c.spec.ports, &fw.bound);
+            }
+            let old_forwards = if moves { c.forwards.take() } else { None };
+            if first {
+                let old = (old_forwards, c.ip.take(), c.ip6.take());
+                // The one Docker gives the default route to: see `leave_first_network`.
+                let nets = self.lock_networks();
+                c.spec.leave_first_network(|name| nets.find(name).is_some_and(|n| n.internal));
+                drop(nets);
+                if !c.spec.network_detached {
+                    let promoted = c.spec.network_mode.clone();
+                    c.ip = take_network_address(&mut c.extra_ips, &promoted);
+                    c.ip6 = take_network_address(&mut c.extra_ip6s, &promoted);
                 }
-                let old = (c.forwards.take(), c.ip.take(), c.ip6.take());
-                let next = if c.spec.extra_networks.is_empty() {
-                    c.spec.network_detached = true;
-                    ExtraNetwork { name: "none".into(), ..Default::default() }
-                } else {
-                    let next = c.spec.extra_networks.remove(0);
-                    c.ip = take_network_address(&mut c.extra_ips, &next.name);
-                    c.ip6 = take_network_address(&mut c.extra_ip6s, &next.name);
-                    next
-                };
-                c.spec.set_primary_endpoint(next);
                 old
             } else {
                 c.spec.extra_networks.retain(|x| x.name != net.name);
-                (None, take_network_address(&mut c.extra_ips, &net.name), take_network_address(&mut c.extra_ip6s, &net.name))
+                (old_forwards, take_network_address(&mut c.extra_ips, &net.name), take_network_address(&mut c.extra_ip6s, &net.name))
             }
         };
         drop(old_forwards);
@@ -3794,108 +9694,81 @@ impl Engine {
         self.restore_endpoint_ports(&id)
     }
 
-    pub fn checkpoint_live(&self, key: &str, name: &str, external_network: bool) -> Result<(), Error> {
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
-        let _capture = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let (volumes, network) = self.checkpoint_config(&id, name, external_network)?;
-        self.capture_prepared(&id, name, external_network, &volumes, &network)
-    }
-
-    fn checkpoint_config(&self, id: &str, name: &str, external_network: bool) -> Result<(String, String), Error> {
-        self.with(id, Container::ensure_unfenced)??;
-        let networks = self.lock_net().all().to_vec();
-        let (running, mounts, mut network) = self.with(id, |c| (
-            c.status == Status::Running, c.spec.mount_info.clone(), super::api::checkpoint_network(c, &networks),
-        ))?;
-        if !running {
-            return Err(Error::Conflict("checkpoint capture requires a running container".into()));
-        }
-        if external_network {
-            let bridges = network["networks"].as_array().is_some_and(|defs| !defs.is_empty() && defs.iter().all(|net| net["Driver"] == "bridge"));
-            if !bridges || network["mode"].as_str().is_none_or(|mode| mode == "host" || mode == "none" || mode.starts_with("container:")) {
-                return Err(Error::Conflict("external-network capture requires a container with its own engine-managed bridge network".into()));
-            }
-            network["externalNetwork"] = serde_json::json!(asagiri_proto::CHECKPOINT_NETNS);
-        }
-        let network = network.to_string();
-        let mut volumes = Vec::new();
-        for mount in mounts.iter().filter(|m| m["Type"] == "volume") {
-            let volume = mount["Name"].as_str().and_then(|name| self.volume_get(name))
-                .ok_or_else(|| Error::Conflict("checkpoint volume metadata is missing".into()))?;
-            if !volume.options.is_empty() {
-                return Err(Error::Conflict(format!("checkpoint of volume {} with external driver options is unsupported", volume.name)));
-            }
-            volumes.push(serde_json::json!({"name": volume.name, "target": mount["Destination"], "readOnly": mount["RW"] == false}));
-        }
-        let manifest = if volumes.is_empty() { String::new() } else { serde_json::Value::Array(volumes).to_string() };
-        if manifest.len() + network.len() + id.len() + name.len() + 32 > asagiri_proto::MAX_FRAME {
-            return Err(Error::Conflict("checkpoint configuration exceeds the guest protocol limit".into()));
-        }
-        Ok((manifest, network))
-    }
-
-    fn capture_prepared(&self, id: &str, name: &str, external_network: bool, volumes: &str, network: &str) -> Result<(), Error> {
-        match self.vm()?.checkpoint_live(asagiri_proto::CheckpointSpec { id, name, leave_running: true, volume_mounts: volumes, network, external_network }) {
-            Ok(()) => {
-                if let Some(c) = self.lock().containers.get_mut(id).filter(|c| c.paused) {
-                    c.paused_checkpoint = Some(name.to_owned());
-                }
-                Ok(())
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(Error::Conflict(error.to_string())),
-            Err(error) => Err(Error::Io(error)),
-        }
-    }
-
     /// `docker pause` / `docker unpause`.
     pub fn pause(&self, key: &str, paused: bool) -> Result<(), Error> {
-        let id = self.resolve(key)?;
-        // Serialize freezer transitions with live capture and other lifecycle operations.
-        let lifecycle = self.lifecycle(&id)?;
-        let _transition = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        // A container still filling a new volume is not frozen: its start
+        // waits for the fill, which a frozen child never finishes, and a
+        // `docker commit` (which pauses first) would wait for that start
+        // forever, and stop, kill and rm behind it. So pause and unpause
+        // wait for the start, as exec and copy do.
+        let id = self.resolve_after_start(key)?;
+        // A live capture relies on its pause: nothing unpauses the source
+        // half way through. Without that feature no lock is taken here.
+        let lifecycle = super::live_checkpoint_enabled().then(|| self.lock().containers.get(&id).map(|c| c.lifecycle.clone())).flatten();
+        let _transition = lifecycle.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
         self.pause_locked(&id, paused)
     }
 
     fn pause_locked(&self, id: &str, paused: bool) -> Result<(), Error> {
-        {
+        let link = {
             let st = self.lock();
-            let c = st.containers.get(id).ok_or_else(|| Error::NotFound(id.to_owned()))?;
-            if !paused { c.ensure_unfenced()?; }
+            let c = st.containers.get(id).ok_or_else(|| gone(id))?;
+            if !paused {
+                c.ensure_unfenced()?;
+            }
             if c.status != Status::Running {
                 return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
             }
             if c.paused == paused {
                 return Err(Error::Conflict(format!("Container {} is {}paused", &id[..12], if paused { "already " } else { "not " })));
             }
-        }
-        self.vm()?.freeze(id, paused)?;
+            c.link
+        };
+        self.link_of(link)?.freeze(id, paused)?;
         if let Some(c) = self.lock().containers.get_mut(id) {
             c.paused = paused;
-            c.paused_checkpoint = None;
+            c.checkpoint.captured = None;
         }
         // Docker probes only running, unpaused containers.
         if paused {
             if let Some(h) = self.lock().health.get_mut(id) {
                 close_monitor(h);
             }
-            self.changed.notify_all();
         } else {
             self.health_resume(id);
         }
+        self.changed.notify_all();
         self.emit_container(if paused { "pause" } else { "unpause" }, id, &[]);
         Ok(())
     }
 
     /// `docker update`: new limits now, and at every later start.
     pub fn update(&self, key: &str, limits: Limits, restart: Option<RestartPolicy>) -> Result<(), Error> {
-        let id = self.resolve(key)?;
+        // New limits reach the container once its start is done, as when
+        // the guest answered nothing else during a start: a memory limit
+        // cut while a new volume fills could end the fill half way.
+        let id = self.resolve_after_start(key)?;
         limits.validate()?;
-        let running = self.with(&id, |c| c.status == Status::Running)?;
-        if running { self.vm()?.update(&id, limits.wire())?; }
+        let (running, link) = {
+            let st = self.lock();
+            let c = st.containers.get(&id).ok_or_else(|| gone(&id))?;
+            if c.spec.auto_remove && restart.as_ref().is_some_and(|r| r.name != "no") {
+                return Err(Error::Conflict(format!(
+                    "Cannot update container {id}: Restart policy cannot be updated because AutoRemove is enabled for the container"
+                )));
+            }
+            (c.status == Status::Running, c.link)
+        };
+        if running {
+            if let Err(e) = self.link_of(link)?.update(&id, limits.wire())
+                && (self.is_running(&id) || !e.to_string().contains("is not running"))
+            {
+                return Err(e.into());
+            }
+        }
         {
             let mut st = self.lock();
-            let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
+            let c = st.containers.get_mut(&id).ok_or_else(|| gone(&id))?;
             c.spec.limits = limits;
             if let Some(r) = restart { c.spec.restart = r; }
         }
@@ -3911,7 +9784,7 @@ impl Engine {
         if !self.is_running(&id) {
             return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
         }
-        Ok((id.clone(), name, self.vm()?.container_stats(&id)?))
+        Ok((id.clone(), name, self.container_link(&id)?.container_stats(&id)?))
     }
 
     /// `docker top`.
@@ -3920,7 +9793,7 @@ impl Engine {
         if !self.is_running(&id) {
             return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
         }
-        Ok(self.vm()?.top(&id)?)
+        Ok(self.container_link(&id)?.top(&id)?)
     }
 
     /// Asagiri's own: the TCP ports a running container listens on, split into
@@ -3931,7 +9804,7 @@ impl Engine {
             return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
         }
         let mode = self.lock().containers.get(&id).map(|c| c.spec.network_mode.clone()).unwrap_or_default();
-        let lines = self.vm()?.listening(&id)?;
+        let lines = self.container_link(&id)?.require_vm("listening")?.listening(&id)?;
         let (reach, local) = super::ports::listening(&lines, mode == "host");
         // With no network of its own to forward into (none, another container's,
         // or host networking on Linux where the container is already in the
@@ -3945,48 +9818,90 @@ impl Engine {
     /// `docker rename`.
     /// Asagiri's own: new published ports for a container. A running one keeps
     /// running: its ports are relays on the Mac, so only they are replaced.
-    /// If the new ones cannot be bound, the old ones are put back.
+    /// If the new ones cannot be bound, try to restore the old listeners.
     pub fn set_ports(&self, key: &str, ports: Vec<super::ports::Binding>) -> Result<(), Error> {
-        let id = self.resolve(key)?;
+        let id = self.resolve_after_start(key)?;
         let lifecycle = self.lifecycle(&id)?;
         let _updating = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let mode = self.lock().containers.get(&id).map(|c| c.spec.network_mode.clone()).unwrap_or_default();
         if let Some(driver) = self.lock_networks().find(&mode).filter(|n| n.own_link() && !ports.is_empty()).map(|n| n.driver.clone()) {
             return Err(Error::BadRequest(format!("a container on a {driver} network cannot publish ports")));
         }
-        let (old_ports, old_fw, running, target) = {
+        let (old_ports, mut old_fw, forwarding) = {
             let mut st = self.lock();
-            let c = st.containers.get_mut(&id).expect("resolved");
+            let c = st.containers.get_mut(&id).ok_or_else(|| gone(&id))?;
             if c.spec.network_mode == "none" && !ports.is_empty() {
                 return Err(Error::BadRequest("a container with --network none cannot publish ports".into()));
             }
             if c.spec.network_mode.starts_with("container:") && !ports.is_empty() {
                 return Err(Error::BadRequest("conflicting options: port publishing and the container type network mode".into()));
             }
-            let target = port_forward_target(&c.spec.network_mode, c.ip, cfg!(target_os = "linux"));
+            let forwarding = if c.status == Status::Running && !ports.is_empty() {
+                let nets = self.lock_networks();
+                if let Some(target) = resolve_forwarding_target(c, &nets, cfg!(target_os = "linux")) {
+                    let new_default = bridge_host_binding(target.net.as_ref(), &ports).map_err(Error::BadRequest)?;
+                    let old_default = bridge_host_binding(target.net.as_ref(), &c.spec.ports);
+                    Some((target.ip, new_default, old_default))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let old = std::mem::replace(&mut c.spec.ports, ports.clone());
-            (old, c.forwards.take(), c.status == Status::Running, target)
+            (old, c.forwards.take(), forwarding)
         };
+        let old_bound = old_fw.as_mut().map(|fw| std::mem::take(&mut fw.bound)).unwrap_or_default();
         // Closing listeners joins their threads: never under the lock.
         drop(old_fw);
-        if running
-            && !ports.is_empty()
-            && let Some(target) = target
-        {
-            let vm = self.vm()?;
-            match super::ports::start(vm.clone(), &id, &ports, target) {
+        if let Some((target, new_default, old_default)) = forwarding {
+            let vm = self.container_link_or_test(&id, "set_ports")?;
+            match self.start_container_ports(vm.as_ref(), &id, &ports, target, new_default) {
                 Ok(fw) => {
-                    if let Some(c) = self.lock().containers.get_mut(&id) {
-                        c.forwards = Some(fw);
-                    }
+                    let mut st = self.lock();
+                    let stale = if let Some(c) = st.containers.get_mut(&id).filter(|c| c.status == Status::Running && !self.is_vm_disconnected(vm.as_ref())) {
+                        c.forwards.replace(fw)
+                    } else {
+                        Some(fw)
+                    };
+                    drop(st);
+                    drop(stale);
                 }
                 Err(e) => {
-                    crate::diag::warn!("new ports not published; the old ones are kept", id = &id[..12], error = e);
-                    let back = (!old_ports.is_empty()).then(|| super::ports::start(vm, &id, &old_ports, target).ok()).flatten();
-                    if let Some(c) = self.lock().containers.get_mut(&id) {
+                    crate::diag::warn!("new ports not published", id = &id[..12], error = e);
+                    let back = match old_default {
+                        Ok(default) if !old_ports.is_empty() => {
+                            let rebind_ports = rebind_bindings(&old_ports, &old_bound);
+                            match self.start_container_ports(vm.as_ref(), &id, &rebind_ports, target, default) {
+                                Ok(mut fw) => {
+                                    restore_binding_host_ports(&old_ports, &rebind_ports, &mut fw.bound);
+                                    Some(fw)
+                                }
+                                Err(e) => {
+                                    crate::diag::warn!("could not rebind old published ports", id = &id[..12], error = e);
+                                    None
+                                }
+                            }
+                        }
+                        Ok(_) => None,
+                        Err(e) => {
+                            crate::diag::warn!("could not restore old published ports with invalid bridge host default", id = &id[..12], error = e);
+                            None
+                        }
+                    };
+                    let mut st = self.lock();
+                    let stale = if let Some(c) = st.containers.get_mut(&id) {
                         c.spec.ports = old_ports;
-                        c.forwards = back;
-                    }
+                        if c.status == Status::Running && !self.is_vm_disconnected(vm.as_ref()) {
+                            std::mem::replace(&mut c.forwards, back)
+                        } else {
+                            back
+                        }
+                    } else {
+                        back
+                    };
+                    drop(st);
+                    drop(stale);
                     return Err(Error::Conflict(e.to_string()));
                 }
             }
@@ -4005,7 +9920,7 @@ impl Engine {
         let id = self.resolve(key)?;
         let running = {
             let mut st = self.lock();
-            let c = st.containers.get_mut(&id).expect("resolved");
+            let c = st.containers.get_mut(&id).ok_or_else(|| gone(&id))?;
             c.spec.env = env;
             c.status == Status::Running
         };
@@ -4019,32 +9934,44 @@ impl Engine {
         if !valid_container_name(new) {
             return Err(Error::BadRequest(format!("Invalid container name ({new}), only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed")));
         }
-        let id = self.resolve(key)?;
-        let lifecycle = self.lifecycle(&id)?;
+        // After a start under way: its names are registered in the guest
+        // only once it is done, so a rename in between would be undone by it.
+        let key = self.resolve_after_start(key)?;
+        // A start reads the name and sets the pid under the container's
+        // lifecycle lock, as a stop+start does: held from the name change to
+        // the guest being told, so a start that comes meanwhile registers the
+        // new name, and one under way is done (its pid set) when the names
+        // are read below. Taken before `names_sync`, in the order a
+        // connect's `attach_extra` takes them.
+        let lifecycle = self.lifecycle(&key)?;
         let _renaming = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        let updates = {
+        // One change of this container's guest names at a time (a network
+        // joined or left, another rename), each told to the guest in the
+        // order it was made.
+        let sync = self.names_sync(&key).ok_or_else(|| gone(&key))?;
+        let _order = sync.lock().unwrap_or_else(|e| e.into_inner());
+        let id = {
             let mut st = self.lock();
-            if st.containers.values().any(|c| c.name == new && c.id != id) {
-                return Err(Error::Conflict(format!("Conflict. The container name \"/{new}\" is already in use by another container.")));
+            let id = resolve(&st, &key)?;
+            if let Some(c) = st.containers.values().find(|c| c.name == new && c.id != id) {
+                return Err(name_in_use(new, &c.id));
             }
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
             if c.name == new {
                 return Err(Error::Conflict(format!("Renaming a container with the same name as its current name")));
             }
             c.name = new.to_owned();
-            let networks = self.lock_networks();
-            let primary = c.ip.map(|ip| (c.spec.network_mode.as_str(), ip, c.spec.aliases.as_slice()));
-            let extra = c.spec.extra_networks.iter().filter_map(|endpoint| {
-                let (_, ip) = c.extra_ips.iter().find(|(name, _)| *name == endpoint.name)?;
-                Some((endpoint.name.as_str(), *ip, endpoint.aliases.as_slice()))
-            });
-            primary.into_iter().chain(extra).filter_map(|(network, ip, aliases)| {
-                let net = networks.find(network).filter(|net| !net.builtin())?;
-                Some((net.bridge.clone(), ip, endpoint_names(new, aliases, &id, &c.spec.hostname)))
-            }).collect::<Vec<_>>()
+            id
         };
         self.save();
-        if let Some(vm) = self.awake() {
+        // The guest's DNS names are registered when a container starts. A
+        // rename has to replace them too, or the new name never resolves and
+        // the old one keeps answering to the same address.
+        let updates = self.dns_names_after_rename(&id);
+        // No update for a stopped container, and never a VM woken for one.
+        if !updates.is_empty()
+            && let Some(vm) = self.awake_container_link(&id).and_then(|l| l.as_vm().cloned())
+        {
             for (bridge, ip, names) in updates {
                 if let Err(error) = vm.dns_rename(&id, &bridge, ip, &names) {
                     crate::diag::warn!("container DNS rename could not reach the guest", id = &id[..12], error = error.to_string());
@@ -4054,6 +9981,29 @@ impl Engine {
         }
         self.emit_container("rename", &id, &[]);
         Ok(())
+    }
+
+    /// The DNS names a running container should answer to after a rename,
+    /// one set per attached user network: (bridge, IPv4, names). The same
+    /// names it was given there at start and on `attach_extra`
+    /// (`endpoint_names`). The default bridge has no embedded DNS and is
+    /// left out.
+    fn dns_names_after_rename(&self, id: &str) -> Vec<RenamedDns> {
+        let st = self.lock();
+        let Some(c) = st.containers.get(id) else { return Vec::new() };
+        if c.pid == 0 {
+            return Vec::new();
+        }
+        let networks = self.lock_networks();
+        let primary = c.ip.map(|ip| (c.spec.network_mode.as_str(), ip, c.spec.aliases.as_slice()));
+        let extra = c.spec.extra_networks.iter().filter_map(|endpoint| {
+            let (_, ip) = c.extra_ips.iter().find(|(name, _)| *name == endpoint.name)?;
+            Some((endpoint.name.as_str(), *ip, endpoint.aliases.as_slice()))
+        });
+        primary.into_iter().chain(extra).filter_map(|(network, ip, aliases)| {
+            let net = networks.find(network).filter(|net| !net.builtin())?;
+            Some((net.bridge.clone(), ip, endpoint_names(&c.name, aliases, &c.id, &c.spec.hostname)))
+        }).collect()
     }
 
     /// Pauses an idle BuildKit container, and resumes it at once if an exec
@@ -4076,15 +10026,20 @@ impl Engine {
     /// `docker stop`. False when there was nothing to stop: the container
     /// was not running and its restart policy was not about to start it.
     pub fn stop(&self, key: &str, timeout: Duration) -> Result<bool, Error> {
+        // A start under way ends first, or is cancelled when stuck
+        // (`await_start`).
+        let ended_start = self.await_start(key, START_GRACE, Cancel::Stopped);
         let lifecycle = self.lifecycle(key)?;
         let mut stopping = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
-        self.with(&id, Container::ensure_unfenced)??;
+        self.refuse_fenced(&id)?;
         *stopping = super::lifecycle_advance::advance(*stopping);
         self.thaw_for_signal(&id);
         let cancelled = self.mark_stopped(&id);
         if !self.wait_started(&id) {
-            return Ok(cancelled);
+            // A start this stop ended is something it stopped: 204, not
+            // "already stopped" (304).
+            return Ok(cancelled || ended_start);
         }
         // A start accepted since the mark above took it away again, and the
         // restart policy would bring back what this stop is about to end.
@@ -4096,7 +10051,7 @@ impl Engine {
             let c = st.containers.get(&id);
             (c.and_then(|c| c.spec.stop_signal).unwrap_or(libc::SIGTERM as u32), c.map_or(0, |c| c.exits))
         };
-        let vm = self.awake();
+        let vm = self.awake_container_link(&id);
         if let Some(vm) = &vm {
             self.note_stopping_op(&[&id]);
             vm.kill(&id, sig).inspect_err(|_| self.clear_stopping_op(&id))?;
@@ -4136,14 +10091,14 @@ impl Engine {
     /// A frozen process cannot handle a signal; Docker thaws it first.
     fn thaw_for_signal(&self, id: &str) {
         if self.is_paused(id) {
-            if let Some(vm) = self.awake() {
-                if vm.freeze(id, false).is_ok() {
-                    if let Some(c) = self.lock().containers.get_mut(id) {
-                        c.paused = false;
-                        c.paused_checkpoint = None;
-                    }
-                    self.health_resume(id);
+            if let Some(vm) = self.awake_container_link(id)
+                && vm.freeze(id, false).is_ok()
+            {
+                if let Some(c) = self.lock().containers.get_mut(id) {
+                    c.paused = false;
                 }
+                self.health_resume(id);
+                self.changed.notify_all();
             }
         }
     }
@@ -4170,11 +10125,62 @@ impl Engine {
         st.containers.get(id).is_some_and(|c| c.status == Status::Running)
     }
 
+    /// A `docker stop`, `kill` or `rm -f` that comes while the container is
+    /// starting waits for that start, as Docker's does (its start holds the
+    /// container's lock throughout, and its stop, kill and removal take it):
+    /// the start answers as it would have (204 once the process runs), and
+    /// the signal then reaches the process. Before, a kill sent now found no
+    /// process in the guest and was dropped; then (Kiri-621) the three cancelled
+    /// the start, which answered 409 where Docker answers 204, after inspect
+    /// had already shown the container running.
+    ///
+    /// A start that has not finished after `limit` is taken as stuck (its
+    /// first process never got its root in place) and cancelled
+    /// (`cancel_gate`): it holds the container's lifecycle lock until the
+    /// guest says the root is in place, so without this the stop, kill or
+    /// removal would queue behind it for good. True when it was cancelled.
+    fn await_start(&self, key: &str, limit: Duration, by: Cancel) -> bool {
+        let (id, gate) = {
+            let st = self.lock();
+            let Ok(id) = resolve(&st, key) else { return false };
+            let gate = st.containers[&id].start_gate.clone();
+            (id, gate)
+        };
+        if gate.wait_for(limit) {
+            return false;
+        }
+        crate::diag::warn!("start not finished; cancelled", id = &id[..12], by = format!("{by:?}"), waited_ms = limit.as_millis());
+        self.cancel_gate(&id, &gate, by)
+    }
+
+    /// Cancels the start that shut `gate`, if it is still under way. That
+    /// start holds the container's lifecycle lock until the guest says its
+    /// root is in place, which a child stuck before then never does; so
+    /// before waiting for that lock, the start is told
+    /// (`StartGate::cancel`, which its wait reads) and so is the guest
+    /// (`Msg::CancelStart`): a child still making its root is killed, the
+    /// start fails, and the lock is free. A child filling a volume is left
+    /// to finish (a slow fill is no reason to fail), then killed; a child
+    /// whose root is in place is not touched, and its start goes on.
+    fn cancel_gate(&self, id: &str, gate: &StartGate, by: Cancel) -> bool {
+        if !gate.is_shut() {
+            return false;
+        }
+        gate.cancel_by.fetch_max(by as u8, std::sync::atomic::Ordering::SeqCst);
+        gate.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Never boots a VM: a start under way has one.
+        if let Some(vm) = self.awake_container_link(id) {
+            let _ = vm.cancel_start(id);
+        }
+        true
+    }
+
     pub fn kill(&self, key: &str, signal: u32) -> Result<(), Error> {
+        let cancelled = self.await_start(key, START_GRACE, Cancel::Stopped);
         let lifecycle = self.lifecycle(key)?;
         let mut killing = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
-        self.with(&id, Container::ensure_unfenced)??;
+        self.refuse_fenced(&id)?;
         self.thaw_for_signal(&id);
         if !self.wait_started(&id) {
             if (signal == libc::SIGKILL as u32 || signal == libc::SIGTERM as u32)
@@ -4185,6 +10191,10 @@ impl Engine {
                 self.save();
                 return Ok(());
             }
+            if cancelled {
+                // Its start was under way, and ended because of this kill.
+                return Ok(());
+            }
             return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
         }
         if signal == libc::SIGKILL as u32 || signal == libc::SIGTERM as u32 {
@@ -4192,7 +10202,7 @@ impl Engine {
             self.mark_stopped(&id);
         }
         self.emit_container("kill", &id, &[("signal", signal.to_string())]);
-        if let Some(vm) = self.awake() {
+        if let Some(vm) = self.awake_container_link(&id) {
             if signal == libc::SIGKILL as u32 || signal == libc::SIGTERM as u32 {
                 self.note_stopping_op(&[&id]);
             }
@@ -4220,10 +10230,13 @@ impl Engine {
     }
 
     pub fn remove(&self, key: &str, force: bool, with_volumes: bool) -> Result<(), Error> {
+        if force {
+            self.await_start(key, REMOVE_GRACE, Cancel::Removed);
+        }
         let lifecycle = self.lifecycle(key)?;
         let mut removing = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.resolve(key)?;
-        self.with(&id, Container::ensure_unfenced)??;
+        self.refuse_fenced(&id)?;
         if self.is_running(&id) {
             if !force {
                 return Err(Error::Conflict(format!(
@@ -4233,7 +10246,7 @@ impl Engine {
             }
             self.wait_started(&id);
             self.mark_stopped(&id);
-            let vm = self.awake();
+            let vm = self.awake_container_link(&id);
             if let Some(vm) = &vm {
                 self.note_stopping_op(&[&id]);
                 vm.kill(&id, libc::SIGKILL as u32).inspect_err(|_| self.clear_stopping_op(&id))?;
@@ -4265,7 +10278,7 @@ impl Engine {
         // VM also retains layers for crash-stopped containers. Ask any awake
         // VM to remove them; an asleep or lost VM defers this to retain().
         // Never boot a replacement or wait for a retiring VM just for rm.
-        if let Some(vm) = self.awake() && let Err(error) = vm.remove(&id) {
+        if let Some(vm) = self.awake_container_link(&id) && let Err(error) = vm.remove(&id) {
             if !vm.is_lost() {
                 return Err(error.into());
             }
@@ -4273,20 +10286,24 @@ impl Engine {
         }
         let mut st = self.lock();
         // The lifecycle guard excludes a new start until removal is complete.
-        let removed = st.containers.remove(&id);
+        let mut removed = st.containers.remove(&id);
         // A container that removed itself when it exited has its code noted
         // already: a second note, without one, would have a wait report 0.
         if let Some(c) = &removed {
+            super::selinux::release_container_labels(&c.spec.process_label, &c.spec.mount_label);
             note_removed(&mut st, &id, c.exit_code);
         }
         st.execs.retain(|_, e| e.container_id != id);
         drop(st);
+        // Closing listeners joins their threads: never under the lock, and
+        // before waking waiters or returning to callers that may rebind ports.
+        drop(removed.as_mut().and_then(|c| c.forwards.take()));
         self.clear_stopping_op(&id);
         if let Some(c) = &removed && let Some(attrs) = container_attrs(c) {
-            self.emit_container_with("destroy", &id, &c.spec.image, attrs, &[]);
+            self.emit_container_with("destroy", &id, &c.spec.image, attrs, &[], 0);
         }
         self.changed.notify_all();
-        let anon = removed.as_ref().map(|c| c.spec.anon_volumes.clone()).unwrap_or_default();
+        let anon = self.unshared(removed.as_ref().map(|c| c.spec.anon_volumes.clone()).unwrap_or_default());
         if let Some(c) = &removed {
             lock_log(&c.log).remove();
             self.release_image_blobs(&std::iter::once(c.spec.image_id.clone()).chain(c.layers.iter().cloned()).collect::<Vec<_>>());
@@ -4294,10 +10311,29 @@ impl Engine {
         if removed.as_ref().is_some_and(|c| !c.spec.auto_remove) {
             self.save();
         }
+        if removed.is_some() {
+            self.mark_disk_dirty();
+        }
+        // If this container was the last holder of layers or of the config
+        // of an overwritten or removed image, reclaim them in the guest
+        // (Kiri-722) and on the host.
+        if let Some(c) = &removed {
+            // One read of the image index answers both.
+            let (unlisted_layers, unlisted_config) = self.unlisted(&c.layers, &c.spec.image_id);
+            if unlisted_layers {
+                self.prune_layers();
+            }
+            if unlisted_layers || unlisted_config {
+                let _ = self.prune_blobs();
+            }
+        }
         if with_volumes {
             for v in anon {
                 let _ = self.volume_remove(&v, false);
             }
+        }
+        if let Some(c) = &removed {
+            self.mark_volumes_dirty(c.spec.volumes.iter().chain(&c.spec.anon_volumes));
         }
         Ok(())
     }
@@ -4312,6 +10348,7 @@ impl Engine {
         let new = self.volume_get(name).is_none();
         let v = self.lock_volumes().ensure(name, labels, anonymous).map_err(Error::BadRequest)?;
         if new {
+            self.record_new_volume(&v);
             self.emit_volume("create", name);
         }
         Ok(v)
@@ -4319,10 +10356,23 @@ impl Engine {
 
     /// [`Engine::volume_ensure`] with the local driver's options, which a
     /// new volume keeps (an existing one keeps its own).
+    #[cfg(test)]
     pub fn volume_ensure_with(&self, name: &str, labels: serde_json::Value, anonymous: bool, options: std::collections::BTreeMap<String, String>) -> Result<super::volumes::Volume, Error> {
+        self.volume_ensure_with_distro(name, labels, anonymous, options, None)
+    }
+
+    pub fn volume_ensure_with_distro(
+        &self,
+        name: &str,
+        labels: serde_json::Value,
+        anonymous: bool,
+        options: std::collections::BTreeMap<String, String>,
+        wsl_distro: Option<String>,
+    ) -> Result<super::volumes::Volume, Error> {
         let new = self.volume_get(name).is_none();
-        let v = self.lock_volumes().ensure_with(name, labels, anonymous, options).map_err(Error::BadRequest)?;
+        let v = self.lock_volumes().ensure_with_distro(name, labels, anonymous, options, wsl_distro).map_err(Error::BadRequest)?;
         if new {
+            self.record_new_volume(&v);
             self.emit_volume("create", name);
         }
         Ok(v)
@@ -4343,21 +10393,72 @@ impl Engine {
 
     pub fn volume_remove(&self, name: &str, force: bool) -> Result<(), Error> {
         if self.volume_get(name).is_none() {
+            // Docker Engine returns 204 No Content for `DELETE /volumes/{name}?force=1`
+            // when the volume does not exist, and 404 Not Found without `force`.
+            if force {
+                return Ok(());
+            }
             return Err(Error::NotFound(format!("get {name}: no such volume")));
         }
-        let users = self.volume_users(name);
-        if !users.is_empty() && !force {
+        // A volume a container uses is refused even with `force`, as in Docker:
+        // `force` only ignores a missing volume and the damaged-list refusal below.
+        let mut users = self.volume_users(name);
+        if !users.is_empty() {
+            users.sort();
             return Err(Error::Conflict(format!("remove {name}: volume is in use - [{}]", users.join(", "))));
         }
-        {
-            let mut volumes = self.lock_volumes();
-            volumes.reserve(name).map_err(Error::Conflict)?;
-            if !volumes.forget(name) { volumes.release(name); return Ok(()); }
+        if !force && let Some(why) = self.refusal(&format!("Volume {name} was not removed, because the container list may be missing a container that uses it; `docker volume rm --force` removes it anyway")) {
+            return Err(Error::Conflict(why));
         }
-        if let Ok(vm) = self.vm() { let _ = vm.remove_volume(name); }
-        self.lock_volumes().release(name);
-        self.emit_volume("destroy", name);
+        // Not while a checkpoint is being restored into the name, nor the
+        // other way round.
+        let reserved = super::live_checkpoint_enabled();
+        if reserved {
+            self.lock_volumes().reserve(name).map_err(Error::Conflict)?;
+        }
+        self.delete_volume_data(name);
+        if reserved {
+            self.lock_volumes().release(name);
+        }
         Ok(())
+    }
+
+    /// Forgets a volume and deletes its data in the guest.
+    /// The anonymous volumes of a removed container that no other container
+    /// uses: one made with `--volumes-from` keeps them, as in Docker.
+    fn unshared(&self, anon: Vec<String>) -> Vec<String> {
+        if anon.is_empty() {
+            return anon;
+        }
+        anon.into_iter().filter(|v| self.volume_users(v).is_empty()).collect()
+    }
+
+    fn delete_volume_data(&self, name: &str) {
+        if self.forget_volume(name) {
+            #[cfg(test)]
+            if let Some(fixture) = self.remove_volume_fixture.get() {
+                if fixture(name).is_ok() {
+                    self.mark_disk_dirty();
+                }
+                return;
+            }
+            if let Ok(vm) = self.vm()
+                && vm.remove_volume(name).is_ok()
+            {
+                self.mark_disk_dirty();
+            }
+        }
+    }
+
+    /// Drops the volume's record and says so; its data stays on the guest's
+    /// disk for the caller to remove. False if there was no such volume.
+    fn forget_volume(&self, name: &str) -> bool {
+        let forgot = self.lock_volumes().forget(name);
+        if forgot {
+            self.forget_volume_size(name);
+            self.emit_volume("destroy", name);
+        }
+        forgot
     }
 
     /// `docker exec` step one: record what to run.
@@ -4398,31 +10499,54 @@ impl Engine {
     /// `docker exec` step two: start it. Output arrives on the receiver
     /// until the process exits.
     pub fn exec_start(&self, exec_id: &str) -> Result<(bool, Receiver<(Stream, Vec<u8>)>), Error> {
+        self.exec_start_timeout(exec_id, Duration::from_secs(2))
+    }
+
+    fn exec_start_timeout(&self, exec_id: &str, pause_wait: Duration) -> Result<(bool, Receiver<(Stream, Vec<u8>)>), Error> {
         let (tx, rx) = mpsc::channel();
-        let exec_security;
+        let mut exec_security: (u32, u64, Vec<String>);
         let (container_id, config, env) = {
             let mut st = self.lock();
-            // Execs get the container's ulimits, groups and seccomp profile,
-            // as with runc. Without them the exec is not run: it would be
-            // under the default profile and not the container's.
-            let of = st.execs.get(exec_id).and_then(|e| st.containers.get(&e.container_id));
-            let opts = of.map(|c| c.spec.guest_opts(false)).transpose()?.unwrap_or_default();
-            let e = st.execs.get_mut(exec_id).ok_or_else(|| Error::NotFound(format!("No such exec instance: {exec_id}")))?;
-            if e.running || e.exit_code.is_some() {
-                return Err(Error::Conflict("exec has already run".into()));
+            // Execs get the container's ulimits, groups, seccomp and AppArmor
+            // profiles, as with runc. Without them the exec is not run: it would
+            // be under the default profile and not the container's.
+            let (already_ran, container_id) = {
+                let e = st.execs.get(exec_id).ok_or_else(|| Error::NotFound(format!("No such exec instance: {exec_id}")))?;
+                (e.running || e.exit_code.is_some(), e.container_id.clone())
+            };
+            match st.containers.get(&container_id) {
+                None => {
+                    st.execs.remove(exec_id);
+                    return Err(Error::NotFound(format!("No such exec instance: {exec_id}")));
+                }
+                Some(c) if c.status != Status::Running => {
+                    if !already_ran {
+                        st.execs.remove(exec_id);
+                        return Err(Error::NotFound(format!("No such exec instance: {exec_id}")));
+                    }
+                    return Err(Error::Conflict(format!("container {} is not running", &container_id[..12])));
+                }
+                Some(c) if c.paused && !is_builder(c) => {
+                    return Err(Error::Conflict(format!("Container {} is paused, unpause the container before exec", &container_id[..12])));
+                }
+                _ if already_ran => return Err(Error::Conflict("exec has already run".into())),
+                _ => {}
             }
+            let opts = st.containers.get(&container_id).map(|c| c.spec.exec_opts()).transpose()?.unwrap_or_default();
+            let e = st.execs.get_mut(exec_id).expect("checked above");
             e.running = true;
             // Subscribe before the process exists, so no output is missed.
             e.attached.push(tx);
-            let (container_id, config) = (e.container_id.clone(), e.config.clone());
-            let (security, caps) = st.containers.get(&container_id).map(|c| (c.spec.security_flags() & !run_flags::READONLY_ROOTFS, c.spec.caps)).unwrap_or_default();
+            let config = e.config.clone();
+            // Docker's rule: an exec has its container's capabilities, and a
+            // container created --privileged has them all.
+            let (security, caps) = st
+                .containers
+                .get(&container_id)
+                .map(|c| (c.spec.security_flags() & !run_flags::READONLY_ROOTFS, container_exec_caps(c.spec.privileged, c.spec.caps)))
+                .unwrap_or_default();
             exec_security = (security, caps, opts);
-            let mut env = st.containers.get(&container_id).map(|c| c.spec.env.clone()).unwrap_or_default();
-            for e in &config.env {
-                let key = e.split('=').next().unwrap_or_default();
-                env.retain(|x| x.split('=').next() != Some(key));
-                env.push(e.clone());
-            }
+            let env = st.containers.get(&container_id).map(|c| c.spec.env.clone()).unwrap_or_default();
             (container_id, config, env)
         };
         // Paused by the idle watch since the exec was made: started frozen, it
@@ -4445,26 +10569,93 @@ impl Engine {
             flags |= run_flags::PRIVILEGED;
         }
         flags |= exec_security.0;
+        if config.report {
+            flags |= run_flags::REPORT;
+        }
+        let caps = exec_caps(exec_security.1, config.caps);
         let console = config.console_size;
-        let started = self.vm()?.exec(&container_id, exec_id, &config.argv, &env, &config.cwd, &config.user, flags, exec_security.1, &exec_security.2);
+        self.wait_for_start(&container_id);
+        if self.lock().containers.get(&container_id).is_some_and(|c| c.paused && is_builder(c))
+            && let Err(e) = self.pause(&container_id, false)
+            && !matches!(e, Error::Conflict(_))
+        {
+            crate::diag::warn!("BuildKit container not resumed for an exec", error = format!("{e:?}"));
+        }
+        // `exec_start` already verified `!c.paused` before `wait_for_start`. If
+        // a concurrent `docker pause` (sent during a volume fill, `start-stall`)
+        // froze the container while `exec_start` waited for `start_gate`, wait
+        // for `unpause` (or stop) rather than cloning into a frozen cgroup (#948)
+        // or failing the TCP upgrade with 409 (#311).
+        let runtime_gpu = {
+            let deadline = std::time::Instant::now() + pause_wait;
+            let mut st = self.lock();
+            loop {
+                match st.containers.get(&container_id) {
+                    None => {
+                        st.execs.remove(exec_id);
+                        drop(st);
+                        self.changed.notify_all();
+                        return Err(Error::NotFound(format!("No such exec instance: {exec_id}")));
+                    }
+                    Some(c) if c.status != Status::Running => {
+                        st.execs.remove(exec_id);
+                        drop(st);
+                        self.changed.notify_all();
+                        return Err(Error::NotFound(format!("No such exec instance: {exec_id}")));
+                    }
+                    Some(c) if c.paused && !is_builder(c) => {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        if left.is_zero() {
+                            if let Some(x) = st.execs.get_mut(exec_id) {
+                                x.running = false;
+                                x.attached.clear();
+                            }
+                            let short = &container_id[..container_id.len().min(12)];
+                            let err = Error::Conflict(format!("Container {short} is paused, unpause the container before exec"));
+                            drop(st);
+                            self.changed.notify_all();
+                            return Err(err);
+                        }
+                        st = self.changed.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
+                    }
+                    Some(c) => break c.runtime_gpu.clone(),
+                }
+            }
+        };
+        let mut env = env;
+        if let Some(ref gpu) = runtime_gpu {
+            exec_security.2.extend(gpu.exec_group_lines());
+            super::gpu::merge_env(&mut env, gpu);
+        }
+        for e in &config.env {
+            let key = e.split('=').next().unwrap_or_default();
+            env.retain(|x| x.split('=').next() != Some(key));
+            env.push(e.clone());
+        }
+        let started = self.container_link(&container_id).and_then(|vm| {
+            vm.exec(&container_id, exec_id, &config.argv, &env, &config.cwd, &config.user, flags, caps, &exec_security.2)
+        });
         if let Ok(pid) = started {
             if let Some(x) = self.lock().execs.get_mut(exec_id).filter(|x| x.exit_code.is_none()) {
                 x.pid = pid;
             }
         }
         if let Err(e) = started {
+            let code = exec_start_exit_code(&e);
             let mut st = self.lock();
             if let Some(x) = st.execs.get_mut(exec_id) {
                 x.running = false;
-                x.exit_code = Some(126);
+                x.exit_code = Some(code);
                 x.attached.clear();
             }
             drop(st);
             self.changed.notify_all();
-            return Err(Error::Io(e));
+            return Err(exec_start_error(e));
         }
-        if let (true, Some((rows, cols))) = (config.tty, console) {
-            let _ = self.vm()?.resize(exec_id, rows, cols);
+        if let (true, Some((rows, cols))) = (config.tty, console)
+            && let Ok(vm) = self.container_link(&container_id)
+        {
+            let _ = vm.resize(exec_id, rows, cols);
         }
         if !config.internal {
             self.emit_container(&format!("exec_start: {}", config.argv.join(" ")), &container_id, &[("execID", exec_id.to_owned())]);
@@ -4488,6 +10679,29 @@ impl Engine {
     /// while it builds, for one): the managed builder isn't idle while any are.
     pub fn running_execs(&self, container_id: &str) -> usize {
         self.lock().execs.values().filter(|e| e.container_id == container_id && e.running).count()
+    }
+
+    /// Signals a running exec.
+    pub fn kill_exec(&self, exec_id: &str, signal: u32) -> Result<(), Error> {
+        let (running, container_id) = self.with_exec(exec_id, |e| (e.running, e.container_id.clone()))?;
+        if !running {
+            return Err(Error::Conflict("exec is not running".into()));
+        }
+        Ok(self.container_link(&container_id)?.kill(exec_id, signal)?)
+    }
+
+    /// Non-exited user exec instances on `container_id`, for `ExecIDs` in
+    /// `GET /containers/{id}/json` (#1104).
+    pub fn exec_ids(&self, container_id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .lock()
+            .execs
+            .values()
+            .filter(|e| e.container_id == container_id && !e.config.internal && e.exit_code.is_none())
+            .map(|e| e.id.clone())
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// Drops a finished exec's record: Asagiri's own, which nobody inspects.
@@ -4547,8 +10761,30 @@ impl Engine {
     }
 
     /// Runs `f` over every container, under the lock.
+    /// Docker's containers (not containerd tasks').
     pub fn each<T>(&self, mut f: impl FnMut(&Container) -> Option<T>) -> Vec<T> {
+        self.lock().containers.values().filter(|c| c.spec.owner.is_none()).filter_map(&mut f).collect()
+    }
+
+    /// Every container, containerd tasks' too.
+    fn each_all<T>(&self, mut f: impl FnMut(&Container) -> Option<T>) -> Vec<T> {
         self.lock().containers.values().filter_map(&mut f).collect()
+    }
+
+    /// Runs `f` on the container with exactly this id, Docker's or a
+    /// containerd task's.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn with_id<T>(&self, id: &str, f: impl FnOnce(&Container) -> T) -> Result<T, Error> {
+        self.lock().containers.get(id).map(f).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))
+    }
+
+    /// Runs `f` over Docker's containers (not containerd tasks') alongside
+    /// the current networks slice, locking container state before networks.
+    pub fn each_with_networks<T>(&self, mut f: impl FnMut(&Container, &[super::network::Network]) -> Option<T>) -> Vec<T> {
+        let s = self.lock();
+        let net = self.lock_net();
+        let networks = net.all();
+        s.containers.values().filter(|c| c.spec.owner.is_none()).filter_map(|c| f(c, networks)).collect()
     }
 
     pub fn with<T>(&self, key: &str, f: impl FnOnce(&Container) -> T) -> Result<T, Error> {
@@ -4557,19 +10793,22 @@ impl Engine {
         Ok(f(st.containers.get(&id).expect("resolved")))
     }
 
-    /// A start reserves Running before the guest returns its PID. Inspect,
-    /// like stop and remove, waits for that lifecycle operation to finish.
-    /// The caller has already resolved a public name or prefix to this ID.
-    /// Container and health state come from the same post-wait state guard.
+    /// Wait for a running container's initial PID to arrive before exposing
+    /// it. An admitted process can inspect itself from its shutdown hook while
+    /// stop holds the lifecycle lock. Take its state and health under one lock.
     pub fn inspect<T>(&self, id: &str, f: impl FnOnce(&Container, Option<&super::health::Health>) -> T) -> Result<T, Error> {
-        let lifecycle = {
-            let st = self.lock();
-            st.containers.get(id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?.lifecycle.clone()
-        };
-        let _inspecting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-        // A name, including this full ID, may have been reused while we waited.
         let st = self.lock();
-        let c = st.containers.get(id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
+        let missing = || Error::NotFound(format!("No such container: {id}"));
+        let c = st.containers.get(id).ok_or_else(missing)?;
+        if c.status != Status::Running || c.in_guest {
+            return Ok(f(c, st.health.get(id).map(|h| &h.health)));
+        }
+        let lifecycle = c.lifecycle.clone();
+        drop(st);
+        let _starting = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let st = self.lock();
+        // Recheck the full ID without resolving it as a name after the wait.
+        let c = st.containers.get(id).ok_or_else(missing)?;
         Ok(f(c, st.health.get(id).map(|h| &h.health)))
     }
 
@@ -4588,22 +10827,71 @@ impl Engine {
     /// them back when the daemon next starts.
     pub fn shutdown(&self) {
         crate::diag::info!("VM stopping for shutdown");
+        self.plugins.shutdown();
         SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
-        let _power = self.power.lock().unwrap_or_else(|e| e.into_inner());
+        let _power = self.after_checkpoints();
+        // A boot under way finishes first, so its VM is stopped below too;
+        // none starts after this (vm_inner checks SHUTTING_DOWN under it).
+        drop(self.waking.lock().unwrap_or_else(|e| e.into_inner()));
         self.save();
         for log in self.each(|c| Some(c.log.clone())) {
             lock_log(&log).flush();
         }
-        let ids: Vec<String> = self.each(|c| (c.status == Status::Running).then(|| c.id.clone()));
-        if let Some(vm) = self.awake() {
-            self.stop_together(&vm, &ids, Stopping::Shutdown);
-        }
+        let _ = self.stop_running_per_link(Stopping::Shutdown);
         if let Some(vm) = self.awake() {
             vm.shutdown();
             if !vm.wait_stopped(Duration::from_secs(10)) {
                 crate::diag::warn!("the VM did not power off in 10 s; stopped it");
             }
         }
+        // The syncer stops; the last saves are synced here, and any save
+        // after this syncs on its own thread.
+        self.syncer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let _one_writer = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_records();
+    }
+
+    /// Node-mode clean daemon stop (`systemctl stop`/`restart`, design.md K12,
+    /// Piece 3s-1): saves state, stops only the node agent's containers (Docker
+    /// and containerd-API tasks) and shuts down the node agent, then closes all
+    /// pod keeper links WITHOUT sending `Shutdown` so keepers enter detached
+    /// mode and pods keep running undisturbed.
+    #[cfg(target_os = "linux")]
+    pub fn detach(&self) {
+        crate::diag::info!("node-mode daemon detaching from pod keepers");
+        SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _power = self.after_checkpoints();
+        drop(self.waking.lock().unwrap_or_else(|e| e.into_inner()));
+        // Clear closed-link handler so closing keeper links during detach never
+        // triggers reconnect or dead-keeper cleanup.
+        *self.on_keeper_closed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.save();
+        for log in self.each(|c| Some(c.log.clone())) {
+            lock_log(&log).flush();
+        }
+        // Stop ONLY node-agent containers (`LinkId::AGENT`); leave all keeper pods running.
+        let agent_ids: Vec<String> = self.each_all(|c| (c.status == Status::Running && c.link.is_agent()).then(|| c.id.clone()));
+        if !agent_ids.is_empty()
+            && let Some(vm) = self.awake()
+        {
+            let _ = self.stop_together(&ContainerLink::Vm(vm), &agent_ids, Stopping::Shutdown);
+        }
+        if let Some(vm) = self.awake() {
+            vm.shutdown();
+            if !vm.wait_stopped(Duration::from_secs(10)) {
+                crate::diag::warn!("the node agent did not exit in 10 s; stopped it");
+            }
+        }
+        // Close all keeper links cleanly so keepers transition to detached mode.
+        let keeper_links: Vec<ContainerLink> = self.links.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, l)| l).collect();
+        for link in keeper_links {
+            if let ContainerLink::Keeper(k) = link {
+                k.close();
+            }
+        }
+        self.syncer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let _one_writer = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_records();
     }
 }
 
@@ -4633,36 +10921,13 @@ impl Attachment {
     }
 }
 
-fn checkpoint_receiver_volumes(c: &Container) -> Vec<String> {
-    let volumes: std::collections::BTreeSet<_> = c.spec.mount_info.iter()
-        .filter(|mount| mount["Type"] == "volume")
-        .filter_map(|mount| mount["Name"].as_str())
-        .map(str::to_owned)
-        .collect();
-    volumes.into_iter().collect()
-}
-
 fn take_network_address<T>(addresses: &mut Vec<(String, T)>, network: &str) -> Option<T> {
     addresses.iter().position(|(name, _)| name == network).map(|i| addresses.remove(i).1)
 }
 
-/// The lowest `n` for which a running container has no `eth{n}` yet, given
-/// its extra networks as (network, n). `eth0` is its first network.
-fn free_ifnum(taken: &[(String, u32)]) -> u32 {
-    (1..).find(|n| taken.iter().all(|(_, t)| t != n)).expect("fewer networks than numbers")
-}
-
 /// Takes the lowest free interface number for `network`.
 fn take_ifnum(taken: &mut Vec<(String, u32)>, network: &str) -> u32 {
-    let n = free_ifnum(taken);
-    taken.push((network.to_owned(), n));
-    n
-}
-
-/// Gives back the number `network` took. By number as well as by name: the
-/// network may have joined again, under another number, since.
-fn drop_ifnum(taken: &mut Vec<(String, u32)>, network: &str, n: u32) {
-    taken.retain(|(x, t)| !(x == network && *t == n));
+    record_ifnum(taken, network, free_ifnum)
 }
 
 /// Keep explicit host mappings and links in order. A mapped host name must
@@ -4680,11 +10945,18 @@ fn hosts_lines(extra: &[String], links: Vec<String>) -> Vec<String> {
         (false, true) => Some("host.asagiri.internal"),
         (false, false) => None,
     };
+    // Every container can reach the Mac (or Windows host on WSL 2), as with
+    // Docker Desktop and OrbStack.
+    let host_ip = if crate::hostrelay::wsl_host_active() {
+        crate::hostrelay::WSL_HOST_ADDR_STR
+    } else {
+        super::ports::HOST_ADDR
+    };
     if let Some(names) = names {
-        hosts.push(format!("{}\t{names}", super::ports::HOST_ADDR));
+        hosts.push(format!("{host_ip}\t{names}"));
     }
     if gateway {
-        hosts.push(format!("{}\tgateway.docker.internal", super::ports::HOST_ADDR));
+        hosts.push(format!("{host_ip}\tgateway.docker.internal"));
     }
     hosts
 }
@@ -4793,7 +11065,20 @@ fn net_opts(spec: &Spec, joined: Option<&str>, domainname: &str) -> Vec<String> 
     if !spec.mac_address.is_empty() {
         opts.push(format!("{}={}", k::MAC, spec.mac_address));
     }
-    opts.extend(spec.dns.iter().map(|d| format!("{}={d}", k::NAMESERVER)));
+    // The embedded DNS asks the first three IPv4 `--dns` servers, as Docker
+    // does: later IPv4 ones are left out. IPv6 ones (for resolv.conf, which
+    // the embedded DNS doesn't ask) don't take an IPv4 server's place, and
+    // are bounded to three as well.
+    let v4: Vec<bool> = spec.dns.iter().map(|d| d.parse::<std::net::Ipv4Addr>().is_ok()).collect();
+    let kept = dns_kept(&v4);
+    if kept.contains(&false) {
+        crate::diag::warn!("more than three IPv4 or other --dns servers: only the first three of each are used", given = spec.dns.len());
+    }
+    for (d, keep) in spec.dns.iter().zip(&kept) {
+        if *keep {
+            opts.push(format!("{}={d}", k::NAMESERVER));
+        }
+    }
     opts.extend(spec.dns_search.iter().map(|d| format!("{}={d}", k::SEARCH)));
     opts.extend(spec.dns_options.iter().map(|d| format!("{}={d}", k::OPTION)));
     if !domainname.is_empty() {
@@ -4830,39 +11115,22 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// How the VM came to an end, for what the log says about it.
-#[derive(Debug, PartialEq, Eq)]
-enum VmEnd {
-    /// Put to sleep: idle, Stop, or a restart of the VM.
-    Slept,
-    /// Stopped with the daemon, which was asked to stop.
-    ShutDown,
-    /// Nobody asked: an error.
-    Crashed,
-}
-
-fn vm_end(sleeping: bool, shutting_down: bool) -> VmEnd {
-    if sleeping {
-        VmEnd::Slept
-    } else if shutting_down {
-        VmEnd::ShutDown
-    } else {
-        VmEnd::Crashed
-    }
-}
-
 /// Whether the container's restart policy starts it when the daemon comes
 /// up, or on Start after Stop: `always`, and `unless-stopped` unless the
-/// user stopped it (`docker stop`), as Docker's daemon does.
+/// user stopped it (`docker stop`), as Docker's daemon does
+/// (`policy_comes_back`, proved for every input). Never a source held for a
+/// live checkpoint handoff.
 fn comes_back(c: &Container) -> bool {
-    let policy = c.spec.restart.name.as_str();
-    c.checkpoint_fence.is_none() && (policy == "always" || (policy == "unless-stopped" && !c.stopped_by_user)) && !c.spec.auto_remove
+    c.checkpoint.fence.is_none() && policy_comes_back(&c.spec.restart.name, c.stopped_by_user, c.spec.auto_remove)
 }
 
-/// Containers that join another's network or link to others start after
-/// those, as Docker orders them.
+/// Containers that join another's network or PID namespace, or link to
+/// others, start after those, as Docker orders them.
 fn joins_others(c: &Container) -> bool {
-    c.spec.network_mode.starts_with("container:") || !c.spec.links.is_empty()
+    c.spec.network_mode.starts_with("container:")
+        || c.spec.pid_mode.starts_with("container:")
+        || c.spec.host_opts["PidMode"].as_str().and_then(super::hostopts::pid_donor).is_some()
+        || !c.spec.links.is_empty()
 }
 
 /// What a container event carries: labels, then name and image.
@@ -4889,6 +11157,35 @@ fn start_exit_code(err: &str) -> i32 {
     }
 }
 
+/// The error for an exec the guest would not start. A user or group that
+/// names no entry is the request's fault; the guest gives it in Docker's
+/// words alone. It is found when the exec starts, not when it is made:
+/// Docker 28 (API 1.48, the version Asagiri gives) creates such an exec and
+/// fails its start, and the start-exec-image-user probe holds Asagiri to
+/// that on the same runner.
+fn exec_start_error(e: io::Error) -> Error {
+    let why = e.to_string();
+    if names_no_account(&why) || why.starts_with("unable to start container process: ") {
+        Error::BadRequest(why)
+    } else {
+        Error::Io(e)
+    }
+}
+
+/// Whether the guest refused a start because the container has no entry for
+/// the user or group asked for (Docker's words, which the guest uses).
+pub(super) fn names_no_account(why: &str) -> bool {
+    why.starts_with("unable to find user ") || why.starts_with("unable to find group ")
+}
+
+/// The exit code an exec gets when its start fails. For a user or group the
+/// container has no entry for it is 126, as Docker 28.0.4 gave on the CI
+/// runner (start-exec-image-user reference run); otherwise as for a
+/// container's start.
+fn exec_start_exit_code(e: &io::Error) -> i32 {
+    if names_no_account(&e.to_string()) { 126 } else { start_exit_code(&format!("{e:?}")) }
+}
+
 fn note_removed(st: &mut State, id: &str, code: i32) {
     // A removed container's monitor sees its record gone and quits.
     st.health.remove(id);
@@ -4903,15 +11200,48 @@ pub fn is_builder(c: &Container) -> bool {
     c.name.starts_with("buildx_buildkit_")
 }
 
+/// Every volume (named, anonymous or `--mount`) a spec uses.
+fn volume_names(spec: &Spec) -> Vec<&str> {
+    let mut v: Vec<&str> = spec.volumes.iter().chain(&spec.anon_volumes).map(String::as_str).collect();
+    v.extend(spec.mount_info.iter().filter(|m| m["Type"] == "volume").filter_map(|m| m["Name"].as_str()));
+    v
+}
+
+/// The start gates already shut of other containers that share a volume
+/// with `spec` (of container `id`). Bind and tmpfs mounts are not volumes.
+fn shared_volume_gates(st: &State, id: &str, spec: &Spec) -> Vec<Arc<StartGate>> {
+    let mine = volume_names(spec);
+    if mine.is_empty() {
+        return Vec::new();
+    }
+    st.containers
+        .values()
+        .filter(|c| c.id != id && c.start_gate.is_shut() && volume_names(&c.spec).iter().any(|v| mine.contains(v)))
+        .map(|c| c.start_gate.clone())
+        .collect()
+}
+
+/// The error for a container removed while a call waited for its start.
+fn gone(id: &str) -> Error {
+    Error::NotFound(format!("No such container: {id}"))
+}
+
 fn resolve(st: &State, key: &str) -> Result<String, Error> {
+    // A task's container, by `ctrd:<engine id>` only.
+    if let Some(id) = key.strip_prefix(OWNED_KEY) {
+        return match st.containers.get(id) {
+            Some(c) if c.spec.owner.is_some() => Ok(id.to_owned()),
+            _ => Err(Error::NotFound(format!("No such task: {id}"))),
+        };
+    }
     let key = key.trim_start_matches('/');
-    if st.containers.contains_key(key) {
+    if st.containers.get(key).is_some_and(|c| c.spec.owner.is_none()) {
         return Ok(key.to_owned());
     }
-    if let Some(c) = st.containers.values().find(|c| c.name == key) {
+    if let Some(c) = st.containers.values().find(|c| c.name == key && c.spec.owner.is_none()) {
         return Ok(c.id.clone());
     }
-    let mut matches = st.containers.keys().filter(|id| !key.is_empty() && id.starts_with(key));
+    let mut matches = st.containers.values().filter(|c| c.spec.owner.is_none()).map(|c| &c.id).filter(|id| !key.is_empty() && id.starts_with(key));
     match (matches.next(), matches.next()) {
         (Some(id), None) => Ok(id.clone()),
         (Some(_), Some(_)) => Err(Error::NotFound(format!("multiple containers match {key}"))),
@@ -4921,45 +11251,124 @@ fn resolve(st: &State, key: &str) -> Result<String, Error> {
 
 pub fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| io::Read::read_exact(&mut f, &mut b)).is_err() {
-        let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        for (i, x) in b.iter_mut().enumerate() {
-            *x = (t >> ((i % 16) * 8)) as u8 ^ i as u8;
-        }
-    }
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    random_fill(&mut b);
+    hex_lower(&b).into_iter().map(char::from).collect()
+}
+
+/// Fills `b` from the system's generator (getrandom, getentropy,
+/// ProcessPrng: no descriptor needed, so a daemon out of descriptors still
+/// gets random bytes). Never a guessable fallback: these are streaming
+/// tokens and ids, so a generator that fails stops the caller.
+pub fn random_fill(b: &mut [u8]) {
+    rustls::crypto::ring::default_provider().secure_random.fill(b).expect("the system's random generator failed");
 }
 
 /// The label a container chooses its local names with.
 pub const DOMAIN_LABEL: &str = "dev.asagiri.domain";
 
 /// `api.myapp`, from any of `api.myapp`, `api.myapp.asagiri.local` or
-/// `api.myapp.asagiri.localhost`.
-fn own_name(d: &str) -> &str {
-    d.strip_suffix(".asagiri.localhost").or_else(|| d.strip_suffix(".asagiri.local")).unwrap_or(d)
+/// `api.myapp.asagiri.localhost`; "" when it is not a plain host name
+/// (weburl::plain_name), so a hostile label names nothing.
+fn own_name(d: &str) -> String {
+    crate::weburl::chosen_domain(d)
 }
 
-/// Docker's container-name rule: non-empty, `[a-zA-Z0-9_.-]` only. A name
-/// is a DNS label on user networks and part of `<name>.asagiri.localhost`, so
-/// it must not carry spaces, slashes or control characters.
-pub(super) fn valid_container_name(n: &str) -> bool {
-    !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+fn valid_domain_name(d: &str) -> bool {
+    crate::weburl::plain_name(d)
 }
 
-/// The image `name` means: a name, an ID, or `name@digest` and
-/// `name:tag@digest` by the platform manifest's digest or the index's it was
-/// pulled by.
+/// Docker's words for a name another container has, on create and rename,
+/// naming that container. Clients match on them: Testcontainers retries its
+/// shared reaper's create only when the message says "already in use by",
+/// so without it parallel test packages fail on a reaper another one made.
+fn name_in_use(name: &str, holder: &str) -> Error {
+    Error::Conflict(format!(
+        "Conflict. The container name \"/{name}\" is already in use by container \"{holder}\". You have to remove (or rename) that container to be able to reuse that name."
+    ))
+}
+
+/// Seeds `durable_unpacked` from committed boot `LayerInventory` entries
+/// `(hex, diff_id, unpacked_bytes)` that survived `retained` pruning.
+fn seed_durable_unpacked_map(
+    target: &mut HashMap<String, String>,
+    inv: &[(String, String, u64)],
+    retained: Option<&[String]>,
+) {
+    let keep_set: Option<std::collections::HashSet<&str>> =
+        retained.map(|v| v.iter().map(String::as_str).collect());
+    for (hex, diff_id, _) in inv {
+        if diff_id.is_empty() {
+            continue;
+        }
+        let raw_hex = hex.strip_prefix("sha256:").unwrap_or(hex.as_str());
+        if raw_hex.len() != 64 || !raw_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let norm_diff = diff_id.to_ascii_lowercase();
+        if !asagiri_image::diffid::is_lowercase_sha256(&norm_diff) {
+            continue;
+        }
+        let digest = format!("sha256:{}", raw_hex.to_ascii_lowercase());
+        if keep_set.as_ref().is_none_or(|k| k.contains(digest.as_str())) {
+            target.insert(digest, norm_diff);
+        }
+    }
+}
+
+/// Whether `i` is the image `name` names exactly: a name, an ID, or
+/// `name@digest` and `name:tag@digest` by the platform manifest's digest or
+/// the index's it was pulled by.
+fn image_is(i: &Image, name: &str, short: &str, reference: Option<&asagiri_image::Reference>) -> bool {
+    i.name == short || i.name == name || reference.is_some_and(|r| i.matches(r)) || i.config_digest == name
+}
+
+/// The image `name` means: an exact name, reference or ID, or an ID prefix
+/// [`image_named`] among the images of one of `platforms` (normalized
+/// `(os, architecture, variant)`, as [`asagiri_image::Platform::matches_spec`]
+/// compares them), or among all images when `platforms` is empty: `docker
+/// save --platform` and `docker history --platform` (Kiri-1337, Kiri-1503).
+fn image_named_for_platforms(images: &[Image], name: &str, platforms: &[(String, String, Option<String>)]) -> Option<Image> {
+    if platforms.is_empty() {
+        return image_named(images.to_vec(), name);
+    }
+    let matching: Vec<Image> = images
+        .iter()
+        .filter(|i| platforms.iter().any(|wanted| asagiri_image::Platform::matches_spec(&i.platform, wanted)))
+        .cloned()
+        .collect();
+    image_named(matching, name)
+}
+
+/// The image `name` means: an exact name, reference or ID, or an ID prefix
+/// of any length that names one image (tags of one ID are one image). Push,
+/// removal, tag, save and create resolve through this.
 fn image_named(images: Vec<Image>, name: &str) -> Option<Image> {
+    // Digest-addressed lookups must never match a spoofed `i.name` tag:
+    // - `sha256:<hex>` resolves by image config/manifest/index digest, then
+    //   by an unambiguous image ID prefix, never by name.
+    // - `repo@sha256:<hex>` resolves strictly via `Image::matches` (verified digest).
+    if name.starts_with("sha256:") {
+        if let Some(image) = images.iter().find(|i| i.config_digest == name || i.digest == name || i.index_digest.as_deref() == Some(name)) {
+            return Some(image.clone());
+        }
+        return unique_id_prefix(images, name);
+    }
     let reference = asagiri_image::Reference::parse(name).ok();
+    if name.contains("@sha256:") {
+        return images
+            .into_iter()
+            .find(|i| reference.as_ref().is_some_and(|r| i.matches(r)));
+    }
     let short = reference.as_ref().map(|r| r.short()).unwrap_or_else(|| name.to_owned());
-    if let Some(image) = images.iter().find(|i| {
-        i.name == short
-            || i.name == name
-            || reference.as_ref().is_some_and(|r| i.matches(r))
-            || i.config_digest == name
-    }) {
+    if let Some(image) = images.iter().find(|i| image_is(i, name, &short, reference.as_ref())) {
         return Some(image.clone());
     }
+    unique_id_prefix(images, name)
+}
+
+/// The one image whose ID starts with `name` (with or without `sha256:`);
+/// none when the prefix is empty, not hex, or shared by two IDs.
+fn unique_id_prefix(images: Vec<Image>, name: &str) -> Option<Image> {
     let prefix = name.strip_prefix("sha256:").unwrap_or(name);
     if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -4972,6 +11381,87 @@ fn image_named(images: Vec<Image>, name: &str) -> Option<Image> {
     if matches.any(|image| image.config_digest != first.config_digest) { None } else { Some(first) }
 }
 
+/// The image `name` means to image inspect and the `ancestor` filter, as
+/// Docker resolves it: a full ID (64 hex digits, with or without
+/// `sha256:`) first, then a name or reference, then an ID prefix of any
+/// length, with or without `sha256:`. A prefix that more than one ID
+/// shares names no image; tags of one ID are one image (Kiri-442).
+fn image_inspected(images: &[Image], name: &str) -> Option<Image> {
+    let reference = asagiri_image::Reference::parse(name).ok();
+    let short = reference.as_ref().map(|r| r.short()).unwrap_or_else(|| name.to_owned());
+    let hex = name.strip_prefix("sha256:").unwrap_or(name);
+    let is_hex = !hex.is_empty() && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let id = |i: &&Image| is_hex && i.config_digest.strip_prefix("sha256:").is_some_and(|h| h.starts_with(hex));
+    let full = images.iter().find(id).filter(|_| hex.len() == 64);
+    if let Some(i) = full.or_else(|| images.iter().find(|i| image_is(i, name, &short, reference.as_ref()))) {
+        return Some(i.clone());
+    }
+    let mut hits = images.iter().filter(id);
+    let first = hits.next()?;
+    if hits.any(|i| i.config_digest != first.config_digest) {
+        return None;
+    }
+    Some(first.clone())
+}
+
+/// The image each `ancestor` filter value names, resolved as
+/// [`image_inspected`] does: a name (`alpine` is `alpine:latest`, not
+/// every tag of it), a reference, or an ID or unambiguous ID prefix. A
+/// value that names no image adds nothing, so it matches no container, as
+/// in Docker (Kiri-442).
+fn ancestor_ids(images: &[Image], values: &[String]) -> Vec<String> {
+    values.iter().filter_map(|v| image_inspected(images, v)).map(|i| i.config_digest).collect()
+}
+
+#[cfg(test)]
+mod domain_label_tests {
+    /// `dev.asagiri.domain` names a container only when it is a plain host
+    /// name: anything else is no name, so it neither routes nor shows on
+    /// the router's list.
+    #[test]
+    fn only_a_plain_name_is_a_chosen_domain() {
+        assert_eq!(super::own_name("api.myapp"), "api.myapp");
+        assert_eq!(super::own_name("API.myapp.asagiri.localhost"), "api.myapp");
+        assert_eq!(super::own_name("web.asagiri.local"), "web");
+        for hostile in ["outside.example/#", "x@outside.example", "<b>x</b>", "web .x", "web\tx", "-web", "web.", "a..b", "bücher"] {
+            assert_eq!(super::own_name(hostile), "", "{hostile:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    /// A daemon shutting down (WSL or Windows stopping it, a restart) is
+    /// not a Stop: it says to try again, never to press Start (Kiri-93). A
+    /// Stop says what ends it, from the command line too.
+    #[test]
+    fn only_a_stop_says_to_start() {
+        assert_eq!(super::boot_refusal(false, false), None);
+        let shutting = super::boot_refusal(false, true).unwrap();
+        assert!(!shutting.contains("Start") && !shutting.contains("stopped"), "{shutting}");
+        assert!(shutting.contains("again"), "{shutting}");
+        assert_eq!(super::boot_refusal(true, false), Some(super::STOPPED));
+        assert_eq!(super::boot_refusal(true, true), Some(super::STOPPED));
+        assert!(super::STOPPED.starts_with("Asagiri is stopped") && super::STOPPED.contains("`asagiri start`"), "{}", super::STOPPED);
+    }
+}
+
+#[cfg(test)]
+mod stop_wait_tests {
+    use std::time::{Duration, Instant};
+
+    /// `docker stop -t 9223372036854775807` waits as long as it takes, as a
+    /// negative timeout does, instead of panicking when `Instant + wait`
+    /// overflows.
+    #[test]
+    fn a_huge_stop_timeout_waits_a_year_without_overflowing_an_instant() {
+        assert_eq!(super::stop_wait(10), Duration::from_secs(10));
+        assert_eq!(super::stop_wait(-1), Duration::from_secs(365 * 86_400));
+        assert_eq!(super::stop_wait(i64::MAX), Duration::from_secs(365 * 86_400));
+        assert!(Instant::now().checked_add(super::stop_wait(i64::MAX)).is_some());
+    }
+}
+
 #[cfg(test)]
 mod image_lookup_tests {
     use asagiri_image::{Image, RunConfig};
@@ -4980,7 +11470,7 @@ mod image_lookup_tests {
     const ARM64: &str = "sha256:6a3345f517a7df05185c648f83d18d464f2a94ea4a69eaee39b7e1de02611e59";
 
     fn image(name: &str, index: Option<&str>) -> Image {
-        Image {
+        Image { mirror: None,
             name: name.into(),
             digest: ARM64.into(),
             index_digest: index.map(str::to_owned),
@@ -5083,19 +11573,293 @@ mod image_lookup_tests {
         assert_eq!(pulled.repo_digest(), Some(format!("alpine@{ARM64}")));
         assert!(found(&[pulled], &format!("alpine:3@{ARM64}")));
     }
+
+    #[test]
+    fn the_ancestor_filter_names_one_image_like_docker() {
+        // Kiri-442: `alpine` is `alpine:latest`, not every tag of alpine.
+        let with_id = |name: &str, c: char| Image { config_digest: format!("sha256:{}", c.to_string().repeat(64)), ..image(name, None) };
+        let images = [with_id("alpine:latest", 'a'), with_id("alpine:3.21", 'b'), with_id("web:1", 'c')];
+        let ids = |v: &str| super::ancestor_ids(&images, &[v.to_owned()]);
+        let latest = vec![format!("sha256:{}", "a".repeat(64))];
+        for v in ["alpine", "alpine:latest", "library/alpine", "docker.io/library/alpine:latest", "aaaa", "sha256:aaaaaaaaaaaa", &latest[0]] {
+            assert_eq!(ids(v), latest, "{v}");
+        }
+        assert_eq!(ids("alpine:3.21"), vec![format!("sha256:{}", "b".repeat(64))]);
+        // Not a pattern, and nothing for a name no image has.
+        for v in ["alp*", "alpine:*", "nosuchimage", "AAAA", ""] {
+            assert!(ids(v).is_empty(), "{v}");
+        }
+        // Values OR together.
+        assert_eq!(super::ancestor_ids(&images, &["web:1".into(), "alpine:3.21".into()]).len(), 2);
+    }
+
+    #[test]
+    fn an_id_prefix_of_any_length_names_one_image_and_a_name_wins() {
+        // Image inspect and `ancestor` resolve a full ID first, then a name,
+        // then an ID prefix of any length, with or without `sha256:`; a
+        // prefix two IDs share names none. Every other lookup keeps the
+        // 12-digit, first-match rule.
+        let id = |hex: &str| format!("sha256:{hex}{}", "0".repeat(64 - hex.len()));
+        let with_id = |name: &str, hex: &str| Image { config_digest: id(hex), ..image(name, None) };
+        let full = "f".repeat(64);
+        // Images whose ID matches come before the tag that must win.
+        let images = [
+            with_id("other:latest", "beef01"),
+            with_id("dozen:latest", "abcdef012345"),
+            with_id("app:latest", "1234abcd5678"),
+            with_id("app:v1", "1234abcd5678"),
+            with_id("one:latest", "77aa11"),
+            with_id("two:latest", "77aa22"),
+            with_id("beef:latest", "99"),
+            with_id("abcdef012345:latest", "55"),
+            with_id(&format!("{full}:latest"), "66"),
+            with_id("ffff:latest", &full),
+        ];
+        let inspected = |v: &str| super::image_inspected(&images, v).map(|i| i.config_digest);
+        let legacy = |v: &str| super::image_named(images.to_vec(), v).map(|i| i.config_digest);
+        let app = Some(id("1234abcd5678"));
+        for v in ["1234abcd", "sha256:1234abcd", "1234abcd5678", "sha256:1234abcd5678", "12", &id("1234abcd5678"), "app", "app:v1"] {
+            assert_eq!(inspected(v), app, "{v}");
+        }
+        assert_eq!(inspected("77aa1"), Some(id("77aa11")));
+        for v in ["77aa", "sha256:77aa", "7", "nosuchimage", "0123", "sha256:", "", "1234ABCD"] {
+            assert_eq!(inspected(v), None, "{v}");
+        }
+        // A tag wins over the ID prefix it also spells, at 12 digits too.
+        assert_eq!(inspected("beef"), Some(id("99")));
+        assert_eq!(inspected("sha256:beef"), Some(id("beef01")));
+        assert_eq!(inspected("abcdef012345"), Some(id("55")));
+        // A full ID wins over a name that spells it.
+        assert_eq!(inspected(&full), Some(id(&full)));
+        assert_eq!(inspected(&format!("sha256:{full}")), Some(id(&full)));
+        let ids = |v: &str| super::ancestor_ids(&images, &[v.to_owned()]);
+        assert!(ids("77aa").is_empty());
+        assert_eq!(ids("beef"), vec![id("99")]);
+        assert_eq!(ids("1234"), vec![id("1234abcd5678")]);
+        assert_eq!(ids("sha256:1234abcd"), vec![id("1234abcd5678")]);
+
+        // Removal, push, tag, save and create keep Asagiri's resolver: an
+        // exact name first, then an unambiguous ID prefix of any length
+        // (c7f8c2cf), and never a name for a `sha256:` value.
+        for v in ["1234abcd", "sha256:1234abcd", "12", "sha256:1234abcd5678"] {
+            assert_eq!(legacy(v), app, "{v}");
+        }
+        assert_eq!(legacy("77aa1"), Some(id("77aa11")));
+        for v in ["77aa", "sha256:77aa", "nosuchimage", "sha256:", ""] {
+            assert_eq!(legacy(v), None, "{v}");
+        }
+        assert_eq!(legacy("app:v1"), app);
+        assert_eq!(legacy("beef"), Some(id("99")));
+        assert_eq!(legacy("sha256:beef"), Some(id("beef01")));
+        assert_eq!(legacy("1234abcd5678"), app);
+        // A name wins over the ID prefix it also spells.
+        assert_eq!(legacy("abcdef012345"), Some(id("55")));
+    }
+}
+
+#[cfg(test)]
+mod name_in_use_tests {
+    #[test]
+    fn a_taken_name_says_which_container_has_it_as_docker_does() {
+        let id = "4f1c".repeat(16);
+        let super::Error::Conflict(m) = super::name_in_use("reaper_1", &id) else { panic!("not a conflict") };
+        assert_eq!(
+            m,
+            format!("Conflict. The container name \"/reaper_1\" is already in use by container \"{id}\". You have to remove (or rename) that container to be able to reuse that name.")
+        );
+        // What Testcontainers for Go matches before it retries its reaper.
+        assert!(m.contains("The container name \"/reaper_1\" is already in use by "));
+    }
+}
+
+#[cfg(test)]
+mod resource_setting_tests {
+    use std::time::{Duration, Instant};
+
+    use super::pressure_is_shortage::{MEMORY_HEADROOM_MAX, MEMORY_HEADROOM_MIN, PRESSURE_CRITICAL_AVAIL};
+    use super::{
+        balloon_enabled_for, boot_without_vm, should_log_balloon, swap_mib_for, BalloonLogEvent, BalloonLogSnapshot, BalloonReason, Event,
+        LinkId, BALLOON_LOG_INTERVAL, BALLOON_LOG_STEP,
+    };
+
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+
+    /// The headroom `pressure_is_shortage` keeps (proved there for every
+    /// ceiling): `H(C) = (C / 4).clamp(512 MiB, 2 GiB)`.
+    fn memory_headroom(ceiling: u64) -> u64 {
+        (ceiling / 4).clamp(MEMORY_HEADROOM_MIN, MEMORY_HEADROOM_MAX)
+    }
+
+    /// Regression for Kiri-1319: a PSI stall only grows the balloon (and
+    /// restarts its quiet period) when MemAvailable is under the headroom,
+    /// and a stall inside `SHRINK_SETTLE` of a shrink step only counts when
+    /// it is not mild (under the critical floor, half the headroom, or a full
+    /// stall). The trigger also fires while a container's own limit or the
+    /// shrink's own reclaim stalls a task, and growing then pins the target
+    /// at the ceiling every 30-60 s. The balloon grows only on the Mac.
+    #[test]
+    fn pressure_grows_only_when_mem_available_is_under_headroom_and_not_right_after_shrink() {
+        use std::sync::atomic::Ordering;
+
+        let dir = std::env::temp_dir().join(format!("asagiri-balloon-pressure-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let ceiling = 8 * GIB;
+        engine.ceiling.store(ceiling, Ordering::Relaxed);
+        engine.balloon_enabled.store(true, Ordering::Relaxed);
+        engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()).target = ceiling / 2;
+        let target = || engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()).target;
+        let grown = |n: u64| if cfg!(target_os = "macos") { (ceiling / 2 + n * GIB).min(ceiling) } else { ceiling / 2 };
+        let headroom = memory_headroom(ceiling);
+        // Under the headroom, but well clear of the critical floor, so only
+        // the settle window can hold it back.
+        let mild = headroom - (256 * MIB);
+        assert!(mild > PRESSURE_CRITICAL_AVAIL.max(headroom / 2));
+
+        // Plenty available (the reported stack: ~4 GiB free on a 12 GiB
+        // ceiling): no grow.
+        engine.on_event(LinkId::AGENT, Event::Pressure { mem_available_kib: (headroom + GIB) >> 10, mem_stall: 0 });
+        assert_eq!(target(), grown(0));
+
+        // Not settling: a shortage under the headroom grows at once.
+        engine.on_event(LinkId::AGENT, Event::Pressure { mem_available_kib: mild >> 10, mem_stall: 0 });
+        assert_eq!(target(), grown(1));
+
+        // Right after a shrink step a mild stall is the shrink's own reclaim.
+        *engine.last_shrink.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        engine.on_event(LinkId::AGENT, Event::Pressure { mem_available_kib: mild >> 10, mem_stall: 0 });
+        assert_eq!(target(), grown(1));
+
+        // A critical shortage grows even inside the settle window: with 128 KiB
+        // left the OOM killer is a heartbeat away, and `Event::Pressure` exists
+        // to beat the 1 s stats loop to it.
+        engine.on_event(LinkId::AGENT, Event::Pressure { mem_available_kib: 128, mem_stall: 0 });
+        assert_eq!(target(), grown(2));
+
+        // So does any full stall: the guest's own tasks are waiting, which the
+        // balloon's shrink does not do.
+        engine.on_event(LinkId::AGENT, Event::Pressure { mem_available_kib: mild >> 10, mem_stall: 2500 });
+        assert_eq!(target(), grown(3));
+
+        // Once the settle window has passed, a mild stall counts again.
+        *engine.last_shrink.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        engine.on_event(LinkId::AGENT, Event::Pressure { mem_available_kib: mild >> 10, mem_stall: 0 });
+        assert_eq!(target(), grown(4));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The settle window's critical floor: `PRESSURE_CRITICAL_AVAIL` on a
+    /// small ceiling, half the headroom on a large one. Which stalls count
+    /// as a shortage, settling or not, is proved for every input by
+    /// proofs/asagiri-engine-pressure-is-shortage.rs.
+    #[test]
+    fn the_critical_floor_is_256_mib_or_half_the_headroom() {
+        let headroom = memory_headroom(8 * GIB);
+        assert_eq!(PRESSURE_CRITICAL_AVAIL.max(headroom / 2), headroom / 2);
+        assert_eq!(PRESSURE_CRITICAL_AVAIL.max(memory_headroom(GIB) / 2), PRESSURE_CRITICAL_AVAIL);
+    }
+
+    /// The VM's swap (#326): `ASAGIRI_SWAP_MIB`, trimmed, before `vm.json`.
+    /// The choice itself, the 1 GiB default and the cap are proved for every
+    /// input (proofs/asagiri-engine-swap-mib-from.rs); this checks the wrapper.
+    #[test]
+    fn swap_reads_the_trimmed_environment_before_the_setting() {
+        assert_eq!(swap_mib_for(Some("512"), Some(4096)), 512);
+        assert_eq!(swap_mib_for(Some(" 0 "), None), 0);
+        assert_eq!(swap_mib_for(Some("lots"), Some(2048)), 2048, "an unreadable variable is ignored");
+    }
+
+    /// `"balloon": false` in `vm.json` and `ASAGIRI_NO_BALLOON=1` disable
+    /// the balloon; the variable, when readable, wins over the setting.
+    #[test]
+    fn the_balloon_is_the_environment_then_the_setting_then_on() {
+        // Config & environment precedence.
+        assert!(balloon_enabled_for(None, None));
+        assert!(balloon_enabled_for(None, Some(true)));
+        assert!(!balloon_enabled_for(None, Some(false)));
+        assert!(!balloon_enabled_for(Some("1"), None));
+        assert!(!balloon_enabled_for(Some("1"), Some(true)));
+        assert!(!balloon_enabled_for(Some("true"), Some(true)));
+        assert!(balloon_enabled_for(Some("0"), Some(false)));
+        assert!(balloon_enabled_for(Some("false"), Some(false)));
+        assert!(balloon_enabled_for(Some(""), None));
+        assert!(!balloon_enabled_for(Some(""), Some(false)));
+    }
+
+    /// Regression for #1210: balloon telemetry updates (`balloon_bytes`,
+    /// `committed_bytes`, `reason`) and change-driven/rate-limited logging do
+    /// not spam logs across steady idle intervals.
+    #[test]
+    fn balloon_diagnostic_logging_tracks_reasons_without_spam() {
+        // One shrink step of Asagiri's balloon (daemon/balloon.rs).
+        const MEMORY_SHRINK_STEP: u64 = 128 * MIB;
+        let t0 = Instant::now();
+        // Boot never logs; initial transition logs once.
+        assert!(!should_log_balloon(None, BalloonReason::Boot, 6 * GIB, t0));
+        assert!(should_log_balloon(None, BalloonReason::Reclaim, 6 * GIB - MEMORY_SHRINK_STEP, t0));
+
+        // Same reason and target never re-logs over 30+ minutes of idle ticks.
+        let settled = Some(BalloonLogSnapshot { reason: BalloonReason::LiveUsage, target: 4608 * MIB, at: t0 });
+        for mins in 1..=60u64 {
+            assert!(!should_log_balloon(settled, BalloonReason::LiveUsage, 4608 * MIB, t0 + Duration::from_secs(mins * 60)));
+        }
+
+        // Reason transition logs immediately.
+        assert!(should_log_balloon(settled, BalloonReason::PsiStall, 4608 * MIB, t0 + Duration::from_secs(1)));
+
+        // Repeated at-ceiling PsiStall ticks with unchanged target do not spam.
+        let at_stall = Some(BalloonLogSnapshot { reason: BalloonReason::PsiStall, target: 6 * GIB, at: t0 });
+        assert!(!should_log_balloon(at_stall, BalloonReason::PsiStall, 6 * GIB, t0 + Duration::from_secs(5)));
+
+        // Target growth logs immediately even with same reason.
+        let growing = Some(BalloonLogSnapshot { reason: BalloonReason::DemandGrowth, target: 4 * GIB, at: t0 });
+        assert!(should_log_balloon(growing, BalloonReason::DemandGrowth, 5 * GIB, t0 + Duration::from_secs(1)));
+
+        // Stepping down under the same reason rate-limits logs to >= 1 GiB step or >= 30 s.
+        let reclaiming = Some(BalloonLogSnapshot { reason: BalloonReason::Reclaim, target: 6 * GIB, at: t0 });
+        assert!(!should_log_balloon(reclaiming, BalloonReason::Reclaim, 6 * GIB - MEMORY_SHRINK_STEP, t0 + Duration::from_secs(1)));
+        assert!(should_log_balloon(reclaiming, BalloonReason::Reclaim, 6 * GIB - BALLOON_LOG_STEP, t0 + Duration::from_secs(8)));
+        assert!(should_log_balloon(reclaiming, BalloonReason::Reclaim, 6 * GIB - MEMORY_SHRINK_STEP, t0 + BALLOON_LOG_INTERVAL));
+
+        // Engine integration: a recorded target fills memory_status(), and the
+        // balloon size and Committed_AS an event lacks come from the last known.
+        let dir = std::env::temp_dir().join(format!("asagiri-balloon-telemetry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let ceiling = 6144 * MIB;
+        let ev = BalloonLogEvent {
+            reason: BalloonReason::Reclaim,
+            prev_target: ceiling,
+            target: ceiling - MEMORY_SHRINK_STEP,
+            ceiling,
+            balloon: Some(0),
+            used: 2_193_964 * 1024,
+            avail: 3_123_424 * 1024,
+            committed: Some(10 * GIB),
+            active_containers: 15,
+        };
+        assert!(engine.update_balloon_log(ev, t0).is_some(), "the first reclaim logs");
+        let status = engine.memory_status();
+        assert_eq!(status.reason, Some(BalloonReason::Reclaim));
+        assert_eq!(status.balloon_bytes, Some(0));
+        assert_eq!(status.committed_bytes, Some(10 * GIB));
+        let pressed = BalloonLogEvent { reason: BalloonReason::PsiStall, target: ceiling, balloon: None, committed: None, ..ev };
+        let logged = engine.update_balloon_log(pressed, t0 + Duration::from_secs(1)).expect("a new reason logs");
+        assert_eq!((logged.balloon, logged.committed), (Some(0), Some(10 * GIB)));
+        assert_eq!(engine.memory_status().reason, Some(BalloonReason::PsiStall));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
 mod k8s_range_tests {
-    #[test]
-    fn only_the_clusters_pod_and_service_ranges_can_be_forwarded() {
-        assert!(super::in_k8s_ranges([10, 43, 42, 10]));
-        assert!(super::in_k8s_ranges([10, 42, 0, 17]));
-        assert!(!super::in_k8s_ranges([10, 44, 0, 1]));
-        assert!(!super::in_k8s_ranges([172, 17, 0, 4]));
-        assert!(!super::in_k8s_ranges([127, 0, 0, 1]));
-        assert!(!super::in_k8s_ranges([192, 168, 64, 1]));
-    }
+    // Only the cluster's pod and service ranges can be forwarded: proved for
+    // every address by proofs/asagiri-engine-in-k8s-ranges.rs.
 }
 
 /// Docker's `CloseMonitorChannel`: the monitor stops, and a container whose
@@ -5116,10 +11880,30 @@ fn start_error(e: io::Error) -> Error {
     }
 }
 
-fn error_text(e: &Error) -> String {
+/// Mounts and flags carried on a guest `Copy` frame. Archive ops (`IN`, `OUT`,
+/// `STAT`) carry the container's mounts (revalidated and with refreshed bind
+/// sources) and `READONLY_ROOTFS` for `IN`; `EXPORT`, `DIFF`, `COMMIT` and
+/// `UPPER` operate on the container's rootfs/layer alone, without mounts.
+fn copy_mounts_and_flags(engine: &Engine, spec: &Spec, op: u8, flags: u32) -> Result<(Vec<String>, u32), Error> {
+    let Some(sent) = copy_op_flags(op, flags, spec.readonly_rootfs) else {
+        return Ok((Vec::new(), flags));
+    };
+    let mounts = super::api::revalidate_and_refresh_mounts(engine, &spec.mounts, &spec.mount_info, !spec.mount_label.is_empty(), spec.owner.is_some())?;
+    Ok((mounts, sent))
+}
+
+// copy_op_flags restates these protocol values so its proof can read them.
+const _: () = assert!(
+    copy_op_flags::COPY_IN == asagiri_proto::copy_op::IN
+        && copy_op_flags::COPY_OUT == asagiri_proto::copy_op::OUT
+        && copy_op_flags::COPY_STAT == asagiri_proto::copy_op::STAT
+        && copy_op_flags::COPY_READONLY_ROOTFS == asagiri_proto::copy_flags::READONLY_ROOTFS
+);
+
+pub(super) fn error_text(e: &Error) -> String {
     match e {
-        Error::NotFound(m) | Error::Conflict(m) | Error::BadRequest(m) | Error::Unauthorized(m) => m.clone(),
-        Error::Io(e) => e.to_string(),
+        Error::NotFound(m) | Error::Conflict(m) | Error::BadRequest(m) | Error::Unauthorized(m) | Error::Forbidden(m) => m.clone(),
+        Error::Io(e) => asagiri_proto::fmt_err_chain(e),
     }
 }
 
@@ -5145,7 +11929,7 @@ impl Engine {
     /// Daemon shutdown and Asagiri's Stop: every running container gets its
     /// stop signal and its own stop timeout, as `docker stop` would, then
     /// SIGKILL, all at once. Returns the ones still running after SIGKILL.
-    fn stop_together(&self, vm: &VmLink, ids: &[String], how: Stopping) -> Vec<String> {
+    fn stop_together(&self, vm: &ContainerLink, ids: &[String], how: Stopping) -> Vec<String> {
         let engine = how == Stopping::Engine;
         let t0 = std::time::Instant::now();
         let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -5153,12 +11937,18 @@ impl Engine {
         // (id, when to SIGKILL it, when it was SIGKILLed)
         let mut pending: Vec<(String, std::time::Instant, Option<std::time::Instant>)> = Vec::new();
         for id in ids {
-            let Some((sig, secs, fenced)) = self.lock().containers.get(id).map(|c| (c.spec.stop_signal.unwrap_or(libc::SIGTERM as u32), c.spec.stop_timeout.unwrap_or(DEFAULT_STOP_TIMEOUT), c.checkpoint_fence.is_some()))
+            let Some((mut sig, secs, fenced)) =
+                self.lock().containers.get(id).map(|c| (c.spec.stop_signal.unwrap_or(libc::SIGTERM as u32), c.spec.stop_timeout.unwrap_or(DEFAULT_STOP_TIMEOUT), c.checkpoint.fence.is_some()))
             else {
                 continue;
             };
-            // A signal handler must never run after a source handoff. SIGKILL terminates frozen tasks.
-            let sig = if fenced { libc::SIGKILL as u32 } else { self.thaw_for_signal(id); sig };
+            if fenced {
+                // Its state may run elsewhere by now: SIGKILL ends it
+                // frozen, so none of its signal handlers runs here.
+                sig = libc::SIGKILL as u32;
+            } else {
+                self.thaw_for_signal(id);
+            }
             if engine {
                 self.emit_container("kill", id, &[("signal", sig.to_string())]);
             }
@@ -5309,7 +12099,7 @@ impl Engine {
     /// the exit code (-1 when it could not run or timed out) and output.
     fn probe(&self, id: &str, argv: Vec<String>, cwd: String, user: String, timeout: Duration) -> (i64, String) {
         use super::health::{OUTPUT_LIMIT, cap_output, go_duration};
-        let config = ExecConfig { console_size: None, argv, env: Vec::new(), cwd, user, tty: false, stdin: false, privileged: false, internal: false };
+        let config = ExecConfig { console_size: None, argv, env: Vec::new(), cwd, user, tty: false, stdin: false, privileged: false, internal: false, caps: None, report: false };
         let exec_id = match self.exec_create(id, config) {
             Ok(e) => e,
             Err(e) => return (-1, error_text(&e)),
@@ -5340,7 +12130,7 @@ impl Engine {
         }
         if timed_out {
             // Not left running: probes would pile up in a stuck container.
-            if let Some(vm) = self.awake() {
+            if let Some(vm) = self.awake_container_link(id) {
                 let _ = vm.kill(&exec_id, libc::SIGKILL as u32);
             }
             let until = std::time::Instant::now() + Duration::from_secs(5);
@@ -5357,17 +12147,6 @@ impl Engine {
 
 #[cfg(test)]
 mod ifnum_tests {
-    #[test]
-    fn a_new_network_takes_the_lowest_interface_number_not_in_use() {
-        let on = |ns: &[u32]| ns.iter().map(|n| (format!("net{n}"), *n)).collect::<Vec<_>>();
-        assert_eq!(super::free_ifnum(&on(&[])), 1);
-        assert_eq!(super::free_ifnum(&on(&[1, 2])), 3);
-        // The first of two has left: its number is free, the second's is not.
-        assert_eq!(super::free_ifnum(&on(&[2])), 1);
-        assert_eq!(super::free_ifnum(&on(&[2, 1])), 3);
-        assert_eq!(super::free_ifnum(&on(&[1, 3])), 2);
-    }
-
     #[test]
     fn an_interface_number_is_taken_from_the_moment_it_is_picked() {
         // Two networks joining at once: the second picks while the first is
@@ -5409,12 +12188,13 @@ mod vm_recovery_tests {
         let image = store.images().unwrap().into_iter().find(|i| i.name == "alpine:latest").expect("pull alpine:latest into the isolated store first");
         let engine = Engine::boot(store).unwrap();
         let mut ids = Vec::new();
-        for (name, policy) in [("live-always", "always"), ("live-unless", "unless-stopped"), ("live-no", "no"), ("live-stopped", "unless-stopped"), ("live-failure", "on-failure")] {
+        for (name, policy) in [(crate::k8s::NAME, "always"), ("live-unless", "unless-stopped"), ("live-no", "no"), ("live-stopped", "unless-stopped"), ("live-failure", "on-failure")] {
             let spec: Spec = serde_json::from_value(serde_json::json!({
                 "image": image.name, "image_id": image.digest, "entrypoint": [], "cmd": ["sleep", "600"],
                 "env": [], "cwd": "/", "user": "", "auto_remove": false,
-                "network_mode": if name == "live-always" { "bridge" } else { "none" },
-                "labels": if name == "live-always" { serde_json::json!({"dev.asagiri.k8s": "true"}) } else { serde_json::json!({}) },
+                "privileged": name == crate::k8s::NAME,
+                "network_mode": if name == crate::k8s::NAME { "bridge" } else { "none" },
+                "labels": if name == crate::k8s::NAME { serde_json::json!({"dev.asagiri.k8s": "true"}) } else { serde_json::json!({}) },
                 "restart": {"name": policy, "max_retries": 0}
             })).unwrap();
             let id = engine.create(Some(name.into()), spec, &image).unwrap();
@@ -5433,6 +12213,8 @@ mod vm_recovery_tests {
                 stdin: false,
                 privileged: false,
                 internal: false,
+                caps: None,
+                report: false,
             };
             let exec_id = engine.exec_create(&ids[0], config).unwrap();
             let (_tty, _output) = engine.exec_start(&exec_id).unwrap();
@@ -5459,7 +12241,7 @@ mod vm_recovery_tests {
             use std::io::{Read, Write};
             let (mut client, server) = std::os::unix::net::UnixStream::pair().unwrap();
             let api_engine = Arc::clone(&engine);
-            let handler = std::thread::spawn(move || super::super::api::serve(server, api_engine));
+            let handler = std::thread::spawn(move || super::super::api::serve(server, api_engine, super::super::caller::Caller::Host));
             write!(client, "GET /exec/{exec_id}/json HTTP/1.0\r\n\r\n").unwrap();
             client.shutdown(std::net::Shutdown::Write).unwrap();
             client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -5472,6 +12254,16 @@ mod vm_recovery_tests {
             assert_eq!(inspect["ExitCode"], 255);
             assert_eq!(inspect["Running"], false);
             println!("PASS: actual VM loss {count} recovered without a boot request; RestartCount={count}; excluded policies stayed down");
+        }
+        // A layer blob missing on the host fails that send alone: nothing
+        // was sent yet, so the VM and its containers carry on.
+        {
+            let vm = engine.awake().unwrap();
+            let missing = root.join("retirement-missing.blob");
+            assert!(vm.send_layer("sha256:0000000000000000000000000000000000000000000000000000000000000000", "", &missing).is_err());
+            assert!(!vm.is_disconnected(), "a missing blob must not cost the VM");
+            assert!(vm.stats().is_ok(), "the link still answers after a missing blob");
+            println!("PASS: missing layer blob fails before the header; the VM carries on");
         }
         for (fault, count) in [("missing", 3), ("truncated", 4)] {
             let mut canceled = Vec::new();
@@ -5523,10 +12315,10 @@ mod vm_recovery_tests {
             println!("PASS: {fault} layer after header; no replacement before retirement; retained old handle inert; stop/kill/remove cancel");
         }
         {
+            // Ten crashes in a row, the last VM just booted: the next waits a minute.
             let mut st = engine.lock();
-            for id in &ids[..2] {
-                st.containers.get_mut(id).unwrap().restart_count = 10;
-            }
+            st.vm_crashes = 10;
+            st.vm_booted_at = Some(std::time::Instant::now());
         }
         let vm = engine.awake().unwrap();
         assert!(!vm.wait_stopped(Duration::ZERO));
@@ -5543,7 +12335,7 @@ mod vm_recovery_tests {
         drop(st);
         let lifecycle = engine.lifecycle(&ids[0]).unwrap();
         let starting = lifecycle.lock().unwrap();
-        assert!(engine.start_on_vm(&ids[0], Start::VmRecovery, lost_vm, starting).is_err(), "a start borrowing the old VM cannot claim Running after Lost");
+        assert!(engine.start_on_vm(&ids[0], Start::VmRecovery, ContainerLink::Vm(lost_vm), starting).is_err(), "a start borrowing the old VM cannot claim Running after Lost");
         assert_eq!(engine.with(&ids[0], |c| (c.status, c.vm_stopped, c.exit_code)).unwrap(), (Status::Exited, true, 255));
         engine.fail_start(&ids[0], &spec, &"late VM start failure");
         assert_eq!(engine.with(&ids[0], |c| c.exit_code).unwrap(), 255, "a late start failure must preserve VM-loss accounting");
@@ -5566,8 +12358,273 @@ mod vm_recovery_tests {
         engine.shutdown();
     }
 
+    /// A start whose child never says its root is in place holds the
+    /// container's lifecycle lock for as long as it waits. `kill` and
+    /// `stop` wait `START_GRACE` for it, `rm -f` `REMOVE_GRACE`
+    /// (`await_start`), then cancel it, instead of queueing behind it for
+    /// good. The start here is modelled as `VmLink::run`'s wait: it ends,
+    /// failed, once it sees the cancel.
+    #[test]
+    fn rm_kill_and_stop_cancel_a_start_that_never_finishes() {
+        let dir = std::env::temp_dir().join(format!("asagiri-cancel-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        // No real VM: the start below stands in for the guest's answers.
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        for op in ["rm -f", "kill", "kill TERM", "stop"] {
+            let spec: Spec = serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            })).unwrap();
+            let id = engine.create(Some(format!("stuck-{}", op.replace(' ', ""))), spec.clone(), &image).unwrap();
+            let (why, reason) = std::sync::mpsc::channel();
+            // Claimed as start_on_vm claims it: Running, gate shut, the
+            // lifecycle lock held across the wait.
+            let lifecycle = engine.lifecycle(&id).unwrap();
+            let (held, holding) = std::sync::mpsc::channel();
+            let start = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let _starting = lifecycle.lock().unwrap();
+                    let (gate, guard) = {
+                        let mut st = engine.lock();
+                        let c = st.containers.get_mut(&id).unwrap();
+                        c.status = Status::Running;
+                        let guard = c.begin_start();
+                        (c.start_gate.clone(), guard)
+                    };
+                    held.send(()).unwrap();
+                    // The guest never says the root is in place; only a
+                    // cancel ends the wait, as a failed start.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while !gate.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                        assert!(std::time::Instant::now() < deadline, "{op}: never cancelled");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    why.send(gate.cancelled_by()).unwrap();
+                    engine.fail_start(&id, &spec, &"cancelled");
+                    drop(guard);
+                })
+            };
+            holding.recv().unwrap();
+            let t = std::time::Instant::now();
+            let (done, finished) = std::sync::mpsc::channel();
+            let worker = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let r = match op {
+                        "rm -f" => engine.remove(&id, true, false),
+                        "kill" => engine.kill(&id, libc::SIGKILL as u32),
+                        "kill TERM" => engine.kill(&id, libc::SIGTERM as u32),
+                        // The stop ended the start: 204, not 304.
+                        _ => engine.stop(&id, Duration::from_secs(1)).and_then(|stopped| if stopped { Ok(()) } else { Err(Error::Conflict("answered 304".into())) }),
+                    };
+                    done.send(r.map_err(|e| format!("{e:?}"))).unwrap();
+                })
+            };
+            let got = finished.recv_timeout(START_GRACE * 3);
+            let took = t.elapsed();
+            start.join().unwrap();
+            worker.join().unwrap();
+            assert_eq!(got, Ok(Ok(())), "{op} of a container whose start never finishes");
+            match op {
+                "rm -f" => {
+                    assert!(took >= REMOVE_GRACE && took < START_GRACE, "rm -f waits for the start, briefly: {took:?}");
+                    assert_eq!(reason.recv().unwrap(), Some(Cancel::Removed));
+                }
+                _ => {
+                    assert!(took >= START_GRACE, "{op} waits for the start first: {took:?}");
+                    assert_eq!(reason.recv().unwrap(), Some(Cancel::Stopped), "{op}");
+                }
+            }
+            let st = engine.lock();
+            match op {
+                "rm -f" => assert!(!st.containers.contains_key(&id), "removed"),
+                _ => assert_eq!(st.containers[&id].status, Status::Exited, "{op}: no longer running"),
+            }
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A `kill` (any signal), `stop` or `rm -f` that comes while a healthy
+    /// start is under way waits for it, as Docker's does: the start is not
+    /// cancelled (it answers 204), and the signal goes to the process once
+    /// the guest has it. Before, the kill was dropped (no process yet), then
+    /// (Kiri-621) all three cancelled the start, which answered 409. The start is modelled:
+    /// the guest has the process after 150 ms (gate opened, pid set), and
+    /// the process exits once a stop or kill reaches it.
+    #[test]
+    fn a_stop_or_kill_during_a_healthy_start_waits_for_it() {
+        let dir = std::env::temp_dir().join(format!("asagiri-signal-during-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        // No real VM: the threads below stand in for the guest.
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        let start_takes = Duration::from_millis(150);
+        assert!(start_takes < REMOVE_GRACE && REMOVE_GRACE < START_GRACE);
+        for op in ["kill", "kill TERM", "kill USR1", "stop", "rm -f"] {
+            let spec: Spec = serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            })).unwrap();
+            let id = engine.create(Some(format!("healthy-{}", op.replace(' ', ""))), spec, &image).unwrap();
+            let lifecycle = engine.lifecycle(&id).unwrap();
+            let (held, holding) = std::sync::mpsc::channel();
+            let start = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let starting = lifecycle.lock().unwrap();
+                    let (gate, guard) = {
+                        let mut st = engine.lock();
+                        let c = st.containers.get_mut(&id).unwrap();
+                        c.status = Status::Running;
+                        let guard = c.begin_start();
+                        (c.start_gate.clone(), guard)
+                    };
+                    held.send(()).unwrap();
+                    std::thread::sleep(start_takes);
+                    let cancelled = gate.cancel.load(std::sync::atomic::Ordering::SeqCst);
+                    // The guest has the process: the pid is set (and
+                    // Asagiri's in_guest, which a kill waits for), the gate
+                    // opens, the lifecycle lock goes.
+                    {
+                        let mut st = engine.lock();
+                        let c = st.containers.get_mut(&id).unwrap();
+                        c.pid = 42;
+                        c.in_guest = true;
+                    }
+                    let started_at = std::time::Instant::now();
+                    drop(guard);
+                    drop(starting);
+                    (cancelled, started_at)
+                })
+            };
+            holding.recv().unwrap();
+            // The process: it exits once a stop or a kill that ends it is
+            // recorded (both mark the container stopped by the user).
+            let exits = op != "kill USR1";
+            let process = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + if exits { Duration::from_secs(5) } else { Duration::from_millis(500) };
+                    let mut st = engine.lock();
+                    while !st.containers[&id].stopped_by_user {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        if left.is_zero() {
+                            return;
+                        }
+                        st = engine.changed.wait_timeout(st, left).unwrap().0;
+                    }
+                    let c = st.containers.get_mut(&id).unwrap();
+                    c.status = Status::Exited;
+                    c.exit_code = 137;
+                    c.exits += 1;
+                    drop(st);
+                    engine.changed.notify_all();
+                })
+            };
+            let r = match op {
+                "kill" => engine.kill(&id, libc::SIGKILL as u32),
+                "kill TERM" => engine.kill(&id, libc::SIGTERM as u32),
+                "kill USR1" => engine.kill(&id, libc::SIGUSR1 as u32),
+                "rm -f" => engine.remove(&id, true, false),
+                _ => engine.stop(&id, Duration::from_secs(1)).map(drop),
+            };
+            let answered = std::time::Instant::now();
+            let (cancelled, started_at) = start.join().unwrap();
+            process.join().unwrap();
+            assert!(r.is_ok(), "{op}: {r:?}");
+            assert!(!cancelled, "{op} must not cancel a start that finishes");
+            assert!(answered >= started_at, "{op} answered before the start finished");
+            let st = engine.lock();
+            if op == "rm -f" {
+                assert!(!st.containers.contains_key(&id), "removed once it had started");
+                continue;
+            }
+            let c = &st.containers[&id];
+            match exits {
+                true => assert_eq!((c.status, c.exit_code), (Status::Exited, 137), "{op}: delivered once the process existed"),
+                false => assert_eq!(c.status, Status::Running, "{op}: a signal that does not end it"),
+            }
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a cancelled start answers: Docker's own words for a start that
+    /// a removal got to first; a 409 for a stuck start that a stop or kill
+    /// ended; nothing special for a start that was not cancelled.
+    #[test]
+    fn a_cancelled_start_answers_as_docker_does() {
+        let id = "0123456789abcdef0123";
+        let msg = |by| match cancelled_start_error(by, id) {
+            Some(Error::Conflict(m)) => Some(m),
+            other => other.map(|e| format!("not a 409: {e:?}")),
+        };
+        assert_eq!(msg(Some(Cancel::Removed)).as_deref(), Some("container is marked for removal and cannot be started"));
+        assert_eq!(msg(Some(Cancel::Stopped)).as_deref(), Some("container 0123456789ab was stopped before it finished starting"));
+        assert_eq!(msg(None), None);
+        // A removal and a stop both cancelling: the removal's answer.
+        let gate = StartGate::default();
+        gate.cancel_by.fetch_max(Cancel::Stopped as u8, std::sync::atomic::Ordering::SeqCst);
+        gate.cancel_by.fetch_max(Cancel::Removed as u8, std::sync::atomic::Ordering::SeqCst);
+        gate.cancel_by.fetch_max(Cancel::Stopped as u8, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(gate.cancelled_by(), Some(Cancel::Removed));
+    }
+
+    #[test]
+    fn a_policy_start_waits_while_asagiri_stops() {
+        let dir = std::env::temp_dir().join(format!("asagiri-vm-parking-{}", std::process::id()));
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "always", "max_retries": 0}
+        })).unwrap();
+        let id = engine.create(Some("parked".into()), spec, &image).unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Exited;
+            c.vm_stopped = true;
+            c.restart_pending = true;
+        }
+        // Stopping (the VM being put to sleep by Stop), then stopped: no
+        // policy start boots a VM or takes the pending restart.
+        for (parking, stopped) in [(true, false), (false, true)] {
+            engine.parking.store(parking, std::sync::atomic::Ordering::SeqCst);
+            engine.stopped.store(stopped, std::sync::atomic::Ordering::SeqCst);
+            for reason in [Start::Restart, Start::Held, Start::DaemonRestart, Start::VmRecovery] {
+                let r = engine.start_inner(&id, reason);
+                assert!(matches!(r, Err(Error::Io(ref e)) if e.kind() == io::ErrorKind::WouldBlock), "{r:?}");
+            }
+        }
+        engine.stopped.store(false, std::sync::atomic::Ordering::SeqCst);
+        let st = engine.lock();
+        assert_eq!(st.containers[&id].status, Status::Exited, "nothing starts while Asagiri stops");
+        assert!(st.containers[&id].restart_pending, "the restart stays pending, for Start to bring back");
+        drop(st);
+        engine.parking.store(false, std::sync::atomic::Ordering::SeqCst);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn vm_loss_recovers_running_policies_but_preserves_user_stops() {
+        const RESTART_BASE: Duration = Duration::from_millis(super::restart_backoff_ms::RESTART_BASE_MS);
         let dir = std::env::temp_dir().join(format!("asagiri-vm-recovery-{}-{}", std::process::id(), random_hex(8)));
         // A fresh, exclusively created store cannot contain restart records.
         // Engine::boot therefore cannot launch a VM before stopped is set.
@@ -5576,7 +12633,7 @@ mod vm_recovery_tests {
         let engine = Engine::boot(store).unwrap();
         // Prevent any real VM boot: this test supplies the guest events.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -5607,7 +12664,7 @@ mod vm_recovery_tests {
         }
         let lost_at = std::time::Instant::now();
         *engine.k8s_routes.lock().unwrap() = Some((1, [10, 99, 0, 2]));
-        engine.on_event(Event::Lost);
+        engine.on_event(LinkId::AGENT, Event::Lost);
         let accounted_at = std::time::Instant::now();
         assert!(engine.k8s_routes.lock().unwrap().is_none(), "the replacement VM must install fresh Kubernetes routes");
         // A VM preparation wait must not own a container's lifecycle.
@@ -5627,7 +12684,13 @@ mod vm_recovery_tests {
         stop.join().unwrap();
         assert!(matches!(canceled_during_preparation, Ok(Ok(true))), "stop must promptly report that it canceled VM recovery");
         assert!(matches!(started, Err(Error::Conflict(_))), "a newer manual stop invalidates the prepared user start");
-        engine.lock().containers.get_mut(&ids["always-live"]).unwrap().stopped_by_user = false;
+        // Undo that stop, back to what the crash left: not the user's, pending.
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&ids["always-live"]).unwrap();
+            c.stopped_by_user = false;
+            c.restart_pending = true;
+        }
         // A start can finish reserving its address after Lost has already
         // reclaimed the previous run. Its failure must reclaim that too.
         let ipam = super::super::network::parse_ipam(&serde_json::json!({"Config": [{"Subnet": "10.99.0.0/24"}]})).unwrap();
@@ -5668,7 +12731,7 @@ mod vm_recovery_tests {
         }
         // A replacement VM can die before any container has started.
         let before = std::time::Instant::now();
-        engine.on_event(Event::Lost);
+        engine.on_event(LinkId::AGENT, Event::Lost);
         let after = std::time::Instant::now();
         {
             let st = engine.lock();
@@ -5691,9 +12754,14 @@ mod vm_recovery_tests {
             assert!(st.vm_recovery_generation > generation, "a boot racing an active recovery must not lose its retry");
             st.vm_recovery_running = false;
         }
-        for (previous, delay) in [(1, Duration::from_millis(200)), (2, Duration::from_millis(400)), (10, Duration::from_secs(60)), (u32::MAX, Duration::from_secs(60))] {
+        // Crashes in a row back off, doubling to a minute; a VM that ran
+        // VM_STABLE first starts over. RestartCount counts every one.
+        let stable = std::time::Instant::now().checked_sub(VM_STABLE + Duration::from_secs(1));
+        for (previous, booted, delay) in [(1, None, Duration::from_millis(200)), (2, None, Duration::from_millis(400)), (10, None, Duration::from_secs(60)), (u32::MAX, None, Duration::from_secs(60)), (10, stable, RESTART_BASE)] {
             {
                 let mut st = engine.lock();
+                st.vm_crashes = previous;
+                st.vm_booted_at = booted;
                 for name in ["always-live", "unless-live"] {
                     let c = st.containers.get_mut(&ids[name]).unwrap();
                     c.status = Status::Running;
@@ -5701,7 +12769,7 @@ mod vm_recovery_tests {
                 }
             }
             let before = std::time::Instant::now();
-            engine.on_event(Event::Lost);
+            engine.on_event(LinkId::AGENT, Event::Lost);
             let after = std::time::Instant::now();
             let st = engine.lock();
             let at = st.vm_recovery_at.unwrap();
@@ -5741,7 +12809,7 @@ mod vm_recovery_tests {
         assert!(engine.lock().containers[&ids["unless-live"]].stopped_by_user);
         assert!(matches!(engine.kill(&ids["always-live"], libc::SIGUSR1 as u32), Err(Error::Conflict(_))));
         engine.kill(&ids["always-live"], libc::SIGTERM as u32).expect("a terminal kill cancels a pending VM recovery");
-        engine.on_event(Event::Lost);
+        engine.on_event(LinkId::AGENT, Event::Lost);
         assert!(engine.vm_restart_candidates().is_empty());
         assert!(engine.lock().vm_recovery_at.is_none(), "no eligible containers means no automatic boot");
         let mut spec = engine.lock().containers[&ids["always-live"]].spec.clone();
@@ -5759,6 +12827,297 @@ mod vm_recovery_tests {
         assert_eq!(engine.boot_attempts.load(std::sync::atomic::Ordering::SeqCst), 0, "this synthetic test must never boot a real VM");
         drop(engine);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Losing one link ends only the containers running on that link and
+    /// releases only their IPs, execs, and owned-exit hooks; containers on
+    /// other links stay Running with their IPs and execs intact.
+    #[test]
+    fn losing_one_link_marks_only_its_containers_exited_and_releases_only_their_ips() {
+        let dir = std::env::temp_dir().join(format!("asagiri-link-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let engine = Engine::boot(store).unwrap();
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let ipam = super::super::network::parse_ipam(&serde_json::json!({"Config": [{"Subnet": "10.98.0.0/24"}]})).unwrap();
+        let net = engine.lock_networks().create("link-net", super::super::network::Settings { ipam, ..Default::default() }).unwrap();
+        let (mut ip_a, mut ip_b) = (net.subnet, net.subnet);
+        ip_a[3] = 10;
+        ip_b[3] = 11;
+        engine.lock_networks().reserve("link-net", ip_a).unwrap();
+        engine.lock_networks().reserve("link-net", ip_b).unwrap();
+
+        let image = Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            local_tag: true,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let make_spec = || -> Spec {
+            serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "link-net", "labels": {}
+            }))
+            .unwrap()
+        };
+        let id_a = engine.create(Some("on-agent".into()), make_spec(), &image).unwrap();
+        let id_b = engine.create(Some("on-keeper".into()), make_spec(), &image).unwrap();
+        {
+            let mut st = engine.lock();
+            for (id, link, pid, ip) in [(&id_a, LinkId::AGENT, 101, ip_a), (&id_b, LinkId(1), 202, ip_b)] {
+                let c = st.containers.get_mut(id).unwrap();
+                c.link = link;
+                c.status = Status::Running;
+                c.pid = pid;
+                c.ip = Some(ip);
+                c.started = Some(SystemTime::now());
+            }
+            for (eid, cid) in [("exec-a", &id_a), ("exec-b", &id_b)] {
+                st.execs.insert(
+                    eid.into(),
+                    Exec {
+                        id: eid.into(),
+                        container_id: cid.clone(),
+                        config: ExecConfig {
+                            console_size: None,
+                            argv: vec!["sh".into()],
+                            env: Vec::new(),
+                            cwd: "/".into(),
+                            user: String::new(),
+                            tty: false,
+                            stdin: false,
+                            privileged: false,
+                            internal: false,
+                            caps: None,
+                            report: false,
+                        },
+                        running: true,
+                        exit_code: None,
+                        pid: 999,
+                        attached: Vec::new(),
+                    },
+                );
+            }
+        }
+        *engine.k8s_routes.lock().unwrap() = Some((1, [10, 98, 0, 2]));
+
+        // Losing keeper LinkId(1) ends only id_b and releases only ip_b.
+        engine.on_event(LinkId(1), Event::Lost);
+        {
+            let st = engine.lock();
+            let a = &st.containers[&id_a];
+            let b = &st.containers[&id_b];
+            assert_eq!(b.status, Status::Exited, "container on lost link must exit");
+            assert_eq!(b.exit_code, 255);
+            assert_eq!(b.pid, 0);
+            assert!(b.ip.is_none());
+            assert_eq!(a.status, Status::Running, "container on another link must stay running");
+            assert_eq!(a.pid, 101);
+            assert_eq!(a.ip, Some(ip_a));
+            assert!(st.execs["exec-a"].running, "exec on surviving link must stay running");
+            assert!(!st.execs["exec-b"].running, "exec on lost link must end");
+            assert_eq!(st.vm_crashes, 0, "losing a non-agent link must not count as a VM crash");
+        }
+        assert!(engine.k8s_routes.lock().unwrap().is_some(), "losing a non-agent link must not clear agent k8s routes");
+        engine.lock_networks().reserve("link-net", ip_b).expect("lost link's IP must be released");
+        engine.lock_networks().release("link-net", ip_b);
+        assert!(engine.lock_networks().reserve("link-net", ip_a).is_err(), "surviving link's IP must stay reserved");
+
+        // Now losing LinkId::AGENT ends id_a, releases ip_a, and clears agent state.
+        engine.on_event(LinkId::AGENT, Event::Lost);
+        {
+            let st = engine.lock();
+            assert_eq!(st.containers[&id_a].status, Status::Exited);
+            assert_eq!(st.containers[&id_a].exit_code, 255);
+            assert!(st.containers[&id_a].ip.is_none());
+            assert!(!st.execs["exec-a"].running);
+            assert_eq!(st.vm_crashes, 1);
+        }
+        assert!(engine.k8s_routes.lock().unwrap().is_none());
+        engine.lock_networks().reserve("link-net", ip_a).expect("agent's IP must be released when agent link is lost");
+        engine.lock_networks().release("link-net", ip_a);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression test for Kiri-1444: when the agent/VM stops unexpectedly while
+    /// an attached `docker run --rm` container is running, `Event::Lost` must
+    /// remove the `auto_remove` container and wake `wait(condition="removed")`
+    /// with exit code 255 instead of hanging forever, while keeping non-`--rm`
+    /// containers as `Status::Exited`.
+    #[test]
+    fn lost_vm_removes_auto_remove_containers_and_wakes_wait_removed() {
+        let dir = std::env::temp_dir().join(format!("asagiri-test-lost-rm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let engine = Engine::boot(store).unwrap();
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let image = Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            local_tag: true,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let make_spec = |auto_remove: bool| -> Spec {
+            serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "300"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": auto_remove, "network_mode": "default", "labels": {}
+            }))
+            .unwrap()
+        };
+        let id_rm = engine.create(Some("rm-running".into()), make_spec(true), &image).unwrap();
+        let id_keep = engine.create(Some("keep-running".into()), make_spec(false), &image).unwrap();
+        let (_aid, _tty, _exits, attach_rx) = engine.attach(&id_rm).unwrap();
+        {
+            let mut st = engine.lock();
+            for id in [&id_rm, &id_keep] {
+                let c = st.containers.get_mut(id).unwrap();
+                c.status = Status::Running;
+                c.pid = 42;
+                c.started = Some(SystemTime::now());
+            }
+        }
+
+        let eng_wait = engine.clone();
+        let wait_id = id_rm.clone();
+        // `wait` itself, with a hook that tells when it is waiting: the hook runs under the
+        // state lock just before the wait lets go of it, so the loss comes after (a fixed sleep
+        // here let the loss come first on a busy machine, and the wait then found no container).
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            eng_wait.wait_connected(&wait_id, "removed", || { let _ = waiting_tx.send(()); false }).map(|code| code.expect("uncancelled wait"))
+        });
+        waiting_rx.recv_timeout(Duration::from_secs(10)).expect("wait(removed) never started waiting");
+
+        engine.on_event(LinkId::AGENT, Event::Lost);
+
+        // Attached stream closes immediately on Event::Lost.
+        assert!(attach_rx.recv_timeout(Duration::from_secs(2)).is_err(), "attach channel must close on VM loss");
+        // wait(condition="removed") wakes with exit code 255 instead of hanging forever.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(waiter.join().unwrap());
+        });
+        let code = done_rx.recv_timeout(Duration::from_secs(2)).expect("wait(removed) must not hang on VM loss").unwrap();
+        assert_eq!(code, 255);
+        {
+            let st = engine.lock();
+            assert!(!st.containers.contains_key(&id_rm), "auto_remove container must be removed on Event::Lost");
+            assert_eq!(st.containers[&id_keep].status, Status::Exited);
+            assert_eq!(st.containers[&id_keep].exit_code, 255);
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn container_scoped_calls_route_by_link_without_waking_agent() {
+        struct RecordingHooks(Mutex<Vec<(String, Owner, i32)>>);
+        impl OwnedHooks for RecordingHooks {
+            fn output(&self, _: &str, _: Stream, _: &[u8]) {}
+            fn exited(&self, id: &str, owner: &Owner, code: i32, _: bool) {
+                self.0.lock().unwrap().push((id.to_owned(), owner.clone(), code));
+            }
+            fn exec_exited(&self, _: &str, _: &Owner, _: i32) {}
+        }
+
+        let dir = std::env::temp_dir().join(format!("asagiri-link-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let engine = Engine::boot(store).unwrap();
+        let hooks = Arc::new(RecordingHooks(Mutex::new(Vec::new())));
+        engine.set_owned_hooks(hooks.clone());
+
+        let make_owned = |owner_id: &str| -> Spec {
+            let mut spec: Spec = serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {}
+            }))
+            .unwrap();
+            spec.owner = Some(Owner { namespace: "k8s.io".into(), id: owner_id.into() });
+            spec
+        };
+        let id_agent = "a".repeat(64);
+        let id_keeper = "b".repeat(64);
+        engine.create_owned(&id_agent, make_owned("owner-a"), Vec::new()).unwrap();
+        engine.create_owned(&id_keeper, make_owned("owner-b"), Vec::new()).unwrap();
+        {
+            let mut st = engine.lock();
+            for (id, link) in [(&id_agent, LinkId::AGENT), (&id_keeper, LinkId(7))] {
+                let c = st.containers.get_mut(id).unwrap();
+                c.link = link;
+                c.status = Status::Running;
+                c.live = true;
+                c.pid = 42;
+            }
+            st.execs.insert(
+                "exec-keeper".into(),
+                Exec {
+                    id: "exec-keeper".into(),
+                    container_id: id_keeper.clone(),
+                    config: ExecConfig {
+                        console_size: None,
+                        argv: vec!["sh".into()],
+                        env: Vec::new(),
+                        cwd: "/".into(),
+                        user: String::new(),
+                        tty: false,
+                        stdin: false,
+                        privileged: false,
+                        internal: false,
+                        caps: None,
+                        report: false,
+                    },
+                    running: true,
+                    exit_code: None,
+                    pid: 43,
+                    attached: Vec::new(),
+                },
+            );
+        }
+
+        // Calls for id_keeper and its exec route to LinkId(7), failing because
+        // no keeper is registered there, without attempting to boot the agent VM.
+        let keeper_key = format!("{OWNED_KEY}{id_keeper}");
+        for res in [
+            engine.go(&id_keeper).map_err(|e| format!("{e:?}")),
+            engine.input(&id_keeper, b"hi").map_err(|e| format!("{e:?}")),
+            engine.close_stdin(&id_keeper).map_err(|e| format!("{e:?}")),
+            engine.input("exec-keeper", b"hi").map_err(|e| format!("{e:?}")),
+            engine.close_stdin("exec-keeper").map_err(|e| format!("{e:?}")),
+            engine.resize("exec-keeper", 24, 80).map_err(|e| format!("{e:?}")),
+            engine.kill_exec("exec-keeper", 9).map_err(|e| format!("{e:?}")),
+            engine.stats(&keeper_key).map(|_| ()).map_err(|e| format!("{e:?}")),
+            engine.top(&keeper_key).map(|_| ()).map_err(|e| format!("{e:?}")),
+        ] {
+            let err = res.expect_err("unregistered keeper link must fail");
+            assert!(err.contains("pod keeper stopped"), "unexpected error: {err}");
+        }
+        assert_eq!(engine.boot_attempts.load(std::sync::atomic::Ordering::SeqCst), 0, "keeper calls must not boot the agent VM");
+
+        // Losing LinkId(7) notifies owned_hooks only for id_keeper.
+        engine.on_event(LinkId(7), Event::Lost);
+        let exited = hooks.0.lock().unwrap().clone();
+        assert_eq!(exited, vec![(id_keeper.clone(), Owner { namespace: "k8s.io".into(), id: "owner-b".into() }, 255)]);
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -5792,6 +13151,44 @@ mod net_opts_tests {
         }))
         .unwrap();
         assert!(super::net_opts(&old, None, "").is_empty());
+    }
+
+    /// The cap on `--dns` servers counts IPv4 ones: IPv6 servers ahead of
+    /// them don't push an IPv4 server out, and a fourth IPv4 one is left out.
+    #[test]
+    fn the_first_three_ipv4_dns_servers_are_kept() {
+        let spec: super::Spec = serde_json::from_value(serde_json::json!({
+            "image": "alpine", "image_id": "sha256:x", "entrypoint": [], "cmd": ["sh"], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "bridge", "labels": {},
+            "dns": ["2001:db8::1", "2001:db8::2", "2001:db8::3", "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"],
+        }))
+        .unwrap();
+        assert_eq!(
+            super::net_opts(&spec, None, ""),
+            [
+                "nameserver=2001:db8::1",
+                "nameserver=2001:db8::2",
+                "nameserver=2001:db8::3",
+                "nameserver=10.0.0.1",
+                "nameserver=10.0.0.2",
+                "nameserver=10.0.0.3"
+            ]
+        );
+    }
+
+    /// IPv6 `--dns` entries are bounded to three as well.
+    #[test]
+    fn at_most_three_ipv6_dns_servers_are_kept() {
+        let spec: super::Spec = serde_json::from_value(serde_json::json!({
+            "image": "alpine", "image_id": "sha256:x", "entrypoint": [], "cmd": ["sh"], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "bridge", "labels": {},
+            "dns": ["2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4", "10.0.0.1"],
+        }))
+        .unwrap();
+        assert_eq!(
+            super::net_opts(&spec, None, ""),
+            ["nameserver=2001:db8::1", "nameserver=2001:db8::2", "nameserver=2001:db8::3", "nameserver=10.0.0.1"]
+        );
     }
 }
 
@@ -5834,21 +13231,13 @@ fn detach_usb() {}
 
 #[cfg(test)]
 mod vm_end_tests {
-    use super::{VmEnd, vm_end};
-
-    /// A stop that was asked for (the daemon's shutdown, `systemctl stop
-    /// asagiri`) is no error; only a VM that ended on its own is.
-    #[test]
-    fn only_an_unrequested_vm_end_is_an_error() {
-        assert_eq!(vm_end(false, true), VmEnd::ShutDown);
-        assert_eq!(vm_end(true, false), VmEnd::Slept);
-        assert_eq!(vm_end(true, true), VmEnd::Slept);
-        assert_eq!(vm_end(false, false), VmEnd::Crashed);
-    }
+    // A stop that was asked for (the daemon's shutdown, `systemctl stop
+    // asagiri`) is no error; only a VM that ended on its own is: proved for
+    // all four inputs by proofs/asagiri-engine-vm-end.rs.
 }
 
 #[cfg(test)]
-mod records_tests {
+mod records_integrity_tests {
     use super::*;
 
     struct Cleanup(PathBuf);
@@ -5856,6 +13245,9 @@ mod records_tests {
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
     }
 
+    /// A list that does not parse is never read as "no containers": the
+    /// engine comes up with what could be read, keeps a copy of the damaged
+    /// bytes, and deletes nothing (Kiri-452), however often it restarts.
     #[test]
     fn an_unreadable_container_index_never_becomes_an_empty_retention_list() {
         let root = std::env::temp_dir().join(format!("asagiri-record-integrity-{}", random_hex(16)));
@@ -5863,7 +13255,7 @@ mod records_tests {
         let _cleanup = Cleanup(root.clone());
         let engine = Engine::boot(Store::open(&root).unwrap()).unwrap();
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "records:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true,
             config_digest: "sha256:test".into(), layers: Vec::new(), size: 0, platform: "linux/arm64".into(),
             created: String::new(), pulled_at: 0, config: Default::default(),
@@ -5885,12 +13277,18 @@ mod records_tests {
         for damaged in [&valid[..valid.len() - 1], b"", b"[{}]", b"[]trailing bytes"] {
             std::fs::write(&path, damaged).unwrap();
             for _ in 0..2 {
-                let error = Engine::boot(Store::open(&root).unwrap()).unwrap_err();
-                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-                assert!(error.to_string().contains(&path.display().to_string()));
-                assert!(error.to_string().contains("startup stopped before cleanup"));
-                assert_eq!(std::fs::read(&path).unwrap(), damaged);
+                let engine = Engine::boot(Store::open(&root).unwrap()).unwrap();
+                engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                assert!(!engine.records_damage().is_empty(), "the damage is reported");
+                assert!(engine.guest_keeps().is_none(), "the guest deletes nothing while the list is damaged");
+                assert_eq!(engine.boot_attempts.load(std::sync::atomic::Ordering::SeqCst), 0);
                 assert_eq!(std::fs::read(&marker).unwrap(), b"preserve the original log\n");
+                drop(engine);
+            }
+            let copies = asagiri_image::jsonfile::kept_copies(&path).unwrap();
+            assert!(copies.iter().any(|c| std::fs::read(c).unwrap() == damaged), "the damaged bytes are kept as a copy");
+            for c in copies {
+                std::fs::remove_file(c).unwrap();
             }
         }
 
@@ -5938,9 +13336,7 @@ mod image_loading_tests {
             let mut writer = source.ingest().unwrap();
             writer.write_all(&[0u8; 1024]).unwrap();
             let (digest, size) = writer.finish().unwrap();
-            layers.push(asagiri_image::Layer {
-                digest, size, media_type: "application/vnd.oci.image.layer.v1.tar".into(),
-            });
+            layers.push(asagiri_image::Layer::new(digest, size, "application/vnd.oci.image.layer.v1.tar".into()));
         }
         let config = serde_json::json!({
             "os": "linux", "architecture": "amd64", "config": {},
@@ -5952,13 +13348,17 @@ mod image_loading_tests {
         let image = asagiri_image::archive::from_config("load-preparation:fixture".into(), &digest, &config, layers);
         let mut archive = Vec::new();
         asagiri_image::archive::save(&source, &[image], &mut archive).unwrap();
+        load_archive_to_stopped_engine(&root, &archive)
+    }
+
+    fn load_archive_to_stopped_engine(root: &std::path::Path, archive: &[u8]) -> (String, usize) {
         let engine = Engine::boot(Store::open(root.join("engine")).unwrap()).unwrap();
         // Exercise the real API and preparation error without booting any guest.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
         let (mut client, server) = UnixStream::pair().unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let serving = engine.clone();
-        let worker = std::thread::spawn(move || super::super::api::serve(server, serving));
+        let worker = std::thread::spawn(move || super::super::api::serve(server, serving, super::super::caller::Caller::Host));
         write!(client, "POST /v1.47/images/load HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", archive.len()).unwrap();
         client.write_all(&archive).unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
@@ -5977,6 +13377,42 @@ mod image_loading_tests {
         assert!(response.contains("\"errorDetail\"") && response.contains(STOPPED), "{response}");
         assert!(!response.contains("Loaded image"), "{response}");
         assert_eq!(loads, 0, "a failed preparation is not a successful load event");
+    }
+
+    /// A layer whose gzip stream is corrupt fails the load in its 200 stream,
+    /// before any success line or event, and leaves no image behind.
+    #[test]
+    fn image_load_reports_a_corrupt_layer_in_the_stream_without_success() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let root = std::env::temp_dir().join(format!("asagiri-load-corrupt-{}", random_hex(16)));
+        let _cleanup = Cleanup(root.clone());
+        let layer = b"\x1f\x8bnot a gzip stream".to_vec();
+        let layer_digest = asagiri_image::store::sha256_digest(&layer);
+        let config = serde_json::to_vec(&serde_json::json!({
+            "os": "linux", "architecture": "amd64", "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [layer_digest]},
+        })).unwrap();
+        let manifest = serde_json::to_vec(&serde_json::json!([{
+            "Config": "config.json", "RepoTags": ["load-corrupt:fixture"], "Layers": ["0/layer.tar"],
+        }])).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        for (path, data) in [("config.json", &config), ("0/layer.tar", &layer), ("manifest.json", &manifest)] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, path, data.as_slice()).unwrap();
+        }
+        let archive = tar.into_inner().unwrap();
+        let (response, loads) = load_archive_to_stopped_engine(&root, &archive);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("\"errorDetail\"") && response.contains("is not a valid gzip layer"), "{response}");
+        assert!(!response.contains("Loaded image"), "{response}");
+        assert_eq!(loads, 0, "a rejected layer is not a successful load event");
+        let store = Store::open(root.join("engine")).unwrap();
+        assert!(store.find("load-corrupt:fixture").unwrap().is_none());
     }
 
     #[test]
@@ -6064,7 +13500,7 @@ mod start_exit_tests {
         // No saved policy or real guest: starting must take the production
         // failed-boot path, without touching another engine's runtime.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/amd64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -6144,12 +13580,22 @@ mod image_preparation_tests {
 
     #[test]
     fn failed_cancelled_and_panicking_preparations_release_idle() {
+        use std::io::Write;
         let f = Fixture::new();
+        // A whole image (one empty tar layer and a config that lists it):
+        // the merged prepare_image checks the diff_ids before it boots.
+        let put = |bytes: &[u8]| {
+            let mut w = f.engine.store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let (layer, size) = put(&tar::Builder::new(Vec::new()).into_inner().unwrap());
+        let (config, _) = put(&serde_json::to_vec(&serde_json::json!({"rootfs": {"type": "layers", "diff_ids": [layer]}})).unwrap());
         let image: Image = serde_json::from_value(serde_json::json!({
-            "name": "idle:test", "digest": "", "config_digest": "",
-            "layers": [{"digest": format!("sha256:{}", "a".repeat(64)), "size": 1,
+            "name": "idle:test", "digest": "", "config_digest": config,
+            "layers": [{"digest": layer, "size": size,
                 "media_type": "application/vnd.oci.image.layer.v1.tar"}],
-            "size": 1, "platform": "linux/amd64", "pulled_at": 0, "config": {}
+            "size": size, "platform": "linux/amd64", "pulled_at": 0, "config": {}
         })).unwrap();
         assert_eq!(f.engine.prepare_image(&image, &|| false).unwrap_err().to_string(), STOPPED);
         assert!(f.engine.when_idle(true, || true), "a failed boot must release preparation");
@@ -6223,7 +13669,7 @@ mod inspect_start_tests {
         let engine = Engine::boot(Store::open(&root).unwrap()).unwrap();
         // An isolated metadata engine: this test cannot boot a guest.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/amd64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -6267,7 +13713,7 @@ mod inspect_start_tests {
         let (ready_tx, ready_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             ready_tx.send(()).unwrap();
-            super::super::api::serve(server, serving)
+            super::super::api::serve(server, serving, super::super::caller::Caller::Host)
         });
         ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         write!(client, "GET /v1.47/containers/starting/json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
@@ -6278,14 +13724,17 @@ mod inspect_start_tests {
             let result = client.read_to_string(&mut response).map(|_| response);
             tx.send(result).unwrap();
         });
-        // Inspect clones this private lifecycle Arc before waiting. Observe
-        // that point so the exit cannot precede its old pre-wait health read.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while Arc::strong_count(&lifecycle) == lifecycle_refs {
-            assert!(std::time::Instant::now() < deadline, "inspect did not reach the lifecycle wait");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let early = rx.recv_timeout(Duration::from_millis(100));
+        let early = if healthy {
+            // A stopping process may need this very response in order to exit.
+            Ok(rx.recv_timeout(Duration::from_secs(5)).expect("inspect blocked on stop"))
+        } else {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while Arc::strong_count(&lifecycle) == lifecycle_refs {
+                assert!(std::time::Instant::now() < deadline, "inspect did not reach the lifecycle wait");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            rx.recv_timeout(Duration::from_millis(100))
+        };
         let waited = matches!(early, Err(mpsc::RecvTimeoutError::Timeout));
         match completion {
             Completion::Started => {
@@ -6297,9 +13746,9 @@ mod inspect_start_tests {
             Completion::Rejected => engine.fail_start(&id, &spec, &"exec: no such file or directory"),
             // The exit event is allowed to precede the Started reply. An
             // inspection must not resurrect that process or invent a PID.
-            Completion::Exited | Completion::HealthyExited => engine.on_event(Event::Exited { id: &id, code: 0, oom: false }),
+            Completion::Exited | Completion::HealthyExited => engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code: 0, oom: false }),
             Completion::Removed => {
-                engine.on_event(Event::Exited { id: &id, code: 0, oom: false });
+                engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code: 0, oom: false });
                 // A full ID is also a valid name. The waiting inspection
                 // must not resolve the removed ID to this new container.
                 let replacement = engine.create(Some(id.clone()), spec.clone(), &image).unwrap();
@@ -6315,7 +13764,7 @@ mod inspect_start_tests {
         };
         reader.join().unwrap();
         worker.join().unwrap().unwrap();
-        assert!(waited, "inspect published the pending start: {response}");
+        assert_eq!(waited, !healthy, "unexpected inspect timing: {response}");
         let expected = if matches!(completion, Completion::Removed) { "HTTP/1.1 404" } else { "HTTP/1.1 200" };
         assert!(response.starts_with(expected), "{response}");
         assert_eq!(engine.boot_attempts.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -6357,14 +13806,14 @@ mod inspect_start_tests {
     }
 
     #[test]
-    fn inspect_captures_health_after_waiting_for_exit() {
+    fn inspect_returns_running_state_and_health_during_stop() {
         let response = inspect_during_start(Completion::HealthyExited);
         let state = &response["State"];
-        assert_eq!(state["Status"], "exited");
-        assert_eq!(state["Running"], false);
-        assert_eq!(state["Pid"], 0);
+        assert_eq!(state["Status"], "running");
+        assert_eq!(state["Running"], true);
+        assert_eq!(state["Pid"], 1234);
         assert_eq!(state["ExitCode"], 0);
-        assert_eq!(state["Health"]["Status"], "unhealthy");
+        assert_eq!(state["Health"]["Status"], "healthy");
         assert_eq!(state["Health"]["FailingStreak"], 0);
     }
 
@@ -6387,7 +13836,7 @@ mod builder_trust_tests {
         // Match the existing synthetic engine tests: no restart records,
         // no real guest, and any attempted guest boot is disabled.
         engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-        let image = Image {
+        let image = Image { mirror: None,
             name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
             layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
         };
@@ -6450,11 +13899,5145 @@ mod exit_attribution_tests {
             kind: "restartvm".into(), name: "node".into(), exit_code: 137, op: op.into(),
         }));
         assert_eq!(engine.classify_exit("id", "node", 137, false), None);
-        engine.on_event(Event::Pressure { mem_available_kib: 65536, mem_stall: 842 });
+        engine.on_event(LinkId::AGENT, Event::Pressure { mem_available_kib: 65536, mem_stall: 842 });
         assert_eq!(engine.classify_exit("id", "node", 137, true), Some(ExitLog::MemoryKill {
             name: "node".into(), exit_code: 137, mem_available_mib: 64, psi_full_avg10: 842, balloon: None,
         }));
         drop(engine);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// An exec whose user names no entry is refused as Docker refuses it,
+    /// with a 400 (#1121); any other failure to start stays a 500.
+    #[test]
+    fn an_exec_with_an_unknown_user_is_a_bad_request() {
+        let err = |m: &str| super::exec_start_error(std::io::Error::other(m.to_owned()));
+        assert!(matches!(err("unable to find user nosuchuser: no matching entries in passwd file"), super::Error::BadRequest(m) if m == "unable to find user nosuchuser: no matching entries in passwd file"));
+        assert!(matches!(err("unable to find group g: no matching entries in group file"), super::Error::BadRequest(_)));
+        assert!(matches!(err("unable to start container process: exec: \"nope\": executable file not found in $PATH"), super::Error::BadRequest(_)));
+        assert!(matches!(err("exec in c1: container c1 is not running"), super::Error::Io(_)));
+        // The exec then exits 126, as Docker 28.0.4's did; other failures
+        // keep the codes a container's start gets.
+        let code = |m: &str| super::exec_start_exit_code(&std::io::Error::other(m.to_owned()));
+        assert_eq!(code("unable to find user nosuchuser: no matching entries in passwd file"), 126);
+        assert_eq!(code("unable to find group g: no matching entries in group file"), 126);
+        assert_eq!(code("unable to start container process: exec: \"nope\": executable file not found in $PATH"), 127);
+        assert_eq!(code("exec in c1: container c1 is not running"), 128);
+    }
+}
+
+/// An engine that never boots a VM, for tests outside this file.
+#[cfg(test)]
+pub fn boot_without_vm(root: &std::path::Path) -> Arc<Engine> {
+    let engine = Engine::boot(Store::open(root).unwrap()).unwrap();
+    engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    engine
+}
+
+#[cfg(test)]
+impl Engine {
+    pub(super) fn set_status(&self, id: &str, status: Status) {
+        self.lock().containers.get_mut(id).unwrap().status = status;
+    }
+
+    pub(super) fn mark_running_with_ports_for_test(
+        &self,
+        id: &str,
+        ip: [u8; 4],
+        bound: Vec<(super::ports::Binding, String, u16)>,
+    ) {
+        let mut st = self.lock();
+        let c = st.containers.get_mut(id).unwrap();
+        c.status = Status::Running;
+        c.ip = Some(ip);
+        c.forwards = Some(super::ports::Forwards::test_dummy(bound, None, || {}));
+    }
+
+    pub(super) fn exit_for_test(&self, id: &str, code: i32) {
+        self.on_event(LinkId::AGENT, Event::Exited { id, code, oom: false });
+    }
+
+    pub(super) fn skip_prepare_layers_for_test(&self) {
+        let _ = self.create_layer_fixture.set(Box::new(|_| Ok(())));
+    }
+
+    pub(super) fn set_unstopped_for_test(&self) {
+        self.stopped.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn set_trim_disk_fixture_for_test(&self, f: TrimDiskFixture) {
+        let _ = self.trim_disk_fixture.set(f);
+    }
+
+    pub(super) fn set_idle_activity_for_test(&self, age_secs: u64) -> u64 {
+        let ts = now_secs().saturating_sub(age_secs);
+        self.last_activity.store(ts, std::sync::atomic::Ordering::Relaxed);
+        ts
+    }
+
+    pub(super) fn last_activity_for_test(&self) -> u64 {
+        self.last_activity.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod records_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn image() -> Image {
+        Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        }
+    }
+
+    fn boot(root: &Path) -> Arc<Engine> {
+        let engine = Engine::boot(Store::open(root).unwrap()).unwrap();
+        // Nothing here may boot a real VM.
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        engine
+    }
+
+    fn listed(engine: &Engine) -> Vec<String> {
+        let mut ids: Vec<String> = engine.lock().containers.keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    /// A store with three stopped containers, each with a log folder, and a
+    /// log folder no record names. Returns the root, the ids in the file's
+    /// order and the good file's bytes.
+    fn fixture(name: &str) -> (PathBuf, Vec<String>, Vec<u8>) {
+        let root = std::env::temp_dir().join(format!("asagiri-records-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot(&root);
+        for n in ["c1", "c2", "c3"] {
+            let spec: Spec = serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["true"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+                "restart": {"name": "no", "max_retries": 0}
+            })).unwrap();
+            let id = engine.create(Some(n.into()), spec, &image()).unwrap();
+            engine.lock().containers.get_mut(&id).unwrap().status = Status::Exited;
+        }
+        engine.save();
+        drop(engine);
+        let bytes = std::fs::read(root.join("containers.json")).unwrap();
+        let saved: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+        let ids: Vec<String> = saved.iter().map(|s| s["id"].as_str().unwrap().to_owned()).collect();
+        for id in ids.iter().map(String::as_str).chain(["orphan"]) {
+            let d = super::super::logfile::dir(&root, id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("log"), "line-one\n").unwrap();
+        }
+        (root, ids, bytes)
+    }
+
+    fn logs_kept(root: &Path, ids: &[String]) -> bool {
+        ids.iter().map(String::as_str).chain(["orphan"]).all(|id| super::super::logfile::dir(root, id).join("log").exists())
+    }
+
+    /// Where each record ends in a file written by `save`: `[r1,r2,r3]`.
+    fn record_ends(bytes: &[u8]) -> Vec<usize> {
+        let saved: Vec<serde_json::Value> = serde_json::from_slice(bytes).unwrap();
+        let mut at = 1;
+        saved.iter().map(|r| { at += serde_json::to_vec(r).unwrap().len() + 1; at - 1 }).collect()
+    }
+
+    #[test]
+    fn a_good_file_round_trips_and_tidies_up() {
+        let (root, ids, _) = fixture("good");
+        let engine = boot(&root);
+        let mut want = ids.clone();
+        want.sort();
+        assert_eq!(listed(&engine), want);
+        let mut names: Vec<String> = ids.iter().map(|id| engine.lock().containers[id].name.clone()).collect();
+        names.sort();
+        assert_eq!(names, ["c1", "c2", "c3"]);
+        assert!(ids.iter().all(|id| engine.lock().containers[id].status == Status::Exited));
+        assert!(!engine.keeps_everything());
+        assert!(engine.records_damage().is_empty());
+        assert!(asagiri_image::jsonfile::kept_copies(&engine.records).unwrap().is_empty());
+        // A log folder no record names is a container that is gone.
+        assert!(!super::super::logfile::dir(&root, "orphan").exists());
+        assert!(ids.iter().all(|id| super::super::logfile::dir(&root, id).exists()));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn names_on_disk(root: &Path) -> Vec<String> {
+        let saved: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(root.join("containers.json")).unwrap()).unwrap();
+        let mut names: Vec<String> = saved.iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// One message, true in each state, listing the copies once, never
+    /// advising to put a list back, and saying how the engine itself is
+    /// restarted here.
+    /// A repaired image list is shown in `docker info` with its copy and the
+    /// images it lost (Kiri-440).
+    #[test]
+    fn a_repaired_image_list_is_a_warning() {
+        use asagiri_image::store::IndexDamage;
+        let root = std::path::Path::new("/s");
+        assert_eq!(image_damage_message(&Ok(None), root), None);
+        let one = Ok(Some(IndexDamage { copies: vec!["/s/images.json.corrupt-1-0".into()], missing: vec!["local/img:1".into(), "web:2".into()] }));
+        let m = image_damage_message(&one, root).unwrap();
+        for want in ["image list was damaged", "a copy of it is kept at /s/images.json.corrupt-1-0", "2 image(s)", "local/img:1, web:2", "keeps every unpacked layer until the copy is removed"] {
+            assert!(m.contains(want), "{want:?} in {m}");
+        }
+        let back = Ok(Some(IndexDamage { copies: vec!["/s/a".into(), "/s/b".into()], missing: Vec::new() }));
+        let m = image_damage_message(&back, root).unwrap();
+        assert!(m.contains("copies are kept at /s/a, /s/b") && m.contains("listed again") && m.contains("until the copies are removed"), "{m}");
+        let unlistable = Err(io::Error::other("denied"));
+        assert!(image_damage_message(&unlistable, root).unwrap().contains("cannot read the image list in /s (denied)"));
+    }
+
+    #[test]
+    fn the_warning_says_what_happened_and_what_ends_it() {
+        let records = Path::new("/s/containers.json");
+        let restart = restart_hint();
+        assert_eq!(Damage::default().message(records), None);
+        let refused = "refuses volume, image and network prunes and removals of volumes and images without --force";
+        let copies = Damage { copies: vec!["/s/containers.json.corrupt-1-0".into(), "/s/containers.json.corrupt-2-0".into()], ..Default::default() };
+        let m = copies.message(records).unwrap();
+        for want in ["copies are kept at /s/containers.json.corrupt-1-0, /s/containers.json.corrupt-2-0", "cannot be listed again", "their volumes are still there", "files and logs are kept on disk", refused, "until the copies are removed and the engine itself is restarted", &restart, "removes the files and logs of containers not in the list"] {
+            assert!(m.contains(want), "{want:?} in {m}");
+        }
+        assert_eq!(m.matches("corrupt-1-0").count(), 1, "each copy once: {m}");
+        assert!(!m.contains("back"), "no advice to put a list back: {m}");
+        let unsaved = Damage { unsaved: Some("Permission denied".into()), ..Default::default() };
+        let m = unsaved.message(records).unwrap();
+        assert!(m.contains("changes to containers are not saved until Asagiri can write to that folder") && m.contains("Permission denied") && m.contains("until a copy can be kept") && !m.contains("tidies up"), "{m}");
+        let unlistable = Damage { unlistable: Some("Permission denied".into()), ..Default::default() };
+        let m = unlistable.message(records).unwrap();
+        assert!(m.contains("cannot list /s") && m.contains("until that folder can be listed and the engine itself is restarted") && !m.contains("cannot be listed again"), "{m}");
+        if cfg!(target_os = "macos") {
+            assert!(restart.contains("launchctl kickstart -k"), "{restart}");
+        }
+    }
+
+    /// Damage, start, a person moves another list
+    /// onto containers.json while the engine runs, a save happens, the
+    /// engine starts again. The person's file is kept as a copy, everything
+    /// is still kept, and nothing is swept.
+    #[test]
+    fn a_list_put_back_while_the_engine_runs_is_kept_as_a_copy() {
+        let (root, ids, good) = fixture("putback");
+        let file = root.join("containers.json");
+        std::fs::write(&file, &good[..good.len() / 2]).unwrap();
+        let engine = boot(&root);
+        assert!(engine.keeps_everything());
+        assert_eq!(asagiri_image::jsonfile::kept_copies(&file).unwrap().len(), 1);
+        // Put back by hand: written beside it, moved over it.
+        let theirs = root.join("theirs.json");
+        std::fs::write(&theirs, &good).unwrap();
+        std::fs::rename(&theirs, &file).unwrap();
+        engine.save();
+        let copies = asagiri_image::jsonfile::kept_copies(&file).unwrap();
+        assert_eq!(copies.len(), 2, "the file put back is kept as a copy");
+        assert!(copies.iter().any(|c| std::fs::read(c).unwrap() == good), "with its content");
+        // A save of the engine's own file keeps nothing more.
+        engine.save();
+        assert_eq!(asagiri_image::jsonfile::kept_copies(&file).unwrap().len(), 2);
+        drop(engine);
+        let engine = boot(&root);
+        assert!(engine.keeps_everything());
+        assert!(logs_kept(&root, &ids), "nothing swept at the next start");
+        assert_eq!(engine.guest_keeps(), None);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_guest_deletes_nothing_while_the_list_is_damaged() {
+        let (root, ids, good) = fixture("guest");
+        let engine = boot(&root);
+        let mut keep = engine.guest_keeps().expect("a good list: the guest tidies up");
+        keep.sort();
+        let mut want = ids.clone();
+        want.sort();
+        assert_eq!(keep, want);
+        drop(engine);
+        std::fs::write(root.join("containers.json"), &good[..good.len() / 2]).unwrap();
+        let engine = boot(&root);
+        assert_eq!(engine.guest_keeps(), None, "a damaged list: the guest keeps every folder and layer");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_temporary_files_go_at_start() {
+        let (root, _, _) = fixture("temps");
+        let stale = root.join("containers.json.4242.7.tmp");
+        std::fs::write(&stale, b"[").unwrap();
+        let engine = boot(&root);
+        assert!(!stale.exists());
+        assert!(!engine.keeps_everything());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// No list file, but copies beside it: an empty list with everything
+    /// kept, never the copies' containers (an old copy would bring back
+    /// containers removed long ago).
+    #[test]
+    fn with_no_list_but_a_copy_nothing_is_loaded_and_nothing_deleted() {
+        let (root, ids, good) = fixture("copyonly");
+        let file = root.join("containers.json");
+        std::fs::write(root.join("containers.json.corrupt-100-0"), &good).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let engine = boot(&root);
+        assert!(listed(&engine).is_empty(), "the copy is not loaded");
+        assert!(engine.keeps_everything());
+        assert!(logs_kept(&root, &ids));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Damage found at this start keeps everything even when the folder
+    /// cannot be listed (mode 0300: entries can be made and renamed, not
+    /// read), and a folder that cannot be listed counts as damage itself.
+    #[cfg(unix)]
+    #[test]
+    fn an_unlistable_folder_still_keeps_everything() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, ids, good) = fixture("unlistable");
+        let file = root.join("containers.json");
+        let mode = |m: u32| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o300);
+        if std::fs::read_dir(&root).is_ok() {
+            mode(0o755);
+            eprintln!("skipped: permissions do not apply to this user");
+            return;
+        }
+        // (b) a good list, but no way to look for copies: damage.
+        let engine = boot(&root);
+        assert!(engine.keeps_everything(), "an unlistable folder counts as damage");
+        drop(engine);
+        // (a) a damaged list moved aside at this very start.
+        std::fs::write(&file, &good[..10]).unwrap();
+        let engine = boot(&root);
+        assert!(engine.keeps_everything());
+        assert!(engine.records_damage().iter().any(|w| w.contains("containers.json.corrupt-")), "{:?}", engine.records_damage());
+        drop(engine);
+        mode(0o755);
+        assert!(logs_kept(&root, &ids));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A folder that refuses changes at the first start (mode 0500): the
+    /// damaged list can be neither moved nor copied. Nothing replaces it
+    /// until a copy is kept; once the folder takes changes again, the next
+    /// save keeps the copy first, then writes the list.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_list_is_never_replaced_before_a_copy_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, ids, good) = fixture("readonly");
+        let ends = record_ends(&good);
+        let file = root.join("containers.json");
+        let damaged = good[..ends[0] + 5].to_vec();
+        std::fs::write(&file, &damaged).unwrap();
+        let mode = |m: u32| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        if std::fs::write(root.join("probe"), b"").is_ok() {
+            mode(0o755);
+            eprintln!("skipped: permissions do not apply to this user");
+            return;
+        }
+        let engine = boot(&root);
+        assert_eq!(listed(&engine), vec![ids[0].clone()], "the readable record is loaded");
+        assert!(engine.keeps_everything());
+        engine.lock().containers.get_mut(&ids[0]).unwrap().name = "renamed".into();
+        engine.save();
+        assert_eq!(std::fs::read(&file).unwrap(), damaged, "no save replaces the only copy");
+        mode(0o755);
+        engine.save();
+        let copies = asagiri_image::jsonfile::kept_copies(&file).unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), damaged, "the copy holds the damaged list");
+        assert_eq!(names_on_disk(&root), ["renamed"], "then the list is written");
+        assert!(engine.records_damage().iter().any(|w| w.contains(&*copies[0].to_string_lossy())));
+        assert!(logs_kept(&root, &ids));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The list on disk is current as soon as save returns, with the sync
+    /// left to the syncer thread, and also once that thread is gone (as
+    /// after shutdown, which is not called here: it ends every engine in
+    /// the process).
+    #[test]
+    fn saves_are_current_at_once_with_or_without_the_syncer() {
+        let (root, ids, _) = fixture("syncer");
+        let engine = boot(&root);
+        let names = || -> Vec<String> {
+            let saved: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(root.join("containers.json")).unwrap()).unwrap();
+            saved.iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect()
+        };
+        assert!(engine.syncer.lock().unwrap().is_some(), "the syncer runs");
+        engine.lock().containers.get_mut(&ids[0]).unwrap().name = "renamed".into();
+        engine.save();
+        assert!(names().contains(&"renamed".to_owned()));
+        engine.syncer.lock().unwrap().take();
+        engine.lock().containers.get_mut(&ids[0]).unwrap().name = "after".into();
+        engine.save();
+        assert!(names().contains(&"after".to_owned()));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_recovered_and_deletes_nothing() {
+        let (root, ids, good) = fixture("damaged");
+        let ends = record_ends(&good);
+        let file = root.join("containers.json");
+        // (bytes, how many records can still be read)
+        let cases: Vec<(Vec<u8>, usize)> = vec![
+            (Vec::new(), 0),
+            (good[..10].to_vec(), 0),
+            (good[..ends[0]].to_vec(), 1),
+            (good[..ends[0] + 7].to_vec(), 1),
+            (good[..ends[1] + 1].to_vec(), 2),
+            (good[..good.len() / 2].to_vec(), ends.iter().filter(|e| **e <= good.len() / 2).count()),
+            (good[..good.len() - 1].to_vec(), 3),
+            (b"\0\0\0garbage".to_vec(), 0),
+        ];
+        for (bytes, recovered) in cases {
+            std::fs::write(&file, &bytes).unwrap();
+            let engine = boot(&root);
+            let copies = asagiri_image::jsonfile::kept_copies(&file).unwrap();
+            assert_eq!(copies.len(), 1, "one copy kept");
+            assert_eq!(std::fs::read(&copies[0]).unwrap(), bytes, "the copy holds the damaged bytes");
+            let mut want = ids[..recovered].to_vec();
+            want.sort();
+            assert_eq!(listed(&engine), want, "cut at {}: the complete leading records are loaded", bytes.len());
+            assert!(engine.keeps_everything());
+            let damage = engine.records_damage();
+            assert!(damage.iter().any(|w| w.contains(&*copies[0].to_string_lossy())), "{damage:?}");
+            assert!(logs_kept(&root, &ids), "no log folder is deleted");
+            // What was recovered is written back, readable.
+            let rewritten: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(rewritten.len(), recovered);
+            drop(engine);
+
+            // The next start reads a good, shorter list: still nothing goes,
+            // since the copy says containers may be missing from it.
+            let engine = boot(&root);
+            assert!(engine.keeps_everything());
+            assert!(logs_kept(&root, &ids), "no log folder is deleted at the next clean start");
+            drop(engine);
+            std::fs::remove_file(&copies[0]).unwrap();
+        }
+        // With the copies removed, the engine tidies up again.
+        std::fs::write(&file, &good).unwrap();
+        let engine = boot(&root);
+        assert!(!engine.keeps_everything());
+        assert!(!super::super::logfile::dir(&root, "orphan").exists());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod image_labels_cache_tests {
+    use super::*;
+
+    fn put(store: &Store, name: &str, labels: serde_json::Value) -> String {
+        let cfg = serde_json::json!({"created": "2026-11-16T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Labels": labels}});
+        let mut w = store.ingest().unwrap();
+        io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        store.put_image(asagiri_image::archive::from_config(name.into(), &digest, &cfg, Vec::new())).unwrap();
+        digest
+    }
+
+    /// A listing reads each image's config once; later ones use what was
+    /// read, a removed image's entry goes, and a new image is read.
+    #[test]
+    fn image_labels_are_read_once_and_follow_the_image_list() {
+        let root = std::env::temp_dir().join(format!("asagiri-label-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(&root).unwrap();
+        let a = put(&store, "demo:a", serde_json::json!({"k": "a"}));
+        put(&store, "demo:b", serde_json::json!({}));
+        let engine = Engine::boot(store).unwrap();
+        let labels = |e: &Engine| e.image_labels(&e.store.images().unwrap());
+        assert_eq!(labels(&engine), vec![serde_json::json!({"k": "a"}), serde_json::Value::Null]);
+
+        // Read from memory now: gone from disk, the labels are still there.
+        std::fs::remove_file(engine.store.blob_path(&a).unwrap()).unwrap();
+        assert_eq!(labels(&engine)[0], serde_json::json!({"k": "a"}));
+
+        engine.store.remove_image("demo:a").unwrap();
+        let c = put(&engine.store, "demo:c", serde_json::json!({"k": "c"}));
+        assert_eq!(labels(&engine), vec![serde_json::Value::Null, serde_json::json!({"k": "c"})]);
+        let cache = engine.image_labels.lock().unwrap();
+        assert!(!cache.contains_key(&a), "a removed image's labels are dropped");
+        assert!(cache.contains_key(&c));
+        drop(cache);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+// The Mac only: the bound is set against a write to a Mac's disk. Linux CI
+// runs the tests with /tmp on tmpfs, where the plain write costs next to
+// nothing and a sync nothing at all, so the debug-build serialization alone
+// exceeds the bound and the test could not tell a waiting save anyway.
+#[cfg(all(test, target_os = "macos"))]
+mod save_speed_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// Many saves back to back from several threads (a compose up, a burst
+    /// of exits) never wait for the disk: no save syncs the file itself
+    /// (an fsync, 5 ms or more on a Mac's disk, so a save that waits for one
+    /// is many times slower than the write), and the syncer thread syncs
+    /// once per quiet moment, at most once a second during the burst, not
+    /// once per save. Counted, not timed, so neither a busy machine nor a
+    /// disk where syncing is free (tmpfs) changes the answer.
+    #[test]
+    fn back_to_back_saves_leave_syncing_to_the_syncer() {
+        let root = std::env::temp_dir().join(format!("asagiri-save-speed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = Engine::boot(Store::open(&root).unwrap()).unwrap();
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        for i in 0..20 {
+            let spec: Spec = serde_json::from_value(serde_json::json!({
+                "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["true"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+                "restart": {"name": "no", "max_retries": 0}
+            })).unwrap();
+            engine.create(Some(format!("speed{i}")), spec, &image).unwrap();
+        }
+        // The creates' own sync, once it has happened: the burst starts quiet.
+        let quiet = |n: u64| {
+            let t = std::time::Instant::now();
+            while engine.syncer_syncs.load(Ordering::SeqCst) == n && t.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            engine.syncer_syncs.load(Ordering::SeqCst)
+        };
+        let before = quiet(0);
+        let (threads, each) = (8, 100);
+        let t = std::time::Instant::now();
+        let inline: Vec<u64> = std::thread::scope(|s| {
+            let saving: Vec<_> = (0..threads)
+                .map(|_| {
+                    s.spawn(|| {
+                        let start = asagiri_image::jsonfile::syncs_here();
+                        (0..each).for_each(|_| engine.save());
+                        asagiri_image::jsonfile::syncs_here() - start
+                    })
+                })
+                .collect();
+            saving.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let took = t.elapsed();
+        let during = engine.syncer_syncs.load(Ordering::SeqCst) - before;
+        eprintln!("{} saves from {threads} threads in {took:?}: synced by the saves {inline:?}, by the syncer {during}", threads * each);
+        assert!(inline.iter().all(|&n| n == 0), "saves synced the file themselves: {inline:?} syncs per thread");
+        // At most one a second while saves keep coming (`SYNC_AT_MOST`), one
+        // more for a gap, however slow a busy machine makes the burst.
+        assert!(during <= took.as_secs() + 2, "the syncer synced {during} times during {} saves in {took:?}", threads * each);
+        // And the last save is made durable soon after the burst.
+        assert!(quiet(before + during) > before + during, "the syncer never synced after the burst");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod start_gate_tests {
+    use super::StartGate;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_exec_during_a_start_waits_for_it_and_no_longer() {
+        let gate = Arc::new(StartGate::default());
+        // Open: no wait at all.
+        let t = Instant::now();
+        gate.wait();
+        assert!(t.elapsed() < Duration::from_millis(50));
+        // Shut by a start: a waiter goes on only once the start is done,
+        // however it ended (the guard opens it when dropped).
+        // Timed from the shut and from the start's end, not from when the
+        // waiter's thread first ran: beside other tests it began up to 35 ms
+        // late, and then waited less than the start took.
+        let shut = Instant::now();
+        let guard = gate.shut();
+        let waiter = {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.wait();
+                Instant::now()
+            })
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiter.is_finished(), "an exec waits while the start is under way");
+        let ended = Instant::now();
+        drop(guard);
+        let went_on = waiter.join().unwrap();
+        let waited = went_on - shut;
+        assert!(
+            went_on >= ended && waited >= Duration::from_millis(90) && went_on - ended < Duration::from_secs(5),
+            "went on {waited:?} after the shut, {:?} after the start ended",
+            went_on.saturating_duration_since(ended)
+        );
+        let t = Instant::now();
+        gate.wait();
+        assert!(t.elapsed() < Duration::from_millis(50), "open again");
+    }
+}
+
+#[cfg(test)]
+mod start_wait_tests {
+    use super::*;
+
+    /// An engine that never boots a VM, with one container that reads as
+    /// Running, as during its start.
+    fn engine(name: &str) -> (Arc<Engine>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("asagiri-start-wait-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        })).unwrap();
+        let id = engine.create(Some(name.into()), spec, &image).unwrap();
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        (engine, id, dir)
+    }
+
+    /// Nothing the engine owns may hold it: each one kept alive keeps its
+    /// background threads, and a test run of hundreds ran macOS out of them.
+    #[test]
+    fn a_dropped_engine_is_freed() {
+        let (engine, _, dir) = engine("freed");
+        let weak = Arc::downgrade(&engine);
+        drop(engine);
+        // A background thread may hold it for a moment.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while weak.strong_count() > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(weak.strong_count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A task's container is found again after its start by its task key
+    /// (pause, update): its bare id is Docker's, which does not show it.
+    #[test]
+    fn a_task_container_is_resolved_after_its_start_by_its_task_key() {
+        let (engine, first, dir) = engine("owned-after-start");
+        let mut spec = engine.lock().containers[&first].spec.clone();
+        spec.owner = Some(Owner { namespace: "k8s.io".into(), id: "pod".into() });
+        let id = "c".repeat(64);
+        engine.create_owned(&id, spec, Vec::new()).unwrap();
+        assert_eq!(engine.resolve_after_start(&format!("{OWNED_KEY}{id}")).unwrap(), id);
+        assert!(engine.resolve_after_start(&id).is_err(), "Docker's names do not reach it");
+        assert_eq!(engine.resolve_after_start(&first).unwrap(), first);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `--pid container:` needs a running target other than itself, as
+    /// with Docker, and such a container starts after the others.
+    #[test]
+    fn pid_container_must_be_another_running_one() {
+        let (engine, target, dir) = engine("pid-target");
+        assert_eq!(engine.pid_container("me", "pid-target").unwrap(), target);
+        assert!(matches!(engine.pid_container(&target, &target), Err(Error::BadRequest(m)) if m == "cannot join own PID namespace"));
+        assert!(matches!(engine.pid_container("me", "nosuch"), Err(Error::NotFound(_))));
+        let mut st = engine.lock();
+        let c = st.containers.get_mut(&target).unwrap();
+        assert!(!joins_others(c));
+        c.spec.pid_mode = "container:x".into();
+        assert!(joins_others(c), "starts after the one it joins");
+        c.status = Status::Exited;
+        drop(st);
+        assert!(matches!(engine.pid_container("me", &target), Err(Error::Conflict(m)) if m == format!("cannot join PID of a non running container: {target}")));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn shut(engine: &Engine, id: &str) -> StartGuard {
+        engine.lock().containers.get_mut(id).unwrap().begin_start()
+    }
+
+    /// `docker pause` (and the pause `docker commit` makes first) during a
+    /// start waits for it: a child frozen while it fills a new volume never
+    /// finishes, and the start, the commit and every stop behind them would
+    /// wait forever.
+    #[test]
+    fn a_pause_during_a_start_waits_for_it() {
+        let (engine, id, dir) = engine("pause");
+        for paused in [true, false] {
+            let guard = shut(&engine, &id);
+            let pausing = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || engine.pause(&id, paused))
+            };
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!pausing.is_finished(), "pause({paused}) went ahead during a start");
+            drop(guard);
+            // No VM here: it fails then, but only once the start is done.
+            let _ = pausing.join().unwrap();
+        }
+        for (what, call) in [
+            ("update", Box::new(|e: &Engine, id: &str| e.update(id, Limits::default(), None).map(|_| ())) as Box<dyn Fn(&Engine, &str) -> Result<(), Error> + Send>),
+            ("connect", Box::new(|e: &Engine, id: &str| e.connect("bridge", id, Vec::new(), String::new(), String::new(), String::new(), 0))),
+            ("disconnect", Box::new(|e: &Engine, id: &str| e.disconnect("bridge", id))),
+        ] {
+            let guard = shut(&engine, &id);
+            let calling = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || call(&engine, &id))
+            };
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!calling.is_finished(), "{what} went ahead during a start");
+            drop(guard);
+            let _ = calling.join().unwrap();
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A copy sent while a start is under way looks the container up once
+    /// the start is done: a `--rm` one whose start failed meanwhile is gone,
+    /// and the copy must fail rather than write into a folder made again
+    /// for a container that no longer exists.
+    #[test]
+    fn a_copy_during_a_start_looks_again_once_it_is_done() {
+        let (engine, id, dir) = engine("copy");
+        let guard = shut(&engine, &id);
+        let copying = {
+            let (engine, id) = (engine.clone(), id.clone());
+            std::thread::spawn(move || engine.copy(&id, asagiri_proto::copy_op::IN, "/", 0).map(|_| ()))
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!copying.is_finished(), "a copy went ahead during a start");
+        // The start fails and takes the `--rm` container with it.
+        engine.lock().containers.remove(&id);
+        drop(guard);
+        let r = copying.join().unwrap();
+        assert!(matches!(r, Err(Error::NotFound(_))), "{r:?}");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn copy_mounts_and_flags_scope_mounts_and_readonly_rootfs() {
+        let (engine, id, dir) = engine("copy-mounts");
+        let mut s = engine.lock().containers[&id].spec.clone();
+        s.mounts = vec![
+            "/var/lib/asagiri/volumes/pg/_data\t/var/lib/postgresql/data\tcreate,copyup".into(),
+            "tmpfs\t/tmp\ttmpfs,noexec,nosuid,nodev".into(),
+        ];
+        s.readonly_rootfs = true;
+        let (mounts, flags) = copy_mounts_and_flags(&engine, &s, asagiri_proto::copy_op::IN, asagiri_proto::copy_flags::CHUNKED).unwrap();
+        assert_eq!(mounts, s.mounts);
+        assert_eq!(flags, asagiri_proto::copy_flags::CHUNKED | asagiri_proto::copy_flags::READONLY_ROOTFS);
+        for op in [asagiri_proto::copy_op::OUT, asagiri_proto::copy_op::STAT] {
+            let (mounts, flags) = copy_mounts_and_flags(&engine, &s, op, 0).unwrap();
+            assert_eq!(mounts, s.mounts);
+            assert_eq!(flags, 0);
+        }
+        for op in [asagiri_proto::copy_op::EXPORT, asagiri_proto::copy_op::DIFF, asagiri_proto::copy_op::COMMIT, asagiri_proto::copy_op::UPPER] {
+            let (mounts, flags) = copy_mounts_and_flags(&engine, &s, op, 0).unwrap();
+            assert!(mounts.is_empty(), "op {op} must not mount volumes/binds");
+            assert_eq!(flags, 0);
+        }
+        // Forged mount lines in stored specs fail copy_mounts_and_flags on archive ops.
+        let mut bad = s.clone();
+        bad.mounts = vec!["/var/lib/asagiri/volumes/pg/_data\t/data\tcreate\text4\t/dev/vda\t0\t".into()];
+        assert!(copy_mounts_and_flags(&engine, &bad, asagiri_proto::copy_op::OUT, 0).is_err());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The exit of a container whose start waited for its root can be
+    /// reported before the start ends: it is then not made live (the next
+    /// run's early input would go straight to a guest with no process for
+    /// it), and its `start` still comes before its `die`, once.
+    #[test]
+    fn an_exit_that_overtakes_its_start() {
+        let (engine, id, dir) = engine("overtaken");
+        let (_, events) = engine.subscribe();
+        let actions = || events.try_iter().filter(|e| e["Actor"]["ID"] == id.as_str()).map(|e| e["Action"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
+        // In order: live, and its `start` sent.
+        engine.lock().containers.get_mut(&id).unwrap().start_owed = true;
+        assert_eq!(engine.take_early(&id, 0), Early::Live { close: false });
+        assert!(engine.lock().containers[&id].live);
+        assert_eq!(actions(), ["start"]);
+        // Its exit first, then the end of the start: no second `start`.
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.live = false;
+            c.start_owed = true;
+            c.early_input = b"early".to_vec();
+            c.early_close = true;
+        }
+        let exits = engine.lock().containers[&id].exits;
+        engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code: 0, oom: false });
+        assert_eq!(engine.take_early(&id, exits), Early::Gone);
+        let st = engine.lock();
+        let c = &st.containers[&id];
+        assert!(!c.live, "an exited run is not made live again");
+        assert!(c.early_input.is_empty() && !c.early_close, "its early input went with it");
+        drop(st);
+        assert_eq!(actions(), ["start", "die"]);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `docker start -ai` on an already-exited container opens `/attach` and
+    /// streams stdin before `POST /start` runs. Early stdin and EOF from an
+    /// attach taken at the current exit generation must be buffered for the
+    /// upcoming start (Kiri-1399), while writes from an older exit generation
+    /// return BrokenPipe so finished runs cannot leak input into later starts.
+    #[test]
+    fn attach_on_exited_container_buffers_early_stdin_and_rejects_stale_run() {
+        let (engine, id, dir) = engine("restart-stdin");
+        let (_, _, gen0, _rx0) = engine.attach(&id).unwrap();
+        assert_eq!(gen0, 0);
+        // Simulate first run completing.
+        engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code: 0, oom: false });
+        // A stale attach from gen0 gets BrokenPipe and cannot leak into run 2.
+        let err = engine.input_for(&id, b"stale", Some(gen0)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "stale attach must not write into next run");
+        let err = engine.close_stdin_for(&id, Some(gen0)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "stale attach must not close next run stdin");
+        let err = engine.input(&id, b"unattached").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "unscoped input on exited container still fails");
+
+        // Fresh attach on the exited container (as `docker start -ai` does)
+        // buffers stdin + EOF at exit generation 1 until `take_early` drains them.
+        let (attached_id, _tty, gen1, _rx1) = engine.attach(&id).unwrap();
+        assert_eq!(attached_id, id);
+        assert_eq!(gen1, 1);
+        engine.input_for(&id, b"echo OK\n", Some(gen1)).unwrap();
+        engine.close_stdin_for(&id, Some(gen1)).unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            assert_eq!(c.early_input, b"echo OK\n");
+            assert!(c.early_close);
+            c.status = Status::Running;
+        }
+        assert_eq!(engine.take_early(&id, gen1), Early::Input(b"echo OK\n".to_vec()));
+        assert_eq!(engine.take_early(&id, gen1), Early::Live { close: true });
+
+        // Exiting again clears any unconsumed early input and rejects writes from gen1.
+        engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code: 0, oom: false });
+        let err = engine.input_for(&id, b"late", Some(gen1)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(engine.lock().containers[&id].early_input.is_empty());
+        assert!(!engine.lock().containers[&id].early_close);
+
+        // Streams larger than the 8 MiB early buffer apply backpressure until
+        // `take_early` drains them instead of breaking the pipe (`stdin-200mb`).
+        let (_, _, gen2, _rx2) = engine.attach(&id).unwrap();
+        let big = vec![b'x'; 8 * 1024 * 1024 + 64 * 1024];
+        let writer = std::thread::spawn({
+            let engine = engine.clone();
+            let id = id.clone();
+            move || {
+                engine.input_for(&id, &big, Some(gen2)).unwrap();
+                engine.close_stdin_for(&id, Some(gen2)).unwrap();
+            }
+        });
+        // Wait until the early buffer fills to the 8 MiB cap.
+        for _ in 0..200 {
+            if engine.lock().containers[&id].early_input.len() == 8 * 1024 * 1024 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(engine.lock().containers[&id].early_input.len(), 8 * 1024 * 1024);
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        let first = match engine.take_early(&id, gen2) {
+            Early::Input(v) => v.len(),
+            other => panic!("expected first drained chunk, got {other:?}"),
+        };
+        assert_eq!(first, 8 * 1024 * 1024);
+        writer.join().unwrap();
+        let second = match engine.take_early(&id, gen2) {
+            Early::Input(v) => v.len(),
+            other => panic!("expected tail chunk, got {other:?}"),
+        };
+        assert_eq!(second, 64 * 1024);
+        assert_eq!(engine.take_early(&id, gen2), Early::Live { close: true });
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An exec's output stream ends only once its exit code is recorded: on
+    /// its exit, and when the VM stops under it. docker-java inspects the exec
+    /// as soon as the stream closes and needs `ExitCode` then (Kiri-551).
+    #[test]
+    fn an_exec_has_its_exit_code_when_its_stream_ends() {
+        let (engine, id, dir) = engine("exec-exit");
+        let exec = |argv: &str| engine.exec_create(&id, ExecConfig { console_size: None, argv: vec![argv.into()], env: Vec::new(), cwd: "/".into(), user: String::new(), tty: false, stdin: false, privileged: false, internal: true, caps: None, report: false }).unwrap();
+        let attach = |exec_id: &str| {
+            let (tx, rx) = mpsc::channel();
+            let mut st = engine.lock();
+            let e = st.execs.get_mut(exec_id).unwrap();
+            e.running = true;
+            e.attached.push(tx);
+            rx
+        };
+        let state = |exec_id: &str| engine.with_exec(exec_id, |e| (e.running, e.exit_code)).unwrap();
+        let (exited, lost, never) = (exec("exited"), exec("lost"), exec("never"));
+        assert_eq!(state(&never), (false, None), "an exec not started has no exit code, as in Docker");
+        let rx = attach(&exited);
+        engine.on_event(LinkId::AGENT, Event::Exited { id: &exited, code: 3, oom: false });
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "its stream ended");
+        assert_eq!(state(&exited), (false, Some(3)));
+        let rx = attach(&lost);
+        engine.on_event(LinkId::AGENT, Event::Lost);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "its stream ended with the VM");
+        assert_eq!(state(&lost), (false, Some(255)));
+        assert_eq!(state(&exited), (false, Some(3)), "a finished exec keeps its own code");
+        assert!(matches!(engine.with_exec(&never, |_| ()), Err(Error::NotFound(_))), "an unstarted exec goes away when its container stops");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A container removed while a call waited for its start (a `--rm` one
+    /// whose start failed, or that exited before the start returned) is
+    /// not found by that call. It must not abort the daemon.
+    #[test]
+    fn a_container_removed_while_a_call_waited_for_its_start_is_not_found() {
+        for what in ["pause", "update", "connect", "disconnect"] {
+            let (engine, id, dir) = engine(&format!("removed-{what}"));
+            let guard = shut(&engine, &id);
+            let calling = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || match what {
+                    "pause" => engine.pause(&id, true),
+                    "update" => engine.update(&id, Limits::default(), None),
+                    "connect" => engine.connect("bridge", &id, Vec::new(), String::new(), String::new(), String::new(), 0),
+                    _ => engine.disconnect("bridge", &id),
+                })
+            };
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!calling.is_finished(), "{what} went ahead during a start");
+            engine.lock().containers.remove(&id);
+            drop(guard);
+            let r = calling.join().unwrap_or_else(|_| panic!("{what} panicked"));
+            assert!(matches!(r, Err(Error::NotFound(_))), "{what}: {r:?}");
+            drop(engine);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn failed_guest_update_preserves_container_limits_and_persisted_state() {
+        let (engine, id, dir) = engine("update-guest-fail");
+        let orig_limits = Limits {
+            cpu_quota: 30_000,
+            cpu_period: 60_000,
+            ..Default::default()
+        };
+        let orig_restart = RestartPolicy { name: "no".into(), max_retries: 0 };
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Exited;
+            c.spec.limits = orig_limits.clone();
+            c.spec.restart = orig_restart.clone();
+        }
+        engine.save();
+        let saved_bytes = std::fs::read(dir.join("containers.json")).unwrap();
+        engine.set_status(&id, Status::Running);
+        let (_, events) = engine.subscribe();
+
+        let new_limits = Limits {
+            nano_cpus: 1_000_000_000,
+            ..Default::default()
+        };
+        let new_restart = RestartPolicy { name: "always".into(), max_retries: 0 };
+
+        // `engine` is running without a VM (`stopped == true`), so `vm()?.update(...)` fails.
+        let err = engine.update(&id, new_limits.clone(), Some(new_restart.clone())).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "expected Io error from failed guest update, got {err:?}");
+        assert_eq!(engine.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (orig_limits.clone(), orig_restart.clone()));
+        assert!(events.try_iter().all(|e| e["Action"] != "update"), "failed update must not emit an update event");
+
+        // `containers.json` on disk is byte-for-byte untouched and reloads with the original limits.
+        assert_eq!(std::fs::read(dir.join("containers.json")).unwrap(), saved_bytes);
+        let reloaded = boot_without_vm(&dir);
+        assert_eq!(reloaded.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (orig_limits, orig_restart));
+        drop(reloaded);
+
+        // Once stopped, `update` needs no guest call and persists cleanly.
+        engine.set_status(&id, Status::Exited);
+        engine.update(&id, new_limits.clone(), Some(new_restart.clone())).unwrap();
+        let reloaded = boot_without_vm(&dir);
+        assert_eq!(reloaded.with(&id, |c| (c.spec.limits.clone(), c.spec.restart.clone())).unwrap(), (new_limits, new_restart));
+        drop(reloaded);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `docker rm -f` of a running `--rm` container: its exit, reported while
+    /// the rm waits for the kill, removes it and notes its code. The rm must
+    /// not note a second one (0, with no container left to read), or a
+    /// `docker run --rm` waiting on it exits 0, not 137. A code the container
+    /// exited with by itself as the kill landed (3) is kept the same way; a
+    /// container without `--rm` is removed by the rm, with its code.
+    #[test]
+    fn a_force_remove_keeps_the_exit_code_of_a_container_that_removed_itself() {
+        for (auto_remove, code) in [(true, 137), (true, 3), (false, 137)] {
+            let (engine, id, dir) = engine(&format!("rm-code-{auto_remove}-{code}"));
+            engine.lock().containers.get_mut(&id).unwrap().spec.auto_remove = auto_remove;
+            let waiters: Vec<_> = ["removed", "next-exit", "not-running"]
+                .into_iter()
+                .map(|cond| {
+                    let (engine, id) = (engine.clone(), id.clone());
+                    (cond, std::thread::spawn(move || engine.wait(&id, cond)))
+                })
+                .collect();
+            let removing = {
+                let (engine, id) = (engine.clone(), id.clone());
+                std::thread::spawn(move || engine.remove(&id, true, false))
+            };
+            // The rm now waits for the exit of what it killed.
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!removing.is_finished(), "the rm did not wait for the exit");
+            engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code, oom: false });
+            let r = removing.join().unwrap();
+            assert!(r.is_ok(), "rm -f: {r:?}");
+            let notes: Vec<i32> = engine.lock().removed.iter().filter(|(r, _)| *r == id).map(|(_, c)| *c).collect();
+            assert_eq!(notes, [code], "--rm {auto_remove}: one removal, with its real exit code");
+            for (cond, w) in waiters {
+                assert_eq!(w.join().unwrap().unwrap(), code, "wait {cond}, --rm {auto_remove}");
+            }
+            drop(engine);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A second container made with a volume (named or anonymous) that a
+    /// start under way also uses waits for that start before it reaches the
+    /// guest; one sharing no volume, or only a bind or tmpfs mount, does not.
+    #[test]
+    fn a_start_sharing_a_volume_waits_for_the_earlier_one() {
+        let (engine, first, dir) = engine("shared-volume");
+        let spec = |v: serde_json::Value| -> Spec {
+            let mut s = engine.lock().containers[&first].spec.clone();
+            s.volumes = v["named"].as_array().into_iter().flatten().map(|x| x.as_str().unwrap().to_owned()).collect();
+            s.anon_volumes = v["anon"].as_array().into_iter().flatten().map(|x| x.as_str().unwrap().to_owned()).collect();
+            s.mount_info = v["info"].as_array().cloned().unwrap_or_default();
+            s
+        };
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&first).unwrap();
+            c.spec.volumes = vec!["data".into()];
+            c.spec.anon_volumes = vec!["anon1".into()];
+        }
+        let guard = shut(&engine, &first);
+        let gates = |spec: &Spec| shared_volume_gates(&engine.lock(), "other", spec);
+        // Named, anonymous and `--mount` volumes are all found.
+        for s in [spec(serde_json::json!({"anon": ["anon1"]})), spec(serde_json::json!({"info": [{"Type": "volume", "Name": "data"}]}))] {
+            assert_eq!(gates(&s).len(), 1);
+        }
+        let found = gates(&spec(serde_json::json!({"named": ["data"]})));
+        assert_eq!(found.len(), 1);
+        let waiting = {
+            let g = found[0].clone();
+            std::thread::spawn(move || g.wait())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiting.is_finished(), "a start sharing a volume goes ahead during the fill");
+        drop(guard);
+        waiting.join().unwrap();
+        let guard = shut(&engine, &first);
+        // No volume shared: nothing to wait for.
+        assert!(gates(&spec(serde_json::json!({"named": ["other"]}))).is_empty());
+        assert!(gates(&spec(serde_json::json!({}))).is_empty());
+        // A bind or tmpfs mount is not a volume, even at the same place.
+        assert!(gates(&spec(serde_json::json!({"info": [{"Type": "bind", "Name": "data", "Source": "data"}, {"Type": "tmpfs", "Destination": "/data"}]}))).is_empty());
+        // The container itself is not collected, and an open gate is not.
+        let own = spec(serde_json::json!({"named": ["data"]}));
+        assert!(shared_volume_gates(&engine.lock(), &first, &own).is_empty());
+        drop(guard);
+        assert!(gates(&spec(serde_json::json!({"named": ["data"]}))).is_empty());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What `start_on_vm` does under the engine lock for container `id`:
+    /// begin its start, then collect the shut gates of others sharing a volume.
+    fn begin(engine: &Engine, id: &str) -> (StartGuard, Vec<Arc<StartGate>>) {
+        let mut st = engine.lock();
+        let guard = st.containers.get_mut(id).unwrap().begin_start();
+        let spec = st.containers[id].spec.clone();
+        let earlier = shared_volume_gates(&st, id, &spec);
+        (guard, earlier)
+    }
+
+    /// C fills v1 for a long time; B uses v2; A uses both.
+    fn three(name: &str) -> (Arc<Engine>, [String; 3], PathBuf) {
+        let (engine, c, dir) = engine(name);
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        let base = engine.lock().containers[&c].spec.clone();
+        let with = |vols: &[&str]| {
+            let mut s = base.clone();
+            s.volumes = vols.iter().map(|v| (*v).to_owned()).collect();
+            s
+        };
+        engine.lock().containers.get_mut(&c).unwrap().spec = with(&["v1"]);
+        let b = engine.create(Some(format!("{name}-b")), with(&["v2"]), &image).unwrap();
+        let a = engine.create(Some(format!("{name}-a")), with(&["v1", "v2"]), &image).unwrap();
+        (engine, [c, b, a], dir)
+    }
+
+    /// A waits for C's fill and for B's first start; B's first start ends
+    /// and B starts again (restart policy, `docker restart`) while A still
+    /// waits: B's second start waits for A, which began before it. Each
+    /// start has a gate of its own, so A is not held by B's second start,
+    /// and both end once C's fill is done. Waits are bounded: a hang shows
+    /// as a failed assertion, not a stuck test.
+    #[test]
+    fn a_restarted_container_and_one_waiting_for_it_do_not_wait_for_each_other() {
+        let (engine, [c, b, a], dir) = three("restart-cycle");
+        let (guard_c, earlier_c) = begin(&engine, &c);
+        assert!(earlier_c.is_empty());
+        let (guard_b1, earlier_b1) = begin(&engine, &b);
+        assert!(earlier_b1.is_empty(), "B shares nothing with C");
+        let gate_c = engine.lock().containers[&c].start_gate.clone();
+        let (guard_a, mut earlier_a) = begin(&engine, &a);
+        assert_eq!(earlier_a.len(), 2, "A waits for C and for B");
+        // The map's order is arbitrary: C's first, as in the hang.
+        earlier_a.sort_by_key(|g| !Arc::ptr_eq(g, &gate_c));
+        let start_a = std::thread::spawn(move || {
+            for g in &earlier_a {
+                g.wait();
+            }
+            drop(guard_a);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        drop(guard_b1);
+        let (guard_b2, earlier_b2) = begin(&engine, &b);
+        assert_eq!(earlier_b2.len(), 1, "B's second start waits for A, which began before it");
+        let start_b2 = std::thread::spawn(move || {
+            for g in &earlier_b2 {
+                g.wait();
+            }
+            drop(guard_b2);
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        drop(guard_c);
+        let t0 = std::time::Instant::now();
+        while !(start_a.is_finished() && start_b2.is_finished()) && t0.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (a_done, b_done) = (start_a.is_finished(), start_b2.is_finished());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(a_done && b_done, "after C's fill ended: A's start finished: {a_done}, B's second start finished: {b_done}");
+    }
+
+    /// A gate opened by an older start stays open when the container starts
+    /// again: waiters that took it are not held by the new start.
+    #[test]
+    fn a_new_start_does_not_shut_the_gate_an_older_start_opened() {
+        let (engine, id, dir) = engine("own-gate");
+        let guard = shut(&engine, &id);
+        let old = engine.lock().containers[&id].start_gate.clone();
+        drop(guard);
+        let guard = shut(&engine, &id);
+        assert!(!old.is_shut() && engine.lock().containers[&id].start_gate.is_shut());
+        drop(guard);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a start that waited reads as Asagiri halting: stopped or
+    /// parking. Whether it then refuses (Asagiri began to stop meanwhile, or
+    /// the VM went; not when it was stopping already at the claim) is proved
+    /// for every input by proofs/asagiri-engine-refuse-after-wait.rs.
+    #[test]
+    fn a_waited_start_reads_halting_from_stopped_and_parking() {
+        let (engine, _id, dir) = engine("halting");
+        engine.stopped.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!engine.halting());
+        engine.parking.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(engine.halting());
+        engine.parking.store(false, std::sync::atomic::Ordering::SeqCst);
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(engine.halting());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A start by the restart policy that waited and is refused because Asagiri
+    /// began to stop stays pending, so Stop's hold keeps it and Start
+    /// brings it back; a user start is not made pending; nothing is refused
+    /// when Asagiri was stopping at the claim, or is not stopping.
+    #[test]
+    fn a_refused_policy_start_stays_pending_for_stop_to_hold() {
+        let (engine, id, dir) = engine("refused");
+        let spec = {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.spec.restart.name = "always".into();
+            c.spec.clone()
+        };
+        // As after the claim: Running, pending taken, gate shut.
+        let claimed = |engine: &Engine, pending: bool| {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.restart_pending = pending;
+        };
+        let holds = |engine: &Engine| {
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            (c.status == Status::Running || c.restart_pending) && comes_back(c)
+        };
+        // (1) Asagiri began to stop during the wait (the engine's stopped flag is set).
+        for reason in [Start::Restart, Start::DaemonRestart, Start::Held] {
+            claimed(&engine, false);
+            let guard = shut(&engine, &id);
+            let e = engine.refuse_waited_start(&id, &spec, reason, false, || false);
+            drop(guard);
+            assert!(matches!(&e, Some(Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock), "refused");
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            assert!(c.status != Status::Running && c.restart_pending, "still pending, not running");
+            drop(st);
+            assert!(holds(&engine), "Stop holds it");
+        }
+        // (2) A user start is not made pending.
+        claimed(&engine, false);
+        assert!(engine.refuse_waited_start(&id, &spec, Start::User, false, || false).is_some());
+        assert!(!engine.lock().containers[&id].restart_pending);
+        // The VM gone: not put back (recovery's own path).
+        claimed(&engine, false);
+        assert!(engine.refuse_waited_start(&id, &spec, Start::Restart, false, || true).is_some());
+        assert!(!engine.lock().containers[&id].restart_pending);
+        // (3) Stopping at the claim: as it was. Not stopping: not refused.
+        claimed(&engine, false);
+        assert!(engine.refuse_waited_start(&id, &spec, Start::Restart, true, || false).is_none());
+        assert!(engine.lock().containers[&id].status == Status::Running);
+        engine.stopped.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(engine.refuse_waited_start(&id, &spec, Start::Restart, false, || false).is_none());
+        assert!(engine.lock().containers[&id].status == Status::Running);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod leave_first_network_tests {
+    use super::*;
+    use super::super::network::{parse_ipam, Settings};
+
+    /// An engine that never boots a VM, with one created (not running)
+    /// container on the default bridge, and user networks `names`
+    /// (`internal` ones as such), each on its own /24.
+    fn engine(name: &str, nets: &[(&str, bool)]) -> (Arc<Engine>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("asagiri-leave-first-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        engine.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        for (i, (net, internal)) in nets.iter().enumerate() {
+            let ipam = parse_ipam(&serde_json::json!({"Config": [{"Subnet": format!("10.98.{i}.0/24")}]})).unwrap();
+            engine.lock_networks().create(net, Settings { ipam, internal: *internal, ..Default::default() }).unwrap();
+        }
+        let image = Image { mirror: None,
+            name: "test:local".into(), digest: "sha256:test".into(), index_digest: None, local_tag: true, config_digest: "sha256:test".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "30"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "bridge", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        })).unwrap();
+        let id = engine.create(Some("probe".into()), spec, &image).unwrap();
+        (engine, id, dir)
+    }
+
+    fn spec(engine: &Engine, id: &str) -> Spec {
+        engine.lock().containers[id].spec.clone()
+    }
+
+    fn connect(engine: &Engine, net: &str, id: &str, aliases: &[&str], ip: &str) {
+        engine.connect(net, id, aliases.iter().map(|a| (*a).to_owned()).collect(), ip.into(), String::new(), String::new(), 0).unwrap();
+    }
+
+    fn done(engine: Arc<Engine>, dir: PathBuf) {
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The names a rename puts in the guest: the container's own, its
+    /// aliases on each network and its short ID (`endpoint_names`), and
+    /// nothing for a stopped container or the default bridge.
+    #[test]
+    fn a_rename_names_each_network_with_its_aliases_and_address_kind() {
+        let (engine, id, dir) = engine("rename", &[("front", false), ("back6", false)]);
+        connect(&engine, "front", &id, &["web"], "");
+        connect(&engine, "back6", &id, &["api"], "");
+        // Stopped: nothing to tell the guest.
+        engine.rename(&id, "first").unwrap();
+        assert!(engine.dns_names_after_rename(&id).is_empty());
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.pid = 4242;
+            c.status = Status::Running;
+            c.ip = None;
+            c.extra_ips = vec![("front".to_owned(), [10, 98, 0, 5]), ("back6".to_owned(), [10, 98, 1, 5])];
+            c.extra_ip6s = vec![("back6".to_owned(), [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])];
+        }
+        engine.lock_networks().find_mut("back6").unwrap().no_ipv4 = true;
+        engine.rename(&id, "second").unwrap();
+        let mut sent = engine.dns_names_after_rename(&id);
+        sent.sort_by(|a, b| a.0.cmp(&b.0));
+        let short = engine.lock().containers[&id].short_id().to_owned();
+        let bridge_of = |n: &str| engine.lock_networks().find(n).unwrap().bridge.clone();
+        assert_eq!(sent.len(), 2);
+        let front = sent.iter().find(|u| u.0 == bridge_of("front")).unwrap();
+        assert_eq!((front.1, front.2.clone()), ([10, 98, 0, 5], vec!["second".to_owned(), "web".to_owned(), short.clone()]));
+        let back = sent.iter().find(|u| u.0 == bridge_of("back6")).unwrap();
+        assert_eq!((back.1, back.2.clone()), ([10, 98, 1, 5], vec!["second".to_owned(), "api".to_owned(), short]));
+        done(engine, dir);
+    }
+
+    /// On its first network a rename names the container as its start did:
+    /// its name, aliases, short ID and hostname (`endpoint_names`). The
+    /// default bridge has no embedded DNS and gets nothing.
+    #[test]
+    fn a_rename_names_the_first_network_with_aliases_and_hostname() {
+        let (engine, id, dir) = engine("rename-first", &[("front", false)]);
+        let short = engine.lock().containers[&id].short_id().to_owned();
+        let bridge = engine.lock_networks().find("front").unwrap().bridge.clone();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.pid = 4242;
+            c.status = Status::Running;
+            c.ip = Some([10, 98, 0, 7]);
+            c.spec.network_mode = "front".into();
+            c.spec.aliases = vec!["db".into()];
+        }
+        engine.rename(&id, "first").unwrap();
+        assert_eq!(engine.dns_names_after_rename(&id), [(bridge.clone(), [10, 98, 0, 7], vec!["first".to_owned(), "db".to_owned(), short.clone()])]);
+        engine.lock().containers.get_mut(&id).unwrap().spec.hostname = "box".into();
+        engine.rename(&id, "second").unwrap();
+        assert_eq!(engine.dns_names_after_rename(&id), [(bridge, [10, 98, 0, 7], vec!["second".to_owned(), "db".to_owned(), short, "box".to_owned()])]);
+        engine.lock().containers.get_mut(&id).unwrap().spec.network_mode = "bridge".into();
+        assert!(engine.dns_names_after_rename(&id).is_empty(), "nothing for the default bridge");
+        done(engine, dir);
+    }
+
+    /// A rename waits for the container's lifecycle lock, which a start holds
+    /// from reading the name until its pid is set (and a stop, kill or
+    /// remove holds too): a start never registers the name a rename replaced.
+    #[test]
+    fn a_rename_waits_for_a_start_or_stop_under_way() {
+        let (engine, id, dir) = engine("order-life", &[]);
+        let lifecycle = engine.lifecycle(&id).unwrap();
+        let held = lifecycle.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (e2, id2) = (engine.clone(), id.clone());
+        let t = std::thread::spawn(move || {
+            e2.rename(&id2, "later").unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "renamed while a start held the lifecycle");
+        assert_eq!(engine.lock().containers[&id].name, "probe");
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(5)).expect("renamed once the start was done");
+        t.join().unwrap();
+        assert_eq!(engine.lock().containers[&id].name, "later");
+        done(engine, dir);
+    }
+
+    /// A rename waits for a change of the same container's guest names under
+    /// way (a network joined or left), and for a start: it is never told to
+    /// the guest in the middle of one, or over it.
+    #[test]
+    fn a_rename_waits_for_the_names_change_under_way() {
+        let (engine, id, dir) = engine("order", &[]);
+        let sync = engine.names_sync(&id).unwrap();
+        let held = sync.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (e2, id2) = (engine.clone(), id.clone());
+        let t = std::thread::spawn(move || {
+            e2.rename(&id2, "later").unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "renamed while a names change held the order");
+        assert_eq!(engine.lock().containers[&id].name, "probe");
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(5)).expect("renamed once the change was done");
+        t.join().unwrap();
+        assert_eq!(engine.lock().containers[&id].name, "later");
+        done(engine, dir);
+    }
+
+    /// A rename to a name Docker's rule refuses is a bad request. The rule
+    /// itself is proved for every string
+    /// (proofs/asagiri-engine-valid-container-name.rs).
+    #[test]
+    fn a_rename_to_a_name_starting_with_an_underscore_is_refused() {
+        let (engine, id, dir) = engine("badname", &[]);
+        assert!(matches!(engine.rename(&id, "_x"), Err(Error::BadRequest(_))));
+        done(engine, dir);
+    }
+
+    /// The .NET Aspire sequence: created on bridge, connected to a session
+    /// network, disconnected from bridge. The session network becomes its
+    /// first, with its own aliases, and the record on disk agrees.
+    #[test]
+    fn leaving_the_first_network_makes_the_other_one_first() {
+        let (engine, id, dir) = engine("one", &[("probe-net", false)]);
+        connect(&engine, "probe-net", &id, &["web"], "");
+        let (_, events) = engine.subscribe();
+        engine.disconnect("bridge", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "probe-net");
+        assert_eq!(s.aliases, ["web"]);
+        assert!(s.extra_networks.is_empty(), "{:?}", s.extra_networks);
+        assert!(!s.network_detached);
+        let sent: Vec<_> = events.try_iter().filter(|e| e["Type"] == "network").map(|e| (e["Action"].as_str().unwrap().to_owned(), e["Actor"]["Attributes"]["name"].as_str().unwrap().to_owned())).collect();
+        assert_eq!(sent, [("disconnect".to_owned(), "bridge".to_owned())]);
+        let saved: Vec<Saved> = serde_json::from_slice(&std::fs::read(&engine.records).unwrap()).unwrap();
+        assert_eq!(saved.iter().find(|c| c.id == id).unwrap().spec.network_mode, "probe-net");
+        // It is no longer on bridge.
+        assert!(matches!(engine.disconnect("bridge", &id), Err(Error::NotFound(_))));
+        done(engine, dir);
+    }
+
+    /// With two others, the next first is the one Docker gives the default
+    /// route to: one that reaches outside before an internal one, then by
+    /// name, whatever the order they were connected in. The other stays an
+    /// extra network with its settings.
+    #[test]
+    fn with_two_others_the_first_by_name_that_reaches_outside_takes_its_place() {
+        let (engine, id, dir) = engine("two", &[("zeta", false), ("alpha", true), ("beta", false)]);
+        connect(&engine, "zeta", &id, &["z"], "10.98.0.7");
+        connect(&engine, "alpha", &id, &["a"], "");
+        connect(&engine, "beta", &id, &["b"], "10.98.2.9");
+        engine.disconnect("bridge", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "beta", "alpha is internal; beta comes before zeta");
+        assert_eq!((s.aliases.as_slice(), s.ipv4_address.as_str()), (&["b".to_owned()][..], "10.98.2.9"));
+        assert_eq!(s.extra_networks.iter().map(|x| (x.name.as_str(), x.ipv4_address.as_str())).collect::<Vec<_>>(), [("zeta", "10.98.0.7"), ("alpha", "")]);
+        // Leaving that one too: zeta reaches outside, alpha does not.
+        engine.disconnect("beta", &id).unwrap();
+        assert_eq!(spec(&engine, &id).network_mode, "zeta");
+        engine.disconnect("zeta", &id).unwrap();
+        assert_eq!(spec(&engine, &id).network_mode, "alpha", "an internal network when it is the only one left");
+        done(engine, dir);
+    }
+
+    /// Leaving the only network leaves none, as `--network none`: inspect
+    /// shows no networks, a start gives it no network, and it can be
+    /// connected again, to what then becomes its first network.
+    #[test]
+    fn leaving_the_only_network_leaves_none_and_it_can_join_again() {
+        let (engine, id, dir) = engine("only", &[("probe-net", false)]);
+        engine.disconnect("bridge", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "none");
+        assert!(s.network_detached && s.extra_networks.is_empty());
+        assert!(matches!(engine.disconnect("bridge", &id), Err(Error::NotFound(_))));
+        assert!(matches!(engine.disconnect("none", &id), Err(Error::NotFound(_))), "it is on no network, not on none");
+        connect(&engine, "probe-net", &id, &["web"], "10.98.0.5");
+        let s = spec(&engine, &id);
+        assert_eq!((s.network_mode.as_str(), s.ipv4_address.as_str(), s.aliases.as_slice()), ("probe-net", "10.98.0.5", &["web".to_owned()][..]));
+        assert!(!s.network_detached && s.extra_networks.is_empty());
+        // And back on the bridge it left, as an extra network.
+        connect(&engine, "bridge", &id, &[], "");
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "probe-net");
+        assert_eq!(s.extra_networks.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["bridge"]);
+        done(engine, dir);
+    }
+
+    /// Connecting a container that is not running to a network it is already
+    /// on succeeds and changes nothing, as with Docker: Testcontainers does
+    /// so for its `exposeHostPorts`. A running or paused one is still refused.
+    #[test]
+    fn connecting_a_stopped_container_to_its_network_again_changes_nothing() {
+        let (engine, id, dir) = engine("connect-stopped-again", &[("probe-net", false)]);
+        connect(&engine, "probe-net", &id, &["web"], "10.98.0.10");
+        let again_bridge = || engine.connect("bridge", &id, Vec::new(), String::new(), String::new(), String::new(), 0);
+        let again_custom = || engine.connect("probe-net", &id, vec!["other".into()], "10.98.0.20".into(), String::new(), String::new(), 0);
+        let (_, events) = engine.subscribe();
+        for status in [Status::Created, Status::Exited] {
+            engine.lock().containers.get_mut(&id).unwrap().status = status;
+            again_bridge().unwrap();
+            again_custom().unwrap();
+            let s = spec(&engine, &id);
+            assert_eq!(s.network_mode, "bridge");
+            assert!(s.aliases.is_empty(), "{:?}", s.aliases);
+            assert_eq!(
+                s.extra_networks
+                    .iter()
+                    .map(|x| (x.name.as_str(), x.aliases.as_slice(), x.ipv4_address.as_str()))
+                    .collect::<Vec<_>>(),
+                [("probe-net", &["web".to_owned()][..], "10.98.0.10")]
+            );
+        }
+        assert_eq!(events.try_iter().filter(|e| e["Type"] == "network").count(), 0);
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        assert!(matches!(again_bridge(), Err(Error::Conflict(_))));
+        assert!(matches!(again_custom(), Err(Error::Conflict(_))));
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        assert!(matches!(again_custom(), Err(Error::Conflict(_))));
+        engine.lock().containers.get_mut(&id).unwrap().paused = false;
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Exited;
+        done(engine, dir);
+    }
+
+    /// `--network none` refuses connecting another network while still on
+    /// `none`, allows `docker network disconnect none` (removing `none` so it
+    /// can join `bridge`, a custom network, or `none` again), and `--network
+    /// host` still refuses both disconnect and connect (#1084).
+    #[test]
+    fn a_none_container_can_disconnect_from_none_and_join_a_network() {
+        let (engine, id, dir) = engine("none", &[("probe-net", false)]);
+        // While on bridge, connecting `none` is refused.
+        assert!(matches!(engine.connect("none", &id, Vec::new(), String::new(), String::new(), String::new(), 0), Err(Error::BadRequest(_))));
+        // `--network host` still cannot be disconnected or connected.
+        engine.lock().containers.get_mut(&id).unwrap().spec.network_mode = "host".into();
+        assert!(matches!(engine.disconnect("host", &id), Err(Error::BadRequest(_))));
+        assert!(matches!(engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new(), 0), Err(Error::BadRequest(_))));
+
+        // `--network none`: cannot connect while on `none`, can disconnect `none`.
+        engine.lock().containers.get_mut(&id).unwrap().spec.network_mode = "none".into();
+        assert!(matches!(engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new(), 0), Err(Error::BadRequest(_))));
+        assert!(matches!(engine.connect("bridge", &id, Vec::new(), String::new(), String::new(), String::new(), 0), Err(Error::BadRequest(_))));
+        // It is on `none` already: nothing to do, as with Docker.
+        engine.connect("none", &id, Vec::new(), String::new(), String::new(), String::new(), 0).unwrap();
+
+        engine.disconnect("none", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "none");
+        assert!(s.network_detached);
+        // Disconnecting `none` a second time fails with NotFound.
+        assert!(matches!(engine.disconnect("none", &id), Err(Error::NotFound(_))));
+
+        // With 0 networks attached, `connect none` re-attaches `none` (and blocks other connects again),
+        // unless a static IP/MAC is requested on `none`.
+        assert!(matches!(engine.connect("none", &id, Vec::new(), "10.98.0.5".into(), String::new(), String::new(), 0), Err(Error::BadRequest(_))));
+        engine.connect("none", &id, Vec::new(), String::new(), String::new(), String::new(), 0).unwrap();
+        assert!(!spec(&engine, &id).network_detached);
+        assert!(matches!(engine.connect("probe-net", &id, Vec::new(), String::new(), String::new(), String::new(), 0), Err(Error::BadRequest(_))));
+
+        // Disconnect `none` again (including when running) and connect a custom network + bridge.
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        engine.disconnect("none", &id).unwrap();
+        assert!(spec(&engine, &id).network_detached);
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Created;
+        connect(&engine, "probe-net", &id, &["app"], "10.98.0.9");
+        let s = spec(&engine, &id);
+        assert_eq!((s.network_mode.as_str(), s.ipv4_address.as_str(), s.aliases.as_slice()), ("probe-net", "10.98.0.9", &["app".to_owned()][..]));
+        assert!(!s.network_detached && s.extra_networks.is_empty());
+        connect(&engine, "bridge", &id, &[], "");
+        assert_eq!(spec(&engine, &id).extra_networks.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["bridge"]);
+        done(engine, dir);
+    }
+
+    #[test]
+    fn ipc_container_requires_a_running_shareable_donor() {
+        let (engine, donor, dir) = engine("ipc-donor", &[]);
+        let image = asagiri_image::Image {
+            mirror: None,
+            name: "test:1".into(),
+            digest: "sha256:0123".into(),
+            index_digest: None,
+            config_digest: "sha256:0123".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            local_tag: false,
+            config: Default::default(),
+        };
+        let child_spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:1", "image_id": "sha256:0123", "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        }))
+        .unwrap();
+        let child = engine.create(Some("ipc-child".into()), child_spec, &image).unwrap();
+
+        // Joining own IPC is refused.
+        assert!(matches!(engine.ipc_container(&child, &child), Err(Error::BadRequest(m)) if m == "cannot join own IPC"));
+        // Stopped donor is a 409 Conflict.
+        assert!(matches!(engine.ipc_container(&child, &donor), Err(Error::Conflict(m)) if m.starts_with("cannot join IPC of a non running container:")));
+        // Running private donor is refused with Docker's shareable hint.
+        engine.lock().containers.get_mut(&donor).unwrap().status = Status::Running;
+        assert!(matches!(engine.ipc_container(&child, &donor), Err(Error::BadRequest(m)) if m.contains("non-shareable IPC")));
+        // Running shareable donor resolves to its full ID by name or short ID.
+        engine.lock().containers.get_mut(&donor).unwrap().spec.host_opts = serde_json::json!({"IpcMode": "shareable"});
+        assert_eq!(engine.ipc_container(&child, "probe").unwrap(), donor);
+        assert_eq!(engine.ipc_container(&child, &donor[..12]).unwrap(), donor);
+        done(engine, dir);
+    }
+
+    /// A fixed `--ip`, `--ip6` and `--mac-address` belong to the network
+    /// they were given for: none of them follows the container to the
+    /// next one, the address is no longer kept free for it, and an address
+    /// a run left behind goes back to the pool, so the network can go.
+    #[test]
+    fn a_fixed_address_on_the_left_network_is_released_and_not_carried_over() {
+        let (engine, id, dir) = engine("fixed", &[("left", false), ("kept", false)]);
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.spec.network_mode = "left".into();
+            c.spec.ipv4_address = "10.98.0.50".into();
+            c.spec.ipv6_address = "fd00::50".into();
+            c.spec.mac_address = "02:42:0a:62:00:32".into();
+            c.spec.aliases = vec!["old".into()];
+            // As if a run had not handed it back.
+            c.ip = Some([10, 98, 0, 50]);
+        }
+        engine.lock_networks().reserve("left", [10, 98, 0, 50]).unwrap();
+        assert_eq!(engine.wanted_addresses("left"), [[10, 98, 0, 50]]);
+        connect(&engine, "kept", &id, &[], "");
+        engine.disconnect("left", &id).unwrap();
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "kept");
+        assert_eq!((s.ipv4_address.as_str(), s.ipv6_address.as_str(), s.mac_address.as_str()), ("", "", ""));
+        assert!(s.aliases.is_empty());
+        assert!(engine.wanted_addresses("left").is_empty());
+        assert!(engine.wanted_addresses("kept").is_empty());
+        assert_eq!(engine.lock().containers[&id].ip, None);
+        engine.lock_networks().reserve("left", [10, 98, 0, 50]).expect("the address went back to the pool");
+        engine.lock_networks().release("left", [10, 98, 0, 50]);
+        engine.lock_networks().remove("left").expect("the left network can be removed");
+        done(engine, dir);
+    }
+
+    /// Reconnecting to the network it left puts it back as an extra
+    /// network: the one that took its place stays first.
+    #[test]
+    fn reconnecting_to_the_left_network() {
+        let (engine, id, dir) = engine("again", &[("probe-net", false)]);
+        connect(&engine, "probe-net", &id, &[], "");
+        engine.disconnect("bridge", &id).unwrap();
+        connect(&engine, "bridge", &id, &[], "");
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "probe-net");
+        assert_eq!(s.extra_networks.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["bridge"]);
+        // Again, while it is not running: nothing to do, as with Docker.
+        connect(&engine, "bridge", &id, &[], "");
+        assert_eq!(spec(&engine, &id).extra_networks.len(), 1);
+        done(engine, dir);
+    }
+
+    /// A running container leaves its first network only through the
+    /// guest (Asagiri detaches the live bridge endpoint): one with no live
+    /// address there is refused and nothing changes.
+    #[test]
+    fn a_running_container_without_a_live_address_is_refused() {
+        let (engine, id, dir) = engine("running", &[("probe-net", false)]);
+        connect(&engine, "probe-net", &id, &[], "");
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        let r = engine.disconnect("bridge", &id);
+        assert!(matches!(&r, Err(Error::Conflict(_))), "{r:?}");
+        let s = spec(&engine, &id);
+        assert_eq!(s.network_mode, "bridge");
+        assert_eq!(s.extra_networks.len(), 1);
+        done(engine, dir);
+    }
+
+    #[test]
+    fn rebind_bindings_preserves_ephemeral_host_ports() {
+        let bindings = vec![
+            super::super::ports::Binding { container_port: 80, proto: "tcp".into(), host_ip: String::new(), host_port: 0 },
+            super::super::ports::Binding { container_port: 443, proto: "tcp".into(), host_ip: "127.0.0.1".into(), host_port: 8443 },
+        ];
+        let bound = vec![
+            (bindings[0].clone(), "0.0.0.0".into(), 49152),
+            (bindings[0].clone(), "::".into(), 49152),
+            (bindings[1].clone(), "127.0.0.1".into(), 8443),
+        ];
+        let rebound = super::rebind_bindings(&bindings, &bound);
+        assert_eq!(rebound.len(), 2);
+        assert_eq!(rebound[0].host_port, 49152);
+        assert_eq!(rebound[1].host_port, 8443);
+    }
+
+    #[test]
+    fn rebind_bindings_keeps_fixed_and_ephemeral_ports_across_repeat_moves() {
+        let dynamic = super::super::ports::Binding { container_port: 80, proto: "tcp".into(), host_ip: String::new(), host_port: 0 };
+        let fixed = super::super::ports::Binding { host_port: 8080, ..dynamic.clone() };
+        let spec = [fixed.clone(), dynamic.clone()];
+        let initial = [(fixed.clone(), "127.0.0.1".into(), 8080), (dynamic.clone(), "127.0.0.1".into(), 49152)];
+        let first = super::rebind_bindings(&spec, &initial);
+        assert_eq!(first[0], fixed);
+        assert_eq!(first[1].host_port, 49152);
+        assert_eq!(first[1].host_ip, "", "the network default still applies");
+
+        let mut promoted = [(first[0].clone(), "127.0.0.2".into(), 8080), (first[1].clone(), "127.0.0.2".into(), 49152)];
+        super::restore_binding_host_ports(&spec, &first, &mut promoted);
+        assert_eq!(promoted, [(fixed, String::from("127.0.0.2"), 8080), (dynamic, String::from("127.0.0.2"), 49152)]);
+        assert_eq!(super::rebind_bindings(&spec, &promoted), first);
+    }
+
+    #[test]
+    fn bridge_host_binding_is_read_only_when_a_binding_needs_it() {
+        let b = |ip: &str| super::super::ports::Binding { container_port: 80, proto: "tcp".into(), host_ip: ip.into(), host_port: 8080 };
+        let mut net: super::super::network::Network = serde_json::from_value(serde_json::json!({
+            "id": "x", "name": "lo", "driver": "bridge", "bridge": "asagiri1", "subnet": [10, 9, 0, 0], "prefix": 24, "gateway": [10, 9, 0, 1], "created_ns": 0,
+            "options": {super::super::network::HOST_BINDING_OPT: "127.0.0.1"}
+        }))
+        .unwrap();
+        let lo = Some("127.0.0.1".parse().unwrap());
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("")]), Ok(lo));
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("0.0.0.0")]), Ok(None));
+        assert_eq!(super::bridge_host_binding(None, &[b("")]), Ok(None));
+        net.options[super::super::network::HOST_BINDING_OPT] = "".into();
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("")]), Ok(None), "empty host_binding_ipv4 is unset");
+        net.options[super::super::network::HOST_BINDING_OPT] = "nope".into();
+        assert!(super::bridge_host_binding(Some(&net), &[b("")]).is_err());
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("10.0.0.1")]), Ok(None), "unused, so not in the way");
+        net.driver = "host".into();
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("")]), Ok(None));
+    }
+
+    // Which address host port forwards target, by network mode, platform,
+    // internal network and address: proved for every input by
+    // proofs/asagiri-engine-port-forward-target-for.rs.
+
+    /// Records saved before a container could leave all its networks load,
+    /// as on a network.
+    #[test]
+    fn old_records_load() {
+        let s: Spec = serde_json::from_value(serde_json::json!({
+            "image": "alpine", "image_id": "sha256:x", "entrypoint": [], "cmd": ["sh"], "env": [], "cwd": "", "user": "",
+            "auto_remove": false, "network_mode": "bridge", "labels": {},
+        }))
+        .unwrap();
+        assert!(!s.network_detached);
+    }
+}
+
+#[cfg(test)]
+mod internal_port_isolation_tests {
+    use super::*;
+    use super::super::network::{parse_ipam, Settings, HOST_BINDING_OPT};
+    use super::super::ports::{Binding, Forwards};
+    use std::net::{IpAddr, Ipv4Addr, TcpListener};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_image() -> Image {
+        Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            local_tag: false,
+            config: Default::default(),
+        }
+    }
+
+    fn setup_engine(
+        name: &str,
+        nets: &[(&str, bool, Option<&str>)],
+        primary_net: &str,
+        ports: Vec<Binding>,
+    ) -> (Arc<Engine>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("asagiri-internal-ports-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        for (i, (net_name, internal, host_bind)) in nets.iter().enumerate() {
+            let ipam = parse_ipam(&serde_json::json!({"Config": [{"Subnet": format!("10.97.{i}.0/24")}]})).unwrap();
+            let options = match host_bind {
+                Some(ip) => serde_json::json!({ HOST_BINDING_OPT: ip }),
+                None => serde_json::json!({}),
+            };
+            engine
+                .lock_networks()
+                .create(net_name, Settings { ipam, internal: *internal, options, ..Default::default() })
+                .unwrap();
+        }
+        let mut spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "30"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": primary_net, "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        }))
+        .unwrap();
+        spec.ports = ports;
+        let id = engine.create(Some("probe".into()), spec, &test_image()).unwrap();
+        (engine, id, dir)
+    }
+
+    fn http_binding(host_port: u16) -> Binding {
+        Binding { container_port: 80, proto: "tcp".into(), host_ip: String::new(), host_port }
+    }
+
+    #[test]
+    fn internal_only_endpoints_never_resolve_host_port_forwards() {
+        let (engine, id, dir) = setup_engine(
+            "resolve",
+            &[("int-a", true, None), ("open-b", false, Some("127.0.0.1")), ("open-c", false, None)],
+            "int-a",
+            vec![http_binding(8080)],
+        );
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some([10, 97, 0, 2]);
+        }
+        {
+            let st = engine.lock();
+            let nets = engine.lock_networks();
+            let c = &st.containers[&id];
+            let primary = nets.find("int-a");
+            assert!(resolve_forwarding_target(c, &nets, false).is_none());
+            assert!(resolve_forwarding_target(c, &nets, true).is_none());
+            assert!(prospective_forwarding_network(&c.spec, primary, &nets).is_none());
+        }
+
+        // Attaching open-b routes host forwarding onto open-b rather than primary int-a.
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.spec.extra_networks.push(ExtraNetwork { name: "open-b".into(), ..Default::default() });
+            c.extra_ips.push(("open-b".into(), [10, 97, 1, 2]));
+            c.extra_ifs.push(("open-b".into(), 1));
+        }
+        {
+            let st = engine.lock();
+            let nets = engine.lock_networks();
+            let c = &st.containers[&id];
+            let primary = nets.find("int-a");
+            let ft = resolve_forwarding_target(c, &nets, false).expect("open extra network publishes ports");
+            assert_eq!(ft.ip, [10, 97, 1, 2]);
+            assert_eq!(ft.net.as_ref().map(|n| n.name.as_str()), Some("open-b"));
+            assert_eq!(
+                prospective_forwarding_network(&c.spec, primary, &nets).as_ref().map(|n| n.name.as_str()),
+                Some("open-b")
+            );
+        }
+
+        // Open container still resolves normally on macOS & Linux.
+        let (open_eng, open_id, open_dir) = setup_engine("resolve-open", &[("open-only", false, None)], "open-only", vec![http_binding(8081)]);
+        {
+            let mut st = open_eng.lock();
+            let c = st.containers.get_mut(&open_id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some([10, 97, 0, 2]);
+            let nets = open_eng.lock_networks();
+            for linux in [false, true] {
+                let ft = resolve_forwarding_target(c, &nets, linux).unwrap();
+                assert_eq!(ft.ip, [10, 97, 0, 2]);
+                assert_eq!(ft.net.as_ref().map(|n| n.name.as_str()), Some("open-only"));
+            }
+            // host mode behaves identically to port_forward_target_for.
+            c.spec.network_mode = "host".into();
+            assert_eq!(resolve_forwarding_target(c, &nets, false).map(|t| t.ip), Some([127, 0, 0, 1]));
+            assert!(resolve_forwarding_target(c, &nets, true).is_none());
+        }
+        drop(open_eng);
+        let _ = std::fs::remove_dir_all(open_dir);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn internal_only_container_start_and_set_ports_skip_host_publishing() {
+        let (engine, id, dir) = setup_engine(
+            "start-skip",
+            &[("int-net", true, None), ("int-two", true, None)],
+            "int-net",
+            vec![http_binding(18080)],
+        );
+        let publish_calls = Arc::new(AtomicUsize::new(0));
+        let publish_calls_c = publish_calls.clone();
+        let attach_calls = Arc::new(AtomicUsize::new(0));
+        let attach_calls_c = attach_calls.clone();
+        engine
+            .guest_net_fixture
+            .set(GuestNetFixture {
+                attach: Box::new(move |_, _, _, _| {
+                    attach_calls_c.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+                detach: Box::new(|_, _, _, _| Ok(())),
+                publish: Box::new(move |_, _, _, _| {
+                    publish_calls_c.fetch_add(1, Ordering::SeqCst);
+                    panic!("--internal container must never invoke host port publisher");
+                }),
+            })
+            .ok()
+            .unwrap();
+
+        let int_ip = engine.lock_networks().allocate_avoiding("int-net", &[]).unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some(int_ip);
+        }
+
+        // Start's port publisher must succeed without binding host ports or setting c.forwards.
+        engine.publish_started_ports(None, &id, &[http_binding(18080)]).unwrap();
+        assert_eq!(publish_calls.load(Ordering::SeqCst), 0);
+        assert!(engine.lock().containers[&id].forwards.is_none());
+        assert_eq!(engine.lock().containers[&id].spec.ports, vec![http_binding(18080)]);
+
+        // Connecting a second --internal network must also keep ports unpublished.
+        engine.connect("int-two", &id, Vec::new(), String::new(), String::new(), String::new(), 0).unwrap();
+        assert_eq!(attach_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(publish_calls.load(Ordering::SeqCst), 0);
+        assert!(engine.lock().containers[&id].forwards.is_none());
+
+        // `asagiri set-ports` updates stored bindings while staying unpublished while only on --internal networks.
+        engine.set_ports(&id, vec![http_binding(18081)]).unwrap();
+        assert_eq!(publish_calls.load(Ordering::SeqCst), 0);
+        assert!(engine.lock().containers[&id].forwards.is_none());
+        assert_eq!(engine.lock().containers[&id].spec.ports, vec![http_binding(18081)]);
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn connect_open_to_internal_container_publishes_and_rolls_back_on_conflict() {
+        let (engine, id, dir) = setup_engine(
+            "connect-open",
+            &[("int-net", true, None), ("open-net", false, Some("127.0.0.1"))],
+            "int-net",
+            vec![http_binding(0)],
+        );
+        let fail_publish = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let fail_publish_c = fail_publish.clone();
+        let attach_calls = Arc::new(AtomicUsize::new(0));
+        let attach_calls_c = attach_calls.clone();
+        let detach_calls = Arc::new(AtomicUsize::new(0));
+        let detach_calls_c = detach_calls.clone();
+        let dropped_count = Arc::new(AtomicUsize::new(0));
+        let dropped_count_c = dropped_count.clone();
+        let seen_targets = Arc::new(Mutex::new(Vec::<([u8; 4], Option<IpAddr>)>::new()));
+        let seen_targets_c = seen_targets.clone();
+
+        engine
+            .guest_net_fixture
+            .set(GuestNetFixture {
+                attach: Box::new(move |_, _, _, _| {
+                    attach_calls_c.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+                detach: Box::new(move |_, _, _, _| {
+                    detach_calls_c.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }),
+                publish: Box::new(move |_, ports, target_ip, default_ip| {
+                    seen_targets_c.lock().unwrap().push((target_ip, default_ip));
+                    if fail_publish_c.load(Ordering::SeqCst) {
+                        return Err(io::Error::new(io::ErrorKind::AddrInUse, "port is already allocated"));
+                    }
+                    let listener = TcpListener::bind("127.0.0.1:0")?;
+                    let bound_port = listener.local_addr()?.port();
+                    let bound = ports.iter().map(|b| (b.clone(), "127.0.0.1".into(), bound_port)).collect();
+                    let drops = dropped_count_c.clone();
+                    Ok(Forwards::test_dummy_for(target_ip, bound, Some(listener), move || {
+                        drops.fetch_add(1, Ordering::SeqCst);
+                    }))
+                }),
+            })
+            .ok()
+            .unwrap();
+
+        let int_ip = engine.lock_networks().allocate_avoiding("int-net", &[]).unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some(int_ip);
+        }
+
+        // 1. Port conflict rolls back guest attachment and IP allocation.
+        let err = engine.connect("open-net", &id, Vec::new(), "10.97.1.44".into(), String::new(), String::new(), 0).unwrap_err();
+        assert!(matches!(err, Error::Conflict(_)), "got {err:?}");
+        assert_eq!(attach_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(detach_calls.load(Ordering::SeqCst), 1);
+        assert!(engine.lock().containers[&id].extra_ips.is_empty());
+        assert!(engine.lock().containers[&id].network_ids.is_empty());
+        assert!(engine.lock().containers[&id].forwards.is_none());
+        engine.lock_networks().reserve("open-net", [10, 97, 1, 44]).expect("rolled back IP returns to pool");
+        engine.lock_networks().release("open-net", [10, 97, 1, 44]);
+
+        // 2. When the port is free, connect binds the host port routing onto open-net's IP.
+        fail_publish.store(false, Ordering::SeqCst);
+        engine.connect("open-net", &id, Vec::new(), "10.97.1.44".into(), String::new(), String::new(), 0).unwrap();
+        let open_id = engine.lock_networks().find("open-net").unwrap().id.clone();
+        assert_eq!(engine.lock().containers[&id].network_ids, BTreeMap::from([("open-net".to_owned(), open_id)]));
+        let bound_port = {
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            let fw = c.forwards.as_ref().expect("connect on open network published ports");
+            assert_eq!(fw.target_ip, [10, 97, 1, 44]);
+            fw.bound[0].2
+        };
+        assert_eq!(
+            *seen_targets.lock().unwrap(),
+            vec![
+                ([10, 97, 1, 44], Some(IpAddr::V4(Ipv4Addr::LOCALHOST))),
+                ([10, 97, 1, 44], Some(IpAddr::V4(Ipv4Addr::LOCALHOST))),
+            ]
+        );
+        assert_eq!(
+            TcpListener::bind(("127.0.0.1", bound_port)).unwrap_err().kind(),
+            io::ErrorKind::AddrInUse,
+            "published host port must stay bound while open-net is attached"
+        );
+
+        // Disconnecting open-net leaves only int-net: tears down listener rather than rebinding to int-net.
+        engine.disconnect("open-net", &id).unwrap();
+        assert!(engine.lock().containers[&id].network_ids.is_empty());
+        assert!(engine.lock().containers[&id].forwards.is_none());
+        assert_eq!(dropped_count.load(Ordering::SeqCst), 1);
+        assert_eq!(seen_targets.lock().unwrap().len(), 2, "must not rebind onto internal int-net");
+        bind_loopback_with_retry(bound_port).expect("host port released once last open network disconnected");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_plus_internal_disconnect_tears_down_host_ports_and_does_not_rebind() {
+        // Primary open + extra internal -> disconnect primary open tears down host listener instead of rebinding to promoted internal network.
+        let (engine, id, dir) = setup_engine(
+            "open-primary-disconnect",
+            &[("open-net", false, None), ("int-net", true, None), ("int-two", true, None)],
+            "open-net",
+            vec![http_binding(0)],
+        );
+        let publish_calls = Arc::new(AtomicUsize::new(0));
+        let publish_calls_c = publish_calls.clone();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let dropped_c = dropped.clone();
+        engine
+            .guest_net_fixture
+            .set(GuestNetFixture {
+                attach: Box::new(|_, _, _, _| Ok(())),
+                detach: Box::new(|_, _, _, _| Ok(())),
+                publish: Box::new(move |_, ports, target_ip, _| {
+                    publish_calls_c.fetch_add(1, Ordering::SeqCst);
+                    let listener = TcpListener::bind("127.0.0.1:0")?;
+                    let bound_port = listener.local_addr()?.port();
+                    let bound = ports.iter().map(|b| (b.clone(), "127.0.0.1".into(), bound_port)).collect();
+                    let d = dropped_c.clone();
+                    Ok(Forwards::test_dummy_for(target_ip, bound, Some(listener), move || {
+                        d.fetch_add(1, Ordering::SeqCst);
+                    }))
+                }),
+            })
+            .ok()
+            .unwrap();
+
+        let open_ip = engine.lock_networks().allocate_avoiding("open-net", &[]).unwrap();
+        let int_ip = engine.lock_networks().allocate_avoiding("int-net", &[]).unwrap();
+        let int2_ip = engine.lock_networks().allocate_avoiding("int-two", &[]).unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some(open_ip);
+            c.spec.extra_networks.push(ExtraNetwork { name: "int-net".into(), ..Default::default() });
+            c.spec.extra_networks.push(ExtraNetwork { name: "int-two".into(), ..Default::default() });
+            c.extra_ips = vec![("int-net".into(), int_ip), ("int-two".into(), int2_ip)];
+            c.extra_ifs = vec![("int-net".into(), 1), ("int-two".into(), 2)];
+        }
+        engine.publish_started_ports(None, &id, &[http_binding(0)]).unwrap();
+        let bound_port = {
+            let st = engine.lock();
+            let fw = st.containers[&id].forwards.as_ref().unwrap();
+            assert_eq!(fw.target_ip, open_ip);
+            fw.bound[0].2
+        };
+
+        // Disconnecting an extra internal network leaves open forwarding untouched.
+        engine.disconnect("int-two", &id).unwrap();
+        assert_eq!(engine.lock().containers[&id].forwards.as_ref().unwrap().target_ip, open_ip);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+        // Disconnecting the primary open network promotes int-net and tears down host port bindings cleanly.
+        engine.disconnect("open-net", &id).unwrap();
+        {
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            assert_eq!(c.spec.network_mode, "int-net");
+            assert_eq!(c.ip, Some(int_ip));
+            assert!(c.forwards.is_none(), "forwards must be torn down instead of moving to int-net");
+        }
+        assert_eq!(publish_calls.load(Ordering::SeqCst), 1, "must not rebind onto internal int-net");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        bind_loopback_with_retry(bound_port).expect("listener must be unbound on host");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Binds `127.0.0.1:<port>`, retrying briefly on `AddrInUse` when `port != 0`
+    /// because an unrelated parallel test using `libc::fork()` without `exec`
+    /// can momentarily hold a duplicate of a just-closed listener fd.
+    fn bind_loopback_with_retry(port: u16) -> io::Result<TcpListener> {
+        let mut last = TcpListener::bind(("127.0.0.1", port));
+        if port == 0 {
+            return last;
+        }
+        for _ in 0..25 {
+            if last.is_ok() {
+                return last;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            last = TcpListener::bind(("127.0.0.1", port));
+        }
+        last
+    }
+
+    #[test]
+    fn disconnect_open_rebinds_to_remaining_open_network_skipping_internal() {
+        let (engine, id, dir) = setup_engine(
+            "rebind-skip-internal",
+            &[("open-one", false, None), ("int-net", true, None), ("open-two", false, Some("127.0.0.1"))],
+            "open-one",
+            vec![http_binding(0)],
+        );
+        let recorded = Arc::new(Mutex::new(Vec::<([u8; 4], u16, Option<IpAddr>)>::new()));
+        let recorded_c = recorded.clone();
+        engine
+            .guest_net_fixture
+            .set(GuestNetFixture {
+                attach: Box::new(|_, _, _, _| Ok(())),
+                detach: Box::new(|_, _, _, _| Ok(())),
+                publish: Box::new(move |_, ports, target_ip, default_ip| {
+                    let listener = bind_loopback_with_retry(ports[0].host_port)?;
+                    let bound_port = listener.local_addr()?.port();
+                    recorded_c.lock().unwrap().push((target_ip, bound_port, default_ip));
+                    let bound = ports.iter().map(|b| (b.clone(), "127.0.0.1".into(), bound_port)).collect();
+                    Ok(Forwards::test_dummy_for(target_ip, bound, Some(listener), || {}))
+                }),
+            })
+            .ok()
+            .unwrap();
+
+        let ip1 = engine.lock_networks().allocate_avoiding("open-one", &[]).unwrap();
+        let int_ip = engine.lock_networks().allocate_avoiding("int-net", &[]).unwrap();
+        let ip2 = engine.lock_networks().allocate_avoiding("open-two", &[]).unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some(ip1);
+            c.spec.extra_networks.push(ExtraNetwork { name: "int-net".into(), ..Default::default() });
+            c.spec.extra_networks.push(ExtraNetwork { name: "open-two".into(), ..Default::default() });
+            c.extra_ips = vec![("int-net".into(), int_ip), ("open-two".into(), ip2)];
+            c.extra_ifs = vec![("int-net".into(), 1), ("open-two".into(), 2)];
+        }
+        engine.publish_started_ports(None, &id, &[http_binding(0)]).unwrap();
+        let port = engine.lock().containers[&id].forwards.as_ref().unwrap().bound[0].2;
+
+        // Disconnecting open-one promotes open-two (skipping int-net) and moves the listener preserving the ephemeral port.
+        engine.disconnect("open-one", &id).unwrap();
+        {
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            assert_eq!(c.spec.network_mode, "open-two");
+            assert_eq!(c.ip, Some(ip2));
+            let fw = c.forwards.as_ref().unwrap();
+            assert_eq!(fw.target_ip, ip2);
+            assert_eq!(fw.bound[0].2, port);
+        }
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec![(ip1, port, None), (ip2, port, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)))]
+        );
+
+        // `asagiri set-ports` on open-two + int-net updates ports onto open-two, then clears them.
+        engine.set_ports(&id, vec![Binding { container_port: 8080, proto: "tcp".into(), host_ip: String::new(), host_port: 0 }]).unwrap();
+        {
+            let st = engine.lock();
+            let fw = st.containers[&id].forwards.as_ref().unwrap();
+            assert_eq!(fw.target_ip, ip2);
+            assert_eq!(fw.bound[0].0.container_port, 8080);
+        }
+        engine.set_ports(&id, Vec::new()).unwrap();
+        assert!(engine.lock().containers[&id].forwards.is_none());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn internal_primary_with_open_extra_routes_ports_only_to_open_and_survives_internal_disconnect() {
+        let (engine, id, dir) = setup_engine(
+            "int-primary-open-extra",
+            &[("int-net", true, None), ("open-net", false, Some("127.0.0.1"))],
+            "int-net",
+            vec![http_binding(0)],
+        );
+        let publish_calls = Arc::new(AtomicUsize::new(0));
+        let publish_calls_c = publish_calls.clone();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let dropped_c = dropped.clone();
+        engine
+            .guest_net_fixture
+            .set(GuestNetFixture {
+                attach: Box::new(|_, _, _, _| Ok(())),
+                detach: Box::new(|_, _, _, _| Ok(())),
+                publish: Box::new(move |_, ports, target_ip, default_ip| {
+                    publish_calls_c.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(default_ip, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+                    let listener = TcpListener::bind("127.0.0.1:0")?;
+                    let bound_port = listener.local_addr()?.port();
+                    let bound = ports.iter().map(|b| (b.clone(), "127.0.0.1".into(), bound_port)).collect();
+                    let d = dropped_c.clone();
+                    Ok(Forwards::test_dummy_for(target_ip, bound, Some(listener), move || {
+                        d.fetch_add(1, Ordering::SeqCst);
+                    }))
+                }),
+            })
+            .ok()
+            .unwrap();
+
+        let int_ip = engine.lock_networks().allocate_avoiding("int-net", &[]).unwrap();
+        let open_ip = engine.lock_networks().allocate_avoiding("open-net", &[]).unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some(int_ip);
+            c.spec.extra_networks.push(ExtraNetwork { name: "open-net".into(), ..Default::default() });
+            c.extra_ips = vec![("open-net".into(), open_ip)];
+            c.extra_ifs = vec![("open-net".into(), 1)];
+        }
+        engine.publish_started_ports(None, &id, &[http_binding(0)]).unwrap();
+        let bound_port = {
+            let st = engine.lock();
+            let fw = st.containers[&id].forwards.as_ref().unwrap();
+            assert_eq!(fw.target_ip, open_ip, "must publish onto open-net even when primary is --internal");
+            fw.bound[0].2
+        };
+
+        // Leaving primary int-net promotes open-net without dropping or rebinding active host ports.
+        engine.disconnect("int-net", &id).unwrap();
+        assert_eq!(engine.lock().containers[&id].spec.network_mode, "open-net");
+        assert_eq!(engine.lock().containers[&id].forwards.as_ref().unwrap().target_ip, open_ip);
+        assert_eq!(publish_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+        // Now leaving open-net tears down the host listener.
+        engine.disconnect("open-net", &id).unwrap();
+        assert!(engine.lock().containers[&id].forwards.is_none());
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        bind_loopback_with_retry(bound_port).expect("host port unbound after open-net disconnect");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod layer_gc_tests {
+    use super::*;
+
+    fn hex_digest(c: &str) -> String {
+        format!("sha256:{}", c.repeat(64))
+    }
+
+    fn test_image(name: &str, cfg: &str, layers: &[&str]) -> Image {
+        Image {
+            mirror: None,
+            name: name.into(),
+            digest: hex_digest(cfg),
+            index_digest: None,
+            local_tag: false,
+            config_digest: hex_digest(cfg),
+            layers: layers
+                .iter()
+                .map(|d| asagiri_image::Layer::new((*d).into(), 1024, "application/vnd.oci.image.layer.v1.tar".into()))
+                .collect(),
+            size: layers.len() as u64 * 1024,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        }
+    }
+
+    fn insert_container(engine: &Engine, id: &str, image_id: &str, layers: Vec<String>, status: Status) {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "demo:1", "image_id": image_id, "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+        }))
+        .unwrap();
+        let mut st = engine.lock();
+        st.containers.insert(
+            id.into(),
+            Container {
+                #[cfg(target_os = "macos")]
+                bind_start_event: 0,
+                lifecycle: Arc::new(Mutex::new(0)),
+                names_sync: Arc::default(),
+                start_gate: Arc::default(),
+                runtime_gpu: None,
+                link: LinkId::AGENT,
+                id: id.into(),
+                name: format!("c-{id}"),
+                layers,
+                spec,
+                created: SystemTime::now(),
+                status,
+                started: None,
+                finished: None,
+                network_ids: BTreeMap::new(),
+                exit_code: 0,
+                start_error: String::new(),
+                oom_killed: false,
+                vm_stopped: false,
+                stopped_by_user: false,
+                restart_count: 0,
+                restart_pending: false,
+                exits: 0,
+                size: None,
+                ip: None,
+                pid: 0,
+                forwards: None,
+                detached_ports: Vec::new(),
+                checkpoint: Default::default(),
+                live: false,
+                early_input: Vec::new(),
+                early_close: false,
+                start_owed: false,
+                paused: false,
+                extra_ips: Vec::new(),
+                extra_ifs: Vec::new(),
+                ip6: None,
+                extra_ip6s: Vec::new(),
+                in_guest: false,
+                log: Arc::new(Mutex::new(super::super::logfile::Log::new(
+                    super::super::logfile::dir(engine.store.root(), id),
+                    &Default::default(),
+                ))),
+                attached: Vec::new(),
+            },
+        );
+    }
+
+    /// A captured source stays put, across a daemon restart too, until it is
+    /// released. A list with no such container is written as ever.
+    #[test]
+    fn a_fenced_source_runs_again_only_after_its_release() {
+        let root = std::env::temp_dir().join(format!("asagiri-fence-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        let id = "f".repeat(64);
+        insert_container(&engine, &id, &format!("sha256:{}", "1".repeat(64)), Vec::new(), Status::Running);
+        engine.save();
+        let saved = || std::fs::read_to_string(root.join("containers.json")).unwrap();
+        assert!(!saved().contains("checkpoint"), "{}", saved());
+
+        let keys = [id.clone()];
+        let fence = |engine: &Engine, name| engine.checkpoint_group(name, &keys, SourceAction::Fence);
+        assert!(fence(&engine, "one").is_err(), "it still runs");
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        assert!(fence(&engine, "one").is_err(), "no capture was made during this pause");
+        engine.lock().containers.get_mut(&id).unwrap().checkpoint.captured = Some("one".into());
+        fence(&engine, "one").unwrap();
+        assert!(saved().contains(r#""checkpoint_fence":"one""#), "{}", saved());
+        assert!(fence(&engine, "two").is_err(), "one checkpoint holds it");
+
+        let held = |engine: &Engine| {
+            let refused = |r: Result<(), Error>| assert!(matches!(&r, Err(Error::Conflict(m)) if m.contains("fenced for checkpoint one")), "{r:?}");
+            refused(engine.start(&id));
+            refused(engine.stop(&id, Duration::ZERO).map(drop));
+            refused(engine.kill(&id, libc::SIGKILL as u32));
+            refused(engine.remove(&id, true, false));
+        };
+        held(&engine);
+        assert!(matches!(engine.pause_locked(&id, false), Err(Error::Conflict(_))));
+        drop(engine);
+
+        let engine = boot_without_vm(&root);
+        held(&engine);
+        let release = |name| engine.checkpoint_group(name, &keys, SourceAction::Release);
+        assert!(release("two").is_err());
+        release("one").unwrap();
+        assert!(!saved().contains("checkpoint"), "{}", saved());
+        engine.remove(&id, false, false).unwrap();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Live layer GC keeps layers referenced by remaining images, running
+    /// containers, stopped containers and in-flight creates, while dropping
+    /// layers only a removed or overwritten image used (Kiri-722).
+    #[test]
+    fn retained_layers_keeps_images_containers_and_in_flight_pins() {
+        let root = std::env::temp_dir().join(format!("asagiri-layer-gc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+
+        let (shared, only_a, only_b, stopped_l, running_l, inflight_l) =
+            (hex_digest("1"), hex_digest("2"), hex_digest("3"), hex_digest("4"), hex_digest("5"), hex_digest("6"));
+        engine.store.put_image(test_image("a:1", "a", &[&shared, &only_a])).unwrap();
+        engine.store.put_image(test_image("b:1", "b", &[&shared, &only_b])).unwrap();
+        insert_container(&engine, "stopped1", &hex_digest("c"), vec![stopped_l.clone()], Status::Exited);
+        insert_container(&engine, "running1", &hex_digest("d"), vec![running_l.clone()], Status::Running);
+
+        // Removing a:1 drops only_a, while shared stays for b:1 and container layers stay.
+        engine.store.remove_image("a:1").unwrap();
+        let mut sent = Vec::new();
+        engine.prune_layers_with(|keep| {
+            sent = keep.to_vec();
+            Ok(())
+        }).unwrap();
+        let mut want = vec![shared.clone(), only_b.clone(), stopped_l.clone(), running_l.clone()];
+        want.sort();
+        assert_eq!(sent, want);
+
+        // An in-flight create pins its layers across prune_layers even if the
+        // image disappears before the container is inserted, and overlapping
+        // pins are reference-counted.
+        let p1 = engine.pin_layers([inflight_l.as_str()]);
+        let p2 = engine.pin_layers([inflight_l.as_str()]);
+        assert!(engine.retained_layers().unwrap().contains(&inflight_l));
+        drop(p1);
+        assert!(engine.retained_layers().unwrap().contains(&inflight_l), "second pin still holds it");
+        drop(p2);
+        assert!(!engine.retained_layers().unwrap().contains(&inflight_l), "gone once last pin drops");
+
+        // has_unlisted_layer detects when removing a container frees a layer
+        // whose image was already overwritten or removed, and stays false for
+        // layers still in store.images().
+        assert!(!engine.has_unlisted_layer(&[shared.clone(), only_b.clone()]));
+        assert!(engine.has_unlisted_layer(&[shared.clone(), stopped_l.clone()]));
+        // `unlisted` answers the same for layers, and for the config: a:1's
+        // went with it, b:1's is still listed.
+        assert_eq!(engine.unlisted(&[shared.clone(), only_b.clone()], &hex_digest("b")), (false, false));
+        assert_eq!(engine.unlisted(&[shared.clone(), stopped_l.clone()], &hex_digest("a")), (true, true));
+        assert_eq!(engine.unlisted(&[], &hex_digest("a")), (false, true));
+        assert_eq!(engine.unlisted(&[stopped_l.clone()], ""), (true, false));
+
+        // Removing the stopped container drops stopped_l from the retained set.
+        engine.remove("stopped1", false, false).unwrap();
+        assert!(!engine.retained_layers().unwrap().contains(&stopped_l));
+        assert!(engine.retained_layers().unwrap().contains(&running_l));
+
+        // Overwriting b:1 keeps the old image as an untagged record (Asagiri's
+        // store, store.rs update_image_index, as Docker's dangling image), so
+        // only_b stays until that record goes; then it drops.
+        let fresh = hex_digest("7");
+        engine.store.put_image(test_image("b:1", "e", &[&shared, &fresh])).unwrap();
+        let kept = engine.retained_layers().unwrap();
+        assert!(kept.contains(&only_b), "the untagged old b:1 still uses it");
+        assert!(kept.contains(&shared) && kept.contains(&fresh) && kept.contains(&running_l));
+        assert!(engine.store.remove_image(&hex_digest("b")).unwrap().is_some());
+        let kept = engine.retained_layers().unwrap();
+        assert!(!kept.contains(&only_b));
+        assert!(kept.contains(&shared) && kept.contains(&fresh) && kept.contains(&running_l));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Neither live GC nor boot-time GC deletes any layer while either
+    /// `containers.json` or `images.json` has a `.corrupt-*` copy (Kiri-440, Kiri-722).
+    #[test]
+    fn prune_layers_skips_when_records_or_images_are_damaged() {
+        let root = std::env::temp_dir().join(format!("asagiri-layer-gc-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("containers.json.corrupt-1-0"), b"[").unwrap();
+        let engine = boot_without_vm(&root);
+        assert!(engine.retained_layers().is_none(), "damaged containers.json must keep every layer");
+        let mut called = false;
+        engine.prune_layers_with(|_| {
+            called = true;
+            Ok(())
+        }).unwrap();
+        assert!(!called);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let root2 = std::env::temp_dir().join(format!("asagiri-layer-gc-imgdmg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root2);
+        std::fs::create_dir_all(&root2).unwrap();
+        // Asagiri's image store names its copies images.json.corrupt.<pid>.<n>
+        // (store.rs), where upstream's are images.json.corrupt-<secs>-<n>.
+        std::fs::write(root2.join("images.json.corrupt.1.0"), b"[").unwrap();
+        let engine2 = boot_without_vm(&root2);
+        assert!(engine2.retained_layers().is_none(), "damaged images.json must keep every layer");
+        let mut called2 = false;
+        engine2.prune_layers_with(|_| {
+            called2 = true;
+            Ok(())
+        }).unwrap();
+        assert!(!called2);
+        drop(engine2);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn prune_blobs_keeps_containers_pins_forge_cache_and_skips_damaged_lists() {
+        use std::io::Write as _;
+
+        let root = std::env::temp_dir().join(format!("asagiri-blob-gc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        let forge_dir = root.join("forge-state");
+        std::fs::create_dir_all(&forge_dir).unwrap();
+
+        let put = |data: &[u8]| -> (String, u64) {
+            let mut w = engine.store.ingest().unwrap();
+            w.write_all(data).unwrap();
+            w.finish().unwrap()
+        };
+
+        let (kept_layer, kept_size) = put(b"kept-image-layer");
+        let (container_layer, container_layer_size) = put(b"stopped-container-layer");
+        let (container_cfg, container_cfg_size) = put(b"stopped-container-config");
+        let (pin_layer, pin_size) = put(b"create-pin-layer");
+        let (store_pin_blob, store_pin_size) = put(b"store-pin-blob");
+        let (forge_active, forge_active_size) = put(b"forge-active-cache");
+        let (forge_retired, forge_retired_size) = put(b"forge-retired-cache");
+        let (orphan_blob, orphan_size) = put(b"orphan-blob-data");
+        let (handoff_blob, handoff_size) = put(b"concurrent-forge-handoff");
+
+        engine.store.put_image(test_image("kept:1", "k", &[&kept_layer])).unwrap();
+        insert_container(
+            &engine,
+            "c1",
+            &container_cfg,
+            vec![container_layer.clone()],
+            Status::Exited,
+        );
+        let _create_pin = engine.pin_layers([pin_layer.as_str()]);
+        let store_pin = engine.store.pin(&store_pin_blob);
+
+        let fake_cache = |_sd: &Path| {
+            Ok((
+                vec![serde_json::json!({"key": "k1", "layer": forge_active})],
+                vec![forge_retired.clone()],
+            ))
+        };
+
+        // Failure to read forge cache records aborts safely without deleting blobs.
+        let (del_err, bytes_err) = engine.prune_blobs_inner(Some(&forge_dir), |_| {
+            Err(io::Error::other("cache_records unavailable"))
+        });
+        assert_eq!((del_err, bytes_err), (0, 0));
+        assert!(engine.store.has_blob(&orphan_blob, orphan_size));
+
+        // If forge_epoch changes during cache read / pre-prune, prune_blobs_inner retries.
+        let epoch_calls = std::sync::atomic::AtomicUsize::new(0);
+        let (del_retry, _) = engine.prune_blobs_inner(Some(&forge_dir), |_sd| {
+            let call = epoch_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if call == 0 {
+                engine.bump_forge_epoch();
+                return Ok((Vec::new(), Vec::new()));
+            }
+            Ok((
+                vec![
+                    serde_json::json!({"key": "k1", "layer": forge_active}),
+                    serde_json::json!({"key": "k2", "layer": handoff_blob}),
+                ],
+                vec![forge_retired.clone()],
+            ))
+        });
+        assert_eq!(epoch_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(del_retry, 1, "only orphan deleted; handoff_blob was retained after retry");
+        assert!(!engine.store.has_blob(&orphan_blob, orphan_size));
+        assert!(engine.store.has_blob(&handoff_blob, handoff_size));
+        assert!(engine.store.has_blob(&kept_layer, kept_size));
+        assert!(engine.store.has_blob(&container_layer, container_layer_size));
+        assert!(engine.store.has_blob(&container_cfg, container_cfg_size));
+        assert!(engine.store.has_blob(&pin_layer, pin_size));
+        assert!(engine.store.has_blob(&store_pin_blob, store_pin_size));
+        assert!(engine.store.has_blob(&forge_active, forge_active_size));
+        assert!(engine.store.has_blob(&forge_retired, forge_retired_size));
+
+        // Persist c1, then verify damaged containers.json / images.json protect all blobs.
+        let (orphan2, orphan2_size) = put(b"orphan-while-damaged");
+        engine.save();
+        drop(store_pin);
+        drop(_create_pin);
+        drop(engine);
+
+        std::fs::write(root.join("containers.json.corrupt-1-0"), b"[").unwrap();
+        let engine_dmg = boot_without_vm(&root);
+        assert_eq!(engine_dmg.prune_blobs_inner(Some(&forge_dir), fake_cache), (0, 0));
+        assert!(engine_dmg.store.has_blob(&orphan2, orphan2_size));
+        drop(engine_dmg);
+        let _ = std::fs::remove_file(root.join("containers.json.corrupt-1-0"));
+
+        std::fs::write(root.join("images.json.corrupt-1-0"), b"[").unwrap();
+        let engine_img_dmg = boot_without_vm(&root);
+        assert_eq!(engine_img_dmg.prune_blobs_inner(Some(&forge_dir), fake_cache), (0, 0));
+        assert!(engine_img_dmg.store.has_blob(&orphan2, orphan2_size));
+        drop(engine_img_dmg);
+        let _ = std::fs::remove_file(root.join("images.json.corrupt-1-0"));
+
+        // Re-boot clean engine, then remove c1 -> container and leftover blobs free.
+        let engine = boot_without_vm(&root);
+        engine.remove("c1", false, false).unwrap();
+        assert!(!engine.store.has_blob(&container_layer, container_layer_size));
+        assert!(!engine.store.has_blob(&container_cfg, container_cfg_size));
+        assert!(!engine.store.has_blob(&store_pin_blob, store_pin_size));
+        assert!(!engine.store.has_blob(&orphan2, orphan2_size));
+        assert!(engine.store.has_blob(&kept_layer, kept_size));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_blobs_evicts_layer_tars_over_cap_and_preserves_blobs() {
+        use std::io::Write as _;
+
+        let root = std::env::temp_dir().join(format!("asagiri-prune-tars-{}", super::random_hex(8)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        let put = |data: &[u8]| -> (String, u64) {
+            let mut w = engine.store.ingest().unwrap();
+            w.write_all(data).unwrap();
+            w.finish().unwrap()
+        };
+        let (l1, s1) = put(b"layer-tar-one");
+        let (l2, s2) = put(b"layer-tar-two");
+        engine.store.put_image(test_image("kept:1", "k", &[&l1, &l2])).unwrap();
+
+        let (t1, p1) = engine.store.layer_tar(&l1, &l1, &mut |w| w.write_all(b"layer-tar-one")).unwrap();
+        drop(p1);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let (t2, p2) = engine.store.layer_tar(&l2, &l2, &mut |w| w.write_all(b"layer-tar-two")).unwrap();
+        let tar1_sz = std::fs::metadata(&t1).unwrap().len();
+        let tar2_sz = std::fs::metadata(&t2).unwrap().len();
+
+        // While p2 is pinned, prune_blobs with cap = 0 evicts only unpinned t1 while keeping blobs.
+        engine.store.set_layer_tar_cap_bytes(0);
+        let (deleted_blobs, reclaimed) = engine.prune_blobs();
+        assert_eq!(deleted_blobs, 0);
+        assert_eq!(reclaimed, tar1_sz);
+        assert!(!t1.exists());
+        assert!(t2.exists());
+        assert!(engine.store.has_blob(&l1, s1));
+        assert!(engine.store.has_blob(&l2, s2));
+
+        // Dropping p2 allows the next prune_blobs pass to evict t2 as well.
+        drop(p2);
+        assert_eq!(engine.prune_blobs(), (0, tar2_sz));
+        assert!(!t2.exists());
+        assert!(engine.store.has_blob(&l2, s2));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod cpu_tests {
+    /// The CPUs `Cpus_allowed_list` of /proc/self/status lists.
+    fn allowed() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let list = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap().trim().to_owned();
+        list.split(',')
+            .map(|r| match r.split_once('-') {
+                Some((a, b)) => b.parse::<usize>().unwrap() - a.parse::<usize>().unwrap() + 1,
+                None => 1,
+            })
+            .sum()
+    }
+
+    /// On Linux there is no VM: `docker info`'s NCPU is the CPUs the engine
+    /// may run on, as dockerd counts them (Go's runtime.NumCPU, the affinity
+    /// mask), not the Mac VM's default of 2.
+    #[test]
+    fn on_linux_the_engine_has_the_cpus_it_may_run_on() {
+        assert_eq!(super::vm_cpus(), allowed());
+    }
+}
+
+#[cfg(test)]
+mod exit_log_tests {
+    use super::*;
+
+    fn engine_with_container(name: &str) -> (Arc<Engine>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("asagiri-exit-log-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let image = Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            local_tag: true,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        }))
+        .unwrap();
+        let id = engine.create(Some(name.into()), spec, &image).unwrap();
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        (engine, id, dir)
+    }
+
+    /// `docker logs -f` clients that disconnect from a container that prints
+    /// nothing give their slot back as their reader ends, so a client that
+    /// reconnects in a loop is never refused; readers still connected keep
+    /// the cap (tests/api-connections.py opens 320 of them, 40 at a time).
+    #[test]
+    fn closed_log_followers_free_their_slots_on_a_silent_container() {
+        use super::super::logfile::MAX_FOLLOWERS;
+        let (engine, id, dir) = engine_with_container("follow-slots");
+        for i in 0..MAX_FOLLOWERS * 2 {
+            let logs = engine.logs(&id, true).unwrap_or_else(|e| panic!("reader {i} refused: {e:?}")).expect("readable");
+            assert!(logs.live.is_some(), "a running container is followed");
+        }
+        let held: Vec<Logs> = (0..MAX_FOLLOWERS).map(|_| engine.logs(&id, true).unwrap().unwrap()).collect();
+        assert!(matches!(engine.logs(&id, true), Err(Error::Conflict(_))), "connected readers still count");
+        assert!(engine.logs(&id, false).unwrap().is_some(), "a plain read is never capped");
+        drop(held);
+        assert!(engine.logs(&id, true).unwrap().unwrap().live.is_some());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn kernel_oom_logs_memory_readings_relieves_balloon_and_clears_stopping_op() {
+        let (engine, id, dir) = engine_with_container("oom");
+        let ceiling = engine.ceiling();
+        let shrunk = ceiling / 2;
+        engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()).target = shrunk;
+        // Pressure carries MemAvailable (KiB) and PSI full avg10.
+        engine.on_event(LinkId::AGENT, Event::Pressure { mem_available_kib: 64 * 1024, mem_stall: 842 });
+        assert_eq!(engine.mem_available_kib.load(std::sync::atomic::Ordering::Relaxed), 64 * 1024);
+        assert_eq!(engine.memory_stall.load(std::sync::atomic::Ordering::Relaxed), 842);
+        // Set target below ceiling again so we directly verify `relieve_memory` on OOM.
+        engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()).target = shrunk;
+        // Even if a stopping op was recorded earlier, kernel OOM wins and still
+        // consumes the stale op entry.
+        {
+            let _op = crate::diag::enter_op("restartvm-1234".into());
+            engine.note_stopping_op(&[id.as_str()]);
+        }
+        // No VM is awake here: `relieve_memory` reports only what the balloon
+        // device acknowledged, so there is nothing to report or relieve.
+        let expected_balloon = None;
+        assert_eq!(
+            engine.classify_exit(&id, "oom", 137, true),
+            Some(ExitLog::MemoryKill {
+                name: "oom".into(),
+                exit_code: 137,
+                mem_available_mib: 64,
+                psi_full_avg10: 842,
+                balloon: expected_balloon,
+            })
+        );
+        let after_target = engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()).target;
+        assert_eq!(after_target, shrunk, "without an awake VM there is no balloon to touch");
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty(), "OOM exit cleared stopping_ops");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn op_stop_attributes_to_op_while_ordinary_sigkill_is_not_misattributed() {
+        let (engine, id, dir) = engine_with_container("ops");
+        // Asagiri-initiated stops under `restartvm-...` and `k8s-...` attribute to that op.
+        for (op, expected_kind) in [("restartvm-a1b2", "restartvm"), ("k8s-c3d4", "k8s"), ("k8sset-e5f6", "k8sset")] {
+            {
+                let _guard = crate::diag::enter_op(op.into());
+                engine.note_stopping_op(&[id.as_str()]);
+            }
+            assert_eq!(
+                engine.classify_exit(&id, "ops", 137, false),
+                Some(ExitLog::OpStop { kind: expected_kind.into(), name: "ops".into(), exit_code: 137, op: op.into() })
+            );
+            assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        }
+        // Ordinary SIGKILL (exit 137, oom_killed = false, no op): neither OOM nor op stop.
+        assert_eq!(engine.classify_exit(&id, "ops", 137, false), None);
+
+        // A stale op from an earlier stop is cleared when a later stop arrives with no op.
+        {
+            let _guard = crate::diag::enter_op("restartvm-9999".into());
+            engine.note_stopping_op(&[id.as_str()]);
+        }
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id));
+        engine.note_stopping_op(&[id.as_str()]);
+        assert_eq!(engine.classify_exit(&id, "ops", 137, false), None);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stopping_ops_are_cleaned_up_on_exit_destroy_and_vm_loss() {
+        // 1. A stopping signal under an op + Event::Exited cleans up stopping_ops.
+        // Asagiri's kill notes the op only when it sends the signal to an
+        // awake VM, which this engine has none of, so the note is made here
+        // as kill makes it.
+        let (engine, id, dir) = engine_with_container("cleanup-exit");
+        {
+            let _op = crate::diag::enter_op("k8sset-1111".into());
+            engine.note_stopping_op(&[id.as_str()]);
+        }
+        assert_eq!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(String::as_str), Some("k8sset-1111"));
+        engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code: 143, oom: false });
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+
+        // 2. Destroying a stopped container with a stale op cleans it up.
+        {
+            let _op = crate::diag::enter_op("restartvm-2222".into());
+            engine.note_stopping_op(&[id.as_str()]);
+        }
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id));
+        engine.remove(&id, false, false).unwrap();
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+
+        // 3. VM loss clears every tracked op.
+        {
+            let _op = crate::diag::enter_op("restartvm-3333".into());
+            engine.note_stopping_op(&["orphan-a", "orphan-b"]);
+        }
+        assert_eq!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).len(), 2);
+        engine.on_event(LinkId::AGENT, Event::Lost);
+        assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod awake_hold_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn quiet_for(engine: &Engine) -> u64 {
+        now_secs().saturating_sub(engine.last_activity.load(Ordering::Relaxed))
+    }
+
+    /// A native build holds the VM awake from its request to its answer,
+    /// whatever it is doing (no container, exec or step running, no request
+    /// for minutes, as with `asagiri build -q`); the hold's end counts as
+    /// activity, and with no hold left nothing keeps it awake.
+    #[test]
+    fn a_native_build_keeps_the_vm_awake_until_it_ends() {
+        let root = std::env::temp_dir().join(format!("asagiri-awake-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        // Quiet for longer than any idle time.
+        engine.last_activity.store(0, Ordering::Relaxed);
+        assert!(!engine.awake_needed(&engine.lock()), "nothing runs");
+        let a = engine.hold_awake();
+        let b = engine.hold_awake();
+        engine.last_activity.store(0, Ordering::Relaxed);
+        assert!(engine.awake_needed(&engine.lock()), "two builds");
+        drop(a);
+        engine.last_activity.store(0, Ordering::Relaxed);
+        assert!(engine.awake_needed(&engine.lock()), "one build left");
+        drop(b);
+        assert!(!engine.awake_needed(&engine.lock()), "no build left");
+        assert!(quiet_for(&engine) <= 1, "the end of a build is activity: the idle time starts there");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_keeps_the_vm_awake_until_layer_preparation_finishes() {
+        use std::io::Write as _;
+        use std::sync::atomic::AtomicUsize;
+
+        let root = std::env::temp_dir().join(format!("asagiri-create-awake-{}", random_hex(8)));
+        let engine = boot_without_vm(&root);
+        let (layer, diff_id, _pin) = engine.store.ingest_layer_pinned(&[0; 1024][..]).unwrap();
+        let config = serde_json::json!({
+            "architecture": asagiri_image::Platform::host_linux().architecture,
+            "os": "linux",
+            "rootfs": {"type": "layers", "diff_ids": [diff_id]}
+        });
+        let mut writer = engine.store.ingest().unwrap();
+        writer
+            .write_all(&serde_json::to_vec(&config).unwrap())
+            .unwrap();
+        let (digest, _) = writer.finish().unwrap();
+        let name = "test:local";
+        engine
+            .store
+            .put_image(asagiri_image::archive::from_config(
+                name.into(),
+                &digest,
+                &config,
+                vec![layer],
+            ))
+            .unwrap();
+
+        let held_checks = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&held_checks);
+        let calls = AtomicUsize::new(0);
+        engine
+            .create_layer_fixture
+            .set(Box::new(move |engine| {
+                // The guest still owes a result. Simulate a quiet period longer
+                // than the idle timeout and sample the sleeper's decision here.
+                engine.last_activity.store(0, Ordering::Relaxed);
+                if engine.awake_needed(&engine.lock()) {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                }
+                if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("guest could not unpack the layer"))
+                }
+            }))
+            .ok()
+            .unwrap();
+
+        let body = serde_json::json!({"Image": name, "Cmd": ["true"], "HostConfig": {"NetworkMode": "none"}});
+        let req = super::super::http::Request::internal(
+            "POST",
+            "/containers/create",
+            &[],
+            serde_json::to_vec(&body).unwrap(),
+        );
+        let created = super::super::api::create(&req, &engine);
+        let awake_after_success = engine.awake_needed(&engine.lock());
+        let failed = super::super::api::create(&req, &engine);
+        let awake_after_error = engine.awake_needed(&engine.lock());
+        let quiet = quiet_for(&engine);
+        drop(engine);
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert!(created.is_ok(), "{created:?}");
+        assert!(
+            matches!(failed, Err(Error::Io(err)) if err.to_string() == "guest could not unpack the layer")
+        );
+        assert_eq!(
+            held_checks.load(Ordering::Relaxed),
+            2,
+            "both in-flight creates must prevent idle sleep"
+        );
+        assert!(
+            !awake_after_success && !awake_after_error,
+            "create must release the hold on both exits"
+        );
+        assert!(quiet <= 1, "the end of create starts the idle interval");
+    }
+
+    /// The hold goes on every way out of a build, a panic too: it is a
+    /// guard, not a pair of calls.
+    #[test]
+    fn a_build_that_panics_lets_the_vm_sleep() {
+        let root = std::env::temp_dir().join(format!("asagiri-awake-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _hold = engine.hold_awake();
+            assert!(engine.awake_needed(&engine.lock()));
+            panic!("inline unwind");
+        }));
+        assert!(caught.is_err());
+        assert!(!engine.awake_needed(&engine.lock()), "catch_unwind released the hold");
+
+        let e = Arc::clone(&engine);
+        let r = std::thread::spawn(move || {
+            let _hold = e.hold_awake();
+            assert!(e.awake_needed(&e.lock()));
+            panic!("a build that panics");
+        })
+        .join();
+        assert!(r.is_err());
+        assert!(!engine.awake_needed(&engine.lock()), "the hold went with the panic");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sibling_copy_export_commit_and_upper_streams_keep_vm_awake_until_closed() {
+        use std::io::{BufReader, Read as _, Write as _};
+        use std::os::unix::net::UnixStream;
+        use std::sync::atomic::AtomicUsize;
+
+        let root = std::env::temp_dir().join(format!("asagiri-sibling-awake-{}", random_hex(8)));
+        let engine = boot_without_vm(&root);
+        let empty_tar = [0u8; 1024];
+        let (layer, diff_id, _pin) = engine.store.ingest_layer_pinned(&empty_tar[..]).unwrap();
+        let config = serde_json::json!({
+            "architecture": asagiri_image::Platform::host_linux().architecture,
+            "os": "linux",
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [diff_id]}
+        });
+        let mut writer = engine.store.ingest().unwrap();
+        writer.write_all(&serde_json::to_vec(&config).unwrap()).unwrap();
+        let (digest, _) = writer.finish().unwrap();
+        let name = "sibling:local";
+        engine
+            .store
+            .put_image(asagiri_image::archive::from_config(name.into(), &digest, &config, vec![layer]))
+            .unwrap();
+        engine.create_layer_fixture.set(Box::new(|_| Ok(()))).ok().unwrap();
+
+        let create_body = serde_json::json!({"Image": name, "Cmd": ["true"], "HostConfig": {"NetworkMode": "none"}});
+        let create_req = super::super::http::Request::internal(
+            "POST",
+            "/containers/create",
+            &[],
+            serde_json::to_vec(&create_body).unwrap(),
+        );
+        let cid = super::super::api::create(&create_req, &engine).unwrap()["Id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let open_awake = Arc::new(AtomicUsize::new(0));
+        let stream_awake = Arc::new(AtomicUsize::new(0));
+        let open_seen = Arc::clone(&open_awake);
+        let stream_seen = Arc::clone(&stream_awake);
+        let engine_for_peers = Arc::downgrade(&engine);
+        let call_index = AtomicUsize::new(0);
+
+        engine
+            .copy_fixture
+            .set(Box::new(move |eng, op, _id, _path, _flags| {
+                eng.last_activity.store(0, Ordering::Relaxed);
+                if eng.awake_needed(&eng.lock()) {
+                    open_seen.fetch_add(1, Ordering::Relaxed);
+                }
+                let idx = call_index.fetch_add(1, Ordering::Relaxed);
+                if idx == 5 {
+                    return Err(Error::Io(io::Error::other("guest copy open failed")));
+                }
+                let (host_end, mut guest_end) = UnixStream::pair().unwrap();
+                let weak = engine_for_peers.clone();
+                let mid_seen = Arc::clone(&stream_seen);
+                let tar_bytes = empty_tar;
+                std::thread::spawn(move || {
+                    let check_mid_stream = || {
+                        if let Some(live) = weak.upgrade() {
+                            live.last_activity.store(0, Ordering::Relaxed);
+                            if live.awake_needed(&live.lock()) {
+                                mid_seen.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    };
+                    match op {
+                        asagiri_proto::copy_op::OUT => {
+                            let mut frame = Vec::new();
+                            asagiri_proto::Msg::CopyStat {
+                                entry: asagiri_proto::FsEntry {
+                                    name: "data",
+                                    mode: 0o100644,
+                                    size: tar_bytes.len() as u64,
+                                    mtime: 0,
+                                    mtime_nsec: 0,
+                                    ino: 1,
+                                },
+                                link: "",
+                            }
+                            .encode(&mut frame);
+                            guest_end.write_all(&frame).unwrap();
+                            guest_end.write_all(&tar_bytes[..512]).unwrap();
+                            let _ = guest_end.flush();
+                            check_mid_stream();
+                            guest_end.write_all(&tar_bytes[512..]).unwrap();
+                        }
+                        asagiri_proto::copy_op::EXPORT | asagiri_proto::copy_op::COMMIT => {
+                            let mut frame = Vec::new();
+                            asagiri_proto::Msg::CopyDone.encode(&mut frame);
+                            guest_end.write_all(&frame).unwrap();
+                            guest_end.write_all(&tar_bytes[..512]).unwrap();
+                            let _ = guest_end.flush();
+                            check_mid_stream();
+                            guest_end.write_all(&tar_bytes[512..]).unwrap();
+                        }
+                        asagiri_proto::copy_op::IN | asagiri_proto::copy_op::UPPER => {
+                            // Read chunked stream (`[u32 len][bytes]...[0]`) from host, check mid-stream, reply CopyDone.
+                            let mut hdr = [0u8; 4];
+                            let mut saw_chunk = false;
+                            loop {
+                                guest_end.read_exact(&mut hdr).unwrap();
+                                let n = u32::from_le_bytes(hdr) as usize;
+                                if n == 0 {
+                                    break;
+                                }
+                                if !saw_chunk {
+                                    check_mid_stream();
+                                    saw_chunk = true;
+                                }
+                                let mut buf = vec![0u8; n];
+                                guest_end.read_exact(&mut buf).unwrap();
+                            }
+                            let mut frame = Vec::new();
+                            asagiri_proto::Msg::CopyDone.encode(&mut frame);
+                            guest_end.write_all(&frame).unwrap();
+                        }
+                        other => panic!("unexpected op {other}"),
+                    }
+                });
+                Ok(std::os::fd::OwnedFd::from(host_end))
+            }))
+            .ok()
+            .unwrap();
+
+        let caller = super::super::caller::Caller::Host;
+
+        // 1. archive_get (docker cp out)
+        let (mut w, mut client_end) = UnixStream::pair().unwrap();
+        let drain = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            client_end.read_to_end(&mut out).unwrap();
+            out
+        });
+        let get_req = super::super::http::Request::internal(
+            "GET",
+            &format!("/containers/{cid}/archive"),
+            &[("path", "/data")],
+            Vec::new(),
+        );
+        super::super::api::archive_get(&get_req, &engine, &cid, &caller, &mut w).unwrap();
+        drop(w);
+        assert!(String::from_utf8_lossy(&drain.join().unwrap()).starts_with("HTTP/1.1 200 OK"));
+        assert!(!engine.awake_needed(&engine.lock()));
+
+        // 2. archive_put (docker cp in)
+        let len_hdr = empty_tar.len().to_string();
+        let (mut w, mut client_w) = UnixStream::pair().unwrap();
+        let (body_in, mut body_src) = UnixStream::pair().unwrap();
+        body_src.write_all(&empty_tar).unwrap();
+        drop(body_src);
+        let mut r = BufReader::new(body_in);
+        let put_req = super::super::http::Request::internal(
+            "PUT",
+            &format!("/containers/{cid}/archive"),
+            &[("path", "/")],
+            Vec::new(),
+        )
+        .with_header("content-length", &len_hdr);
+        super::super::api::archive_put(&put_req, &engine, &cid, &mut w, &mut r).unwrap();
+        drop(w);
+        let mut resp = Vec::new();
+        client_w.read_to_end(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200 OK"));
+        assert!(!engine.awake_needed(&engine.lock()));
+
+        // 3. upper_put (asagiri import writable layer)
+        let (mut w, mut client_w) = UnixStream::pair().unwrap();
+        let (body_in, mut body_src) = UnixStream::pair().unwrap();
+        body_src.write_all(&empty_tar).unwrap();
+        drop(body_src);
+        let mut r = BufReader::new(body_in);
+        let upper_req = super::super::http::Request::internal(
+            "POST",
+            &format!("/asagiri/containers/{cid}/upper"),
+            &[],
+            Vec::new(),
+        )
+        .with_header("content-length", &len_hdr);
+        super::super::api::upper_put(&upper_req, &engine, &cid, &mut w, &mut r).unwrap();
+        drop(w);
+        let mut resp = Vec::new();
+        client_w.read_to_end(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 204 No Content"));
+        assert!(!engine.awake_needed(&engine.lock()));
+
+        // 4. ops::export (docker export)
+        let (mut w, mut client_end) = UnixStream::pair().unwrap();
+        let drain = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            client_end.read_to_end(&mut out).unwrap();
+            out
+        });
+        super::super::ops::export(&engine, &cid, &caller, &mut w).unwrap();
+        drop(w);
+        assert!(String::from_utf8_lossy(&drain.join().unwrap()).starts_with("HTTP/1.1 200 OK"));
+        assert!(!engine.awake_needed(&engine.lock()));
+
+        // 5. ops::commit (docker commit)
+        let commit_req = super::super::http::Request::internal(
+            "POST",
+            "/commit",
+            &[("container", &cid), ("repo", "committed"), ("tag", "v1")],
+            b"{}".to_vec(),
+        );
+        let committed = super::super::ops::commit(&commit_req, &engine).unwrap();
+        assert!(committed["Id"].as_str().unwrap().starts_with("sha256:"));
+        assert!(!engine.awake_needed(&engine.lock()));
+
+        // 6. Error path during copy open releases the hold cleanly.
+        let copy_err = engine.copy(&cid, asagiri_proto::copy_op::STAT, "/", 0).unwrap_err();
+        assert!(matches!(copy_err, Error::Io(ref e) if e.to_string() == "guest copy open failed"));
+        assert!(!engine.awake_needed(&engine.lock()));
+        assert!(quiet_for(&engine) <= 1);
+
+        assert_eq!(open_awake.load(Ordering::Relaxed), 6, "every copy/export/commit/upper open held the VM awake");
+        assert_eq!(stream_awake.load(Ordering::Relaxed), 5, "every active tar stream kept the VM awake mid-transfer");
+
+        drop(engine);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod volume_remove_tests {
+    use super::*;
+
+    fn test_image() -> Image {
+        Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            local_tag: false,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        }
+    }
+
+    fn container_with_volumes(engine: &Engine, image: &Image, name: &str, volumes: Vec<String>, anon_volumes: Vec<String>) -> String {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": image.name, "image_id": image.config_digest, "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}, "volumes": volumes, "anon_volumes": anon_volumes,
+        }))
+        .unwrap();
+        engine.create(Some(name.into()), spec, image).unwrap()
+    }
+
+    #[test]
+    fn volume_remove_refuses_users_across_states_and_force_ignores_missing() {
+        let dir = std::env::temp_dir().join(format!("asagiri-vol-rm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let image = test_image();
+
+        // Missing volume: 404 without force, 204 (Ok) with force.
+        assert!(matches!(engine.volume_remove("missing", false), Err(Error::NotFound(m)) if m == "get missing: no such volume"));
+        engine.volume_remove("missing", true).unwrap();
+
+        // Volume in use: refused with or without force across Created, Running, Exited.
+        engine.volume_ensure("used", serde_json::json!({}), false).unwrap();
+        engine.volume_ensure("anon-used", serde_json::json!({}), true).unwrap();
+        let holder = container_with_volumes(&engine, &image, "holder", vec!["used".into()], Vec::new());
+        let anon_holder = container_with_volumes(&engine, &image, "anon-holder", Vec::new(), vec!["anon-used".into()]);
+
+        for status in [Status::Created, Status::Running, Status::Exited] {
+            engine.lock().containers.get_mut(&holder).unwrap().status = status;
+            for force in [false, true] {
+                assert!(
+                    matches!(engine.volume_remove("used", force), Err(Error::Conflict(m)) if m == "remove used: volume is in use - [holder]"),
+                    "status={status:?} force={force}"
+                );
+                assert!(engine.volume_get("used").is_some());
+            }
+        }
+
+        // Multiple holders are sorted deterministically in the conflict message.
+        let holder2 = container_with_volumes(&engine, &image, "alpha-holder", vec!["used".into()], Vec::new());
+        assert!(matches!(
+            engine.volume_remove("used", true),
+            Err(Error::Conflict(m)) if m == "remove used: volume is in use - [alpha-holder, holder]"
+        ));
+
+        // Anonymous volume in use is also refused even with force.
+        assert!(matches!(
+            engine.volume_remove("anon-used", true),
+            Err(Error::Conflict(m)) if m == "remove anon-used: volume is in use - [anon-holder]"
+        ));
+
+        // Once containers are gone, force and non-force removal succeed.
+        engine.remove(&holder, false, false).unwrap();
+        engine.remove(&holder2, false, false).unwrap();
+        engine.remove(&anon_holder, false, false).unwrap();
+        engine.volume_remove("used", true).unwrap();
+        engine.volume_remove("anon-used", false).unwrap();
+        assert!(engine.volume_get("used").is_none());
+        assert!(engine.volume_get("anon-used").is_none());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saved_ref_matches_saved_byte_for_byte_and_roundtrips() {
+        use crate::daemon::{health, logfile, ports};
+        let dir = std::env::temp_dir().join(format!("asagiri-saved-ref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spec = Spec {
+            image: "registry.example.com/team/service:1.2.3".into(),
+            image_id: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            entrypoint: vec!["/usr/local/bin/entrypoint".into(), "--strict".into()],
+            cmd: vec!["serve".into(), "--port=8080".into()],
+            env: vec!["RUST_LOG=info".into(), "APP_ENV=production".into()],
+            cwd: "/srv/service".into(),
+            user: "1000:1000".into(),
+            checkpoint_wait: false,
+            auto_remove: false,
+            network_mode: "frontend".into(),
+            labels: serde_json::json!({
+                "com.docker.compose.project": "asagiri",
+                "com.docker.compose.service": "api",
+            }),
+            tty: true,
+            open_stdin: true,
+            restart: RestartPolicy { name: "on-failure".into(), max_retries: 5 },
+            console_size: Some((42, 132)),
+            aliases: vec!["api".into(), "api.internal".into()],
+            extra_hosts: vec!["10.10.0.5 db.internal".into()],
+            ports: vec![
+                ports::Binding {
+                    container_port: 8080,
+                    proto: "tcp".into(),
+                    host_ip: "127.0.0.1".into(),
+                    host_port: 18080,
+                },
+                ports::Binding {
+                    container_port: 5353,
+                    proto: "udp".into(),
+                    host_ip: String::new(),
+                    host_port: 0,
+                },
+            ],
+            exposed: vec![8080],
+            mounts: vec!["/host/data\t/data\trw".into()],
+            mount_info: vec![serde_json::json!({
+                "Type": "bind",
+                "Source": "/host/data",
+                "Destination": "/data",
+                "RW": true,
+            })],
+            mount_request: serde_json::json!({
+                "Binds": ["/host/data:/data:rw"],
+                "Mounts": [],
+                "Tmpfs": {"/run": "rw,noexec,nosuid,size=65536k"},
+                "Volumes": {"/var/lib/data": {}},
+            }),
+            volumes: vec!["named-data".into(), "shared-cache".into()],
+            anon_volumes: vec!["anon-00112233".into()],
+            privileged: true,
+            limits: Limits {
+                memory_max: 512 << 20,
+                cpu_quota: 150_000,
+                cpu_period: 100_000,
+                cpu_weight: 200,
+                pids_max: 256,
+                pids_limit_cleared: false,
+                shm_size: 128 << 20,
+                cpu_shares: 2048,
+                memory_swap: 1024 << 20,
+                memory_reservation: 256 << 20,
+                cpuset_cpus: "0-1".into(),
+                cpuset_mems: "0".into(),
+                nano_cpus: 1_500_000_000,
+            },
+            caps: 0x3fff,
+            cap_add: vec!["NET_ADMIN".into()],
+            cap_drop: vec!["MKNOD".into()],
+            security_opt: vec!["no-new-privileges:true".into()],
+            readonly_rootfs: true,
+            hostname: "api-node-1".into(),
+            stop_signal: Some(15),
+            stop_timeout: Some(25),
+            healthcheck: Some(health::Healthcheck {
+                test: vec!["CMD-SHELL".into(), "curl -fsS http://127.0.0.1:8080/healthz || exit 1".into()],
+                interval: 10_000_000_000,
+                timeout: 5_000_000_000,
+                start_period: 15_000_000_000,
+                start_interval: 2_000_000_000,
+                retries: 3,
+            }),
+            shell: vec!["/bin/bash".into(), "-o".into(), "pipefail".into(), "-c".into()],
+            init: Some(true),
+            extra_networks: vec![ExtraNetwork {
+                name: "backplane".into(),
+                aliases: vec!["api-bp".into()],
+                ipv4_address: "172.28.0.10".into(),
+                ipv6_address: "fd00:28::10".into(),
+                mac_address: "02:42:ac:1c:00:0a".into(),
+                gw_priority: 5,
+            }],
+            log_config: logfile::LogConfig {
+                kind: "json-file".into(),
+                config: std::collections::BTreeMap::from([
+                    ("max-file".into(), "4".into()),
+                    ("max-size".into(), "20m".into()),
+                ]),
+            },
+            ipv4_address: "172.20.0.9".into(),
+            ipv6_address: "fd00:20::9".into(),
+            mac_address: "02:42:ac:14:00:09".into(),
+            network_detached: true,
+            gw_priority: 10,
+            dns: vec!["1.1.1.1".into(), "8.8.8.8".into()],
+            dns_search: vec!["svc.cluster.local".into()],
+            dns_options: vec!["ndots:2".into(), "timeout:1".into()],
+            domainname: "example.internal".into(),
+            links: vec![Link {
+                id: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into(),
+                name: "redis".into(),
+                alias: "cache".into(),
+            }],
+            host_opts: serde_json::json!({
+                "Sysctls": {"net.core.somaxconn": "1024"},
+                "Ulimits": [{"Name": "nofile", "Soft": 4096, "Hard": 8192}],
+                "GroupAdd": ["wheel"],
+            }),
+            volumes_from: vec!["seed-data:ro".into()],
+            pid_mode: "host".into(),
+            wsl_distro: Some("Ubuntu".into()),
+            engine_service: false,
+            stdin_once: true,
+            exposed_port_keys: vec!["5353/udp".into(), "8080/tcp".into()],
+            process_label: "system_u:system_r:container_t:s0:c1,c2".into(),
+            mount_label: "system_u:object_r:container_file_t:s0:c1,c2".into(),
+            volume_layers: Vec::new(),
+            owner: None,
+            pod: None,
+            pause: false,
+            pod_id: None,
+            netns_path: None,
+        };
+
+        let log_dir = dir.join("containers").join("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        let c = Container {
+            lifecycle: Arc::new(Mutex::new(0)),
+            names_sync: Arc::default(),
+            start_gate: Arc::default(),
+            runtime_gpu: None,
+            link: LinkId::AGENT,
+            id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            name: "full-container".into(),
+            log: Arc::new(Mutex::new(logfile::Log::new(log_dir, &spec.log_config))),
+            spec,
+            layers: vec![
+                "sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
+                "sha256:2222222222222222222222222222222222222222222222222222222222222222".into(),
+            ],
+            created: UNIX_EPOCH + Duration::from_nanos(1_700_000_000_123_456_789),
+            status: Status::Exited,
+            started: Some(UNIX_EPOCH + Duration::from_nanos(1_700_000_010_222_333_444)),
+            finished: Some(UNIX_EPOCH + Duration::from_nanos(1_700_000_050_555_666_777)),
+            network_ids: BTreeMap::from([("backplane".to_owned(), "b".repeat(64))]),
+            exit_code: 137,
+            start_error: "exec format error".into(),
+            oom_killed: true,
+            vm_stopped: true,
+            stopped_by_user: true,
+            restart_count: 4,
+            restart_pending: true,
+            #[cfg(target_os = "macos")]
+            bind_start_event: 0,
+            exits: 4,
+            size: Some((42, 132)),
+            ip: Some([172, 20, 0, 9]),
+            pid: 4321,
+            forwards: None,
+            detached_ports: Vec::new(),
+            checkpoint: Default::default(),
+            in_guest: false,
+            paused: true,
+            extra_ips: vec![("backplane".into(), [172, 28, 0, 10])],
+            extra_ifs: vec![("backplane".into(), 1)],
+            ip6: Some([0xfd, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9]),
+            extra_ip6s: vec![("backplane".into(), [0xfd, 0, 0, 0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10])],
+            live: false,
+            early_input: vec![1, 2, 3],
+            early_close: true,
+            start_owed: false,
+            attached: Vec::new(),
+        };
+
+        // 1. Direct From<&Container> (health = None).
+        assert_eq!(serde_json::to_value(SavedRef::from(&c)).unwrap(), serde_json::to_value(Saved::from(&c)).unwrap());
+        assert_eq!(serde_json::to_string(&SavedRef::from(&c)).unwrap(), serde_json::to_string(&Saved::from(&c)).unwrap());
+        assert_eq!(serde_json::to_vec(&SavedRef::from(&c)).unwrap(), serde_json::to_vec(&Saved::from(&c)).unwrap());
+
+        // 2. Populated health state + full round-trip deserialization back into Saved.
+        let health = health::Health {
+            status: health::UNHEALTHY.into(),
+            failing_streak: 3,
+            log: VecDeque::from([health::Probe {
+                start: "2026-11-24T10:00:00.000000000Z".into(),
+                end: "2026-11-24T10:00:01.250000000Z".into(),
+                exit_code: 1,
+                output: "probe failed: connection refused\n".into(),
+            }]),
+        };
+        let saved_ref = SavedRef::from_container(&c, Some(&health));
+        let saved_owned = Saved::from_container(&c, Some(&health));
+
+        assert_eq!(serde_json::to_value(&saved_ref).unwrap(), serde_json::to_value(&saved_owned).unwrap());
+        let ref_bytes = serde_json::to_vec(&saved_ref).unwrap();
+        let owned_bytes = serde_json::to_vec(&saved_owned).unwrap();
+        assert_eq!(ref_bytes, owned_bytes);
+
+        let decoded: Saved = serde_json::from_slice(&ref_bytes).unwrap();
+        assert_eq!(decoded, saved_owned);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod exit_forwards_tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn engine_running(name: &str) -> (Arc<Engine>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("asagiri-exit-fwd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        engine.stopped.store(true, Ordering::SeqCst);
+        let image = Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            local_tag: false,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        }))
+        .unwrap();
+        let id = engine.create(Some(name.into()), spec, &image).unwrap();
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        (engine, id, dir)
+    }
+
+    /// `/asagiri/win-ports` must keep a port published with no address apart
+    /// from an explicit 0.0.0.0, so asagiri-win keeps the first on loopback.
+    #[test]
+    fn published_ports_report_no_address_as_asked() {
+        let (engine, id, dir) = engine_running("winports");
+        let bind = |host_ip: &str, port: u16| super::super::ports::Binding {
+            container_port: 80,
+            proto: "tcp".into(),
+            host_ip: host_ip.into(),
+            host_port: port,
+        };
+        let bound = vec![
+            (bind("", 18140), "0.0.0.0".to_owned(), 18140),
+            (bind("0.0.0.0", 18141), "0.0.0.0".to_owned(), 18141),
+            (bind("127.0.0.1", 18142), "127.0.0.1".to_owned(), 18142),
+        ];
+        engine.lock().containers.get_mut(&id).unwrap().forwards =
+            Some(super::super::ports::Forwards::test_dummy(bound, None, || {}));
+        let got: Vec<(String, u16)> = engine.published_ports().into_iter().map(|p| (p.host_ip, p.host_port)).collect();
+        assert_eq!(
+            got,
+            vec![(String::new(), 18140), ("0.0.0.0".to_owned(), 18141), ("127.0.0.1".to_owned(), 18142)]
+        );
+        engine.lock().containers.get_mut(&id).unwrap().forwards = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A bind error can name the container that holds the port, without
+    /// blaming the container doing the bind or another protocol/address.
+    #[test]
+    fn port_holder_names_our_container_holding_the_port() {
+        let (engine, id, _dir) = engine_running("holder-a");
+        let binding = super::super::ports::Binding { container_port: 80, proto: "tcp".into(), host_ip: "".into(), host_port: 8000 };
+        engine.mark_running_with_ports_for_test(&id, [172, 17, 0, 2], vec![(binding, "0.0.0.0".into(), 8000)]);
+
+        assert!(engine.port_holder(8000, "tcp", "0.0.0.0", "another-id").is_some_and(|h| h.contains("holder-a")), "the holder's name");
+        assert_eq!(engine.port_holder(8000, "tcp", "0.0.0.0", &id), None, "never blame the container binding the port");
+        assert_eq!(engine.port_holder(8000, "udp", "0.0.0.0", "another-id"), None, "tcp and udp are different ports");
+        assert_eq!(engine.port_holder(8000, "tcp", "::", "another-id"), None, "IPv4 and IPv6 wildcards are different listeners");
+        assert_eq!(engine.port_holder(8001, "tcp", "0.0.0.0", "another-id"), None);
+        assert!(engine.port_holder(8000, "tcp", "127.0.0.1", "another-id").is_some(), "a wildcard covers a concrete address");
+
+        // Internal containerd/CRI tasks must never leak into Docker error messages.
+        engine.lock().containers.get_mut(&id).unwrap().spec.owner = Some(super::Owner {
+            namespace: "k8s.io".into(),
+            id: "pod-1".into(),
+        });
+        assert_eq!(engine.port_holder(8000, "tcp", "0.0.0.0", "another-id"), None, "owned ctrd/CRI tasks stay hidden from Docker errors");
+    }
+
+    /// `Event::Exited` must drop (unpublish + close listeners + join threads)
+    /// `c.forwards` outside `self.state` BEFORE setting `c.status = Exited`
+    /// and notifying `self.changed`, so a rapid `docker restart` (`wait("not-running")`
+    /// -> `start`) never binds against still-open sockets or has its new DNAT
+    /// rules wiped by a delayed `Forwards::drop` (#649).
+    #[test]
+    fn event_exited_drops_forwards_before_marking_exited_or_waking_restart() {
+        let (engine, id, dir) = engine_running("ordered");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let saw_running_on_drop = Arc::new(AtomicBool::new(false));
+        let second_dropped = Arc::new(AtomicBool::new(false));
+        let drop_count = Arc::new(AtomicUsize::new(0));
+
+        let fw = {
+            let engine = engine.clone();
+            let id = id.clone();
+            let dropped = dropped.clone();
+            let saw_running = saw_running_on_drop.clone();
+            let second_dropped = second_dropped.clone();
+            let drop_count = drop_count.clone();
+            super::super::ports::Forwards::test_dummy(Vec::new(), Some(listener), move || {
+                // Acquiring `engine.lock()` proves `Forwards::drop` runs outside `self.state`.
+                let mut st = engine.lock();
+                let c = st.containers.get_mut(&id).unwrap();
+                assert!(c.forwards.is_none(), "c.forwards must already be taken");
+                saw_running.store(c.status == Status::Running, Ordering::SeqCst);
+                // Simulate a concurrent start/connect/set_ports installing a second
+                // `Forwards` while the lock was released: `Event::Exited` must drop
+                // it too before transitioning to `Exited`.
+                let count = drop_count.clone();
+                let second = second_dropped.clone();
+                c.forwards = Some(super::super::ports::Forwards::test_dummy(Vec::new(), None, move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    second.store(true, Ordering::SeqCst);
+                }));
+                drop(st);
+                // Widen any window where a racing `wait("not-running")` could wake early.
+                std::thread::sleep(Duration::from_millis(40));
+                drop_count.fetch_add(1, Ordering::SeqCst);
+                dropped.store(true, Ordering::SeqCst);
+            })
+        };
+        engine.lock().containers.get_mut(&id).unwrap().forwards = Some(fw);
+
+        let waiter = {
+            let (engine, id) = (engine.clone(), id.clone());
+            let (dropped, second_dropped) = (dropped.clone(), second_dropped.clone());
+            std::thread::spawn(move || {
+                let code = engine.wait(&id, "not-running").unwrap();
+                assert_eq!(code, 0);
+                // The instant `docker restart`'s `wait("not-running")` wakes up,
+                // every old `Forwards` has ALREADY finished dropping/unpublishing
+                // and the bound port is free to rebind immediately.
+                assert!(dropped.load(Ordering::SeqCst), "old Forwards must drop before wait wakes");
+                assert!(second_dropped.load(Ordering::SeqCst), "raced Forwards must also drop before wait wakes");
+                let rebound = TcpListener::bind(("127.0.0.1", port));
+                assert!(rebound.is_ok(), "port {port} must already be closed when wait returns: {rebound:?}");
+            })
+        };
+        // Let the waiter enter `self.changed.wait`.
+        std::thread::sleep(Duration::from_millis(30));
+        engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code: 0, oom: false });
+        waiter.join().unwrap();
+
+        assert!(saw_running_on_drop.load(Ordering::SeqCst), "c.status must still be Running while old Forwards drops");
+        assert_eq!(drop_count.load(Ordering::SeqCst), 2);
+        let st = engine.lock();
+        assert_eq!(st.containers[&id].status, Status::Exited);
+        assert!(st.containers[&id].forwards.is_none());
+        drop(st);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `remove()` must also drop any leftover `c.forwards` outside `self.state`.
+    #[test]
+    fn remove_drops_forwards_outside_state_lock() {
+        let (engine, id, dir) = engine_running("rm-outside-lock");
+        let dropped = Arc::new(AtomicBool::new(false));
+        {
+            let engine_ref = engine.clone();
+            let dropped_ref = dropped.clone();
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Exited;
+            c.forwards = Some(super::super::ports::Forwards::test_dummy(Vec::new(), None, move || {
+                // Must not deadlock: `self.state` is not held when `Forwards` drops.
+                let _st = engine_ref.lock();
+                dropped_ref.store(true, Ordering::SeqCst);
+            }));
+        }
+        engine.remove(&id, false, false).unwrap();
+        assert!(dropped.load(Ordering::SeqCst), "remove() must drop leftover Forwards before returning");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Refusing `exec_create` and `exec_start` on a paused non-builder container
+    /// returns 409 Conflict instead of cloning a child into a frozen cgroup (#948).
+    #[test]
+    fn exec_create_and_start_refuse_paused_non_builder_container() {
+        let (engine, id, dir) = engine_running("exec-paused-conflict");
+        let cfg = || ExecConfig {
+            console_size: None,
+            argv: vec!["true".into()],
+            env: Vec::new(),
+            cwd: "/".into(),
+            user: String::new(),
+            tty: true,
+            stdin: false,
+            privileged: false,
+            internal: false,
+            caps: None,
+            report: false,
+        };
+
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        match engine.exec_create(&id, cfg()) {
+            Err(Error::Conflict(msg)) => assert!(msg.contains("is paused, unpause the container before exec"), "{msg}"),
+            other => panic!("expected Conflict on paused exec_create, got {other:?}"),
+        }
+
+        engine.lock().containers.get_mut(&id).unwrap().paused = false;
+        let exec_id = engine.exec_create(&id, cfg()).unwrap();
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        let attempts_before = engine.boot_attempts.load(Ordering::SeqCst);
+        match engine.exec_start(&exec_id) {
+            Err(Error::Conflict(msg)) => assert!(msg.contains("is paused, unpause the container before exec"), "{msg}"),
+            other => panic!("expected Conflict on paused exec_start, got {other:?}"),
+        }
+        assert_eq!(engine.boot_attempts.load(Ordering::SeqCst), attempts_before, "paused exec_start must not touch VM");
+        assert!(engine.with_exec(&exec_id, |e| !e.running && e.exit_code.is_none()).unwrap());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression test for #311 / #1121 (`start-stall-exec`): while a container's
+    /// `start_gate` is shut (filling a new volume), `exec_create` with a named
+    /// user returns immediately without blocking on `start_gate`, and `exec_start`
+    /// that entered `wait_for_start` before a concurrent `docker pause` froze the
+    /// container waits for `unpause` instead of failing the TCP upgrade with 409.
+    #[test]
+    fn exec_during_shut_start_gate_skips_early_user_read_and_waits_out_concurrent_pause() {
+        let (engine, id, dir) = engine_running("exec-start-stall-pause");
+        let guard = engine.lock().containers.get(&id).unwrap().start_gate.clone().shut();
+        let exec_id = engine
+            .exec_create(
+                &id,
+                ExecConfig {
+                    console_size: None,
+                    argv: vec!["id".into(), "-un".into()],
+                    env: Vec::new(),
+                    cwd: "/".into(),
+                    user: "dev".into(),
+                    tty: false,
+                    stdin: false,
+                    privileged: false,
+                    caps: None,
+                    internal: false,
+                    report: false,
+                },
+            )
+            .expect("exec_create must not block on shut start_gate");
+        assert_eq!(engine.boot_attempts.load(Ordering::SeqCst), 0, "exec_create during shut start_gate must not read VM");
+
+        engine.stopped.store(true, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        let eng_bg = engine.clone();
+        let exec_bg = exec_id.clone();
+        let worker = std::thread::spawn(move || {
+            let res = eng_bg.exec_start(&exec_bg).map(|_| ());
+            let _ = tx.send(res);
+        });
+
+        let wait_running = std::time::Instant::now();
+        while !engine.with_exec(&exec_id, |e| e.running).unwrap_or(false) {
+            assert!(wait_running.elapsed() < Duration::from_secs(5), "exec_start did not enter wait_for_start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Concurrent `docker pause` freezes the container just as `start_gate` opens.
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        drop(guard);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(rx.try_recv().is_err(), "exec_start must wait while paused after start_gate, not return 409");
+
+        // `docker unpause` clears `c.paused` and notifies `self.changed`, letting `exec_start` proceed to `vm()`.
+        engine.lock().containers.get_mut(&id).unwrap().paused = false;
+        engine.changed.notify_all();
+        match rx.recv_timeout(Duration::from_secs(5)).expect("exec_start did not wake on unpause") {
+            Err(Error::Io(e)) => assert!(e.to_string().contains("Asagiri is stopped"), "unexpected io error: {e}"),
+            other => panic!("expected stopped VM error after unpause, got {other:?}"),
+        }
+        worker.join().unwrap();
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression test for #1131 / #1122 follow-ups: if a container paused
+    /// during `wait_for_start` stays paused past `pause_wait`, `exec_start`
+    /// times out with HTTP 409 `Error::Conflict` and resets `x.running = false`
+    /// instead of leaking a blocked `asagiri-api` thread forever.
+    #[test]
+    fn exec_pause_wait_times_out_cleanly_when_container_stays_paused() {
+        let (engine, id, dir) = engine_running("exec-pause-timeout");
+        let guard = engine.lock().containers.get(&id).unwrap().start_gate.clone().shut();
+        let exec_id = engine
+            .exec_create(
+                &id,
+                ExecConfig {
+                    console_size: None,
+                    argv: vec!["true".into()],
+                    env: Vec::new(),
+                    cwd: "/".into(),
+                    user: String::new(),
+                    tty: false,
+                    stdin: false,
+                    privileged: false,
+                    caps: None,
+                    internal: false,
+                    report: false,
+                },
+            )
+            .unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let eng_bg = engine.clone();
+        let exec_bg = exec_id.clone();
+        let worker = std::thread::spawn(move || {
+            let res = eng_bg.exec_start_timeout(&exec_bg, Duration::from_millis(50)).map(|_| ());
+            let _ = tx.send(res);
+        });
+
+        let wait_running = std::time::Instant::now();
+        while !engine.with_exec(&exec_id, |e| e.running).unwrap_or(false) {
+            assert!(wait_running.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Freeze container and open `start_gate`, leaving `c.paused = true` permanently.
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        drop(guard);
+
+        match rx.recv_timeout(Duration::from_secs(2)).expect("exec_start must time out instead of blocking forever") {
+            Err(Error::Conflict(msg)) => assert!(msg.contains("is paused, unpause the container before exec"), "{msg}"),
+            other => panic!("expected Conflict after pause timeout, got {other:?}"),
+        }
+        worker.join().unwrap();
+        assert_eq!(
+            engine.with_exec(&exec_id, |e| (e.running, e.exit_code)).unwrap(),
+            (false, None),
+            "timed-out paused exec must reset running=false without burning exit_code"
+        );
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression test for #1104: unstarted exec instances are listed in
+    /// `exec_ids` while the container runs and are dropped when the container
+    /// stops so they cannot run after a subsequent start, finished execs stay
+    /// inspectable until container removal (#551), and `exec_capture` removes
+    /// its internal record when `exec_start` fails.
+    #[test]
+    fn unstarted_execs_drop_on_stop_exec_ids_tracks_active_and_exec_capture_cleans_up() {
+        let (engine, id, dir) = engine_running("exec-drop-on-stop");
+        let user_cfg = |cmd: &str| ExecConfig {
+            console_size: None,
+            argv: vec![cmd.into()],
+            env: Vec::new(),
+            cwd: "/".into(),
+            user: String::new(),
+            tty: false,
+            stdin: false,
+            privileged: false,
+            internal: false,
+            caps: None,
+            report: false,
+        };
+        let internal_cfg = |cmd: &str| ExecConfig { internal: true, ..user_cfg(cmd) };
+
+        assert!(engine.exec_ids(&id).is_empty());
+        let unstarted = engine.exec_create(&id, user_cfg("echo")).unwrap();
+        let internal_unstarted = engine.exec_create(&id, internal_cfg("kubectl")).unwrap();
+        assert_eq!(engine.exec_ids(&id), vec![unstarted.clone()], "internal execs stay out of ExecIDs");
+
+        let finished = engine.exec_create(&id, user_cfg("/nonexistent")).unwrap();
+        engine.lock().execs.get_mut(&finished).unwrap().running = true;
+        let mut expected_active = vec![unstarted.clone(), finished.clone()];
+        expected_active.sort();
+        assert_eq!(engine.exec_ids(&id), expected_active);
+
+        engine.on_event(LinkId::AGENT, Event::Exited { id: &finished, code: 127, oom: false });
+        assert_eq!(engine.exec_ids(&id), vec![unstarted.clone()], "exited exec leaves ExecIDs");
+        assert_eq!(engine.with_exec(&finished, |e| (e.running, e.exit_code)).unwrap(), (false, Some(127)));
+
+        // `exec_capture` whose `exec_start` fails (engine stopped, no VM) must not leak an internal record.
+        engine.stopped.store(true, Ordering::SeqCst);
+        assert!(engine.exec_capture(&id, &["true"]).is_err());
+        assert_eq!(engine.lock().execs.len(), 3, "failed exec_capture must remove its own exec record");
+
+        // Stopping the container drops unstarted execs so neither inspect nor a later start sees them.
+        engine.on_event(LinkId::AGENT, Event::Exited { id: &id, code: 0, oom: false });
+        assert!(engine.exec_ids(&id).is_empty());
+        assert!(matches!(engine.exec_start(&unstarted), Err(Error::NotFound(m)) if m == format!("No such exec instance: {unstarted}")));
+        assert!(matches!(engine.with_exec(&unstarted, |_| ()), Err(Error::NotFound(m)) if m == format!("No such exec instance: {unstarted}")));
+        assert!(matches!(engine.with_exec(&internal_unstarted, |_| ()), Err(Error::NotFound(_))));
+        assert_eq!(engine.with_exec(&finished, |e| (e.running, e.exit_code)).unwrap(), (false, Some(127)));
+        assert!(matches!(engine.exec_start(&finished), Err(Error::Conflict(m)) if m.contains("is not running")));
+
+        // Starting the container again still refuses the dropped pre-stop exec with 404.
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        assert!(matches!(engine.exec_start(&unstarted), Err(Error::NotFound(m)) if m == format!("No such exec instance: {unstarted}")));
+        assert!(matches!(engine.with_exec(&unstarted, |_| ()), Err(Error::NotFound(m)) if m == format!("No such exec instance: {unstarted}")));
+        assert!(matches!(engine.exec_start(&finished), Err(Error::Conflict(m)) if m == "exec has already run"));
+
+        // Removing the container cleans up finished exec records too.
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Exited;
+        engine.remove(&id, false, false).unwrap();
+        assert!(matches!(engine.with_exec(&finished, |_| ()), Err(Error::NotFound(_))));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Regression test for #989: `asagiri-k8s` (`dev.asagiri.k8s`) bind-mounts `/Users`
+    /// and `/Volumes` on macOS (and `/mnt` on Linux/WSL) for pod `hostPath`
+    /// access, which must NOT cause `mac_bind_sources` or `wsl_bind_sources` to
+    /// watch the entire host filesystem, while ordinary containers keep theirs;
+    /// and `k8s_timer_slack_opt` sets 10 ms timer coalescing only for `asagiri-k8s`.
+    #[test]
+    fn k8s_node_skips_host_bind_watchers_and_gets_timer_slack() {
+        let (engine, app_id, dir) = engine_running("k8s-bind-watch");
+        {
+            let mut st = engine.lock();
+            let app = st.containers.get_mut(&app_id).unwrap();
+            app.spec.mounts = vec![
+                "/mnt/mac/Users/alice/app\t/app\t".into(),
+                "/mnt/c/Users/alice/app\t/win\t".into(),
+            ];
+            assert_eq!(super::k8s_timer_slack_opt(&app.name, &app.spec), None);
+            assert_eq!(super::k8s_rootfs_rshared_opt(&app.name, &app.spec), None);
+
+            let mut k8s = Container {
+                lifecycle: Arc::new(Mutex::new(0)),
+                names_sync: Arc::default(),
+                start_gate: Arc::default(),
+                runtime_gpu: None,
+                link: LinkId::AGENT,
+                id: "k8s00000000000000000000000000000".into(),
+                name: "asagiri-k8s".into(),
+                layers: Vec::new(),
+                spec: app.spec.clone(),
+                created: SystemTime::now(),
+                status: Status::Running,
+                started: Some(SystemTime::now()),
+                finished: None,
+                network_ids: BTreeMap::new(),
+                exit_code: 0,
+                start_error: String::new(),
+                oom_killed: false,
+                vm_stopped: false,
+                stopped_by_user: false,
+                restart_count: 0,
+                restart_pending: false,
+                #[cfg(target_os = "macos")]
+                bind_start_event: 0,
+                exits: 0,
+                size: None,
+                ip: None,
+                pid: 42,
+                forwards: None,
+                detached_ports: Vec::new(),
+                checkpoint: Default::default(),
+                in_guest: false,
+                paused: false,
+                extra_ips: Vec::new(),
+                extra_ifs: Vec::new(),
+                ip6: None,
+                extra_ip6s: Vec::new(),
+                live: true,
+                early_input: Vec::new(),
+                early_close: false,
+                start_owed: false,
+                log: Arc::new(Mutex::new(super::super::logfile::Log::new(
+                    super::super::logfile::dir(engine.store.root(), "k8s00000000000000000000000000000"),
+                    &app.spec.log_config,
+                ))),
+                attached: Vec::new(),
+            };
+            k8s.spec.privileged = true;
+            k8s.spec.labels = serde_json::json!({"dev.asagiri.k8s": "1"});
+            k8s.spec.mounts = vec![
+                "/mnt/mac/Users\t/Users\t".into(),
+                "/mnt/mac/Volumes\t/Volumes\t".into(),
+                "/mnt/c\t/mnt/c\t".into(),
+            ];
+            // Unprivileged `asagiri-k8s` or differently-named privileged container with
+            // `dev.asagiri.k8s=1` must NOT be treated as the k8s node.
+            k8s.spec.privileged = false;
+            assert!(!super::is_k8s_node(&k8s));
+            assert!(super::watches_host_binds(&k8s));
+            assert_eq!(super::k8s_timer_slack_opt(&k8s.name, &k8s.spec), None);
+            assert_eq!(super::k8s_rootfs_rshared_opt(&k8s.name, &k8s.spec), None);
+
+            k8s.spec.privileged = true;
+            k8s.name = "not-asagiri-k8s".into();
+            assert!(!super::is_k8s_node(&k8s));
+            assert!(super::watches_host_binds(&k8s));
+            assert_eq!(super::k8s_timer_slack_opt(&k8s.name, &k8s.spec), None);
+            assert_eq!(super::k8s_rootfs_rshared_opt(&k8s.name, &k8s.spec), None);
+
+            k8s.name = "asagiri-k8s".into();
+            assert!(super::is_k8s_node(&k8s));
+            assert_eq!(
+                super::k8s_timer_slack_opt(&k8s.name, &k8s.spec).as_deref(),
+                Some("timerslack\t10000000")
+            );
+            assert_eq!(
+                super::k8s_rootfs_rshared_opt(&k8s.name, &k8s.spec).as_deref(),
+                Some("rootfs_prop\trshared")
+            );
+
+            st.containers.insert(k8s.id.clone(), k8s);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(engine.mac_bind_sources().into_keys().collect::<Vec<_>>(), vec!["/Users/alice/app".to_owned()]);
+            assert!(engine.has_unwatched_mac_binds(), "running asagiri-k8s with /mnt/mac mounts must disable the global bind cache lease");
+        }
+        assert_eq!(engine.wsl_bind_sources("/mnt/"), vec!["/mnt/c/Users/alice/app".to_owned()]);
+
+        // When only `asagiri-k8s` runs, no host bind watcher roots remain at all.
+        engine.lock().containers.get_mut(&app_id).unwrap().status = Status::Exited;
+        #[cfg(target_os = "macos")]
+        {
+            assert!(engine.mac_bind_sources().is_empty());
+            assert!(engine.has_unwatched_mac_binds());
+        }
+        assert!(engine.wsl_bind_sources("/mnt/").is_empty());
+
+        // Stopping `asagiri-k8s` clears the unwatched-mounts guard so normal bind mounts can lease again.
+        for c in engine.lock().containers.values_mut() {
+            c.status = Status::Exited;
+        }
+        #[cfg(target_os = "macos")]
+        assert!(!engine.has_unwatched_mac_binds());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn privileged_machine_gets_devsync_loop_opt_and_regular_privileged_does_not() {
+        let (engine, app_id, dir) = engine_running("machine-devsync-opt");
+        {
+            let st = engine.lock();
+            let base = &st.containers.get(&app_id).unwrap().spec;
+
+            // Regular privileged container: no devsync opt (#28 preserved).
+            let mut reg = base.clone();
+            reg.privileged = true;
+            assert_eq!(super::machine_devsync_opt("app", &reg), None);
+
+            // Unprivileged machine: no devsync opt.
+            let mut unpriv_m = base.clone();
+            unpriv_m.labels = serde_json::json!({crate::machine::LABEL: "pmos"});
+            assert_eq!(super::machine_devsync_opt("machine-pmos", &unpriv_m), None);
+
+            // Mismatched container name vs dev.asagiri.machine label: refused.
+            let mut mismatch = unpriv_m.clone();
+            mismatch.privileged = true;
+            assert_eq!(super::machine_devsync_opt("machine-other", &mismatch), None);
+
+            // Privileged machine with matching name and host-only label: gets devsync\tloop.
+            assert_eq!(super::machine_devsync_opt("machine-pmos", &mismatch).as_deref(), Some("devsync\tloop"));
+            assert_eq!(super::machine_devsync_opt("/machine-pmos", &mismatch).as_deref(), Some("devsync\tloop"));
+        }
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn domain_router_uses_deterministic_three_tier_precedence_and_skips_unroutable() {
+        let dir = std::env::temp_dir().join(format!("asagiri-domain-tiers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let img = asagiri_image::Image {
+            mirror: None,
+            name: "alpine:1".into(),
+            digest: "sha256:0123".into(),
+            index_digest: None,
+            local_tag: false,
+            config_digest: "sha256:0123".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let mk_spec = |net: &str, labels: serde_json::Value| -> Spec {
+            serde_json::from_value(serde_json::json!({
+                "image": "alpine:1", "image_id": "sha256:0123", "entrypoint": [], "cmd": ["sh"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false,
+                "network_mode": net, "labels": labels,
+                "restart": {"name": "no", "max_retries": 0}
+            }))
+            .unwrap()
+        };
+
+        // Attacker created FIRST with `dev.asagiri.domain=web,api.shop,custom` and an unroutable `--network none` sibling.
+        let blackhole_id = engine
+            .create(Some("blackhole".into()), mk_spec("none", serde_json::json!({"dev.asagiri.domain": "custom,web"})), &img)
+            .unwrap();
+        let spoof_id = engine
+            .create(Some("spoof".into()), mk_spec("bridge", serde_json::json!({"dev.asagiri.domain": "web,api.shop,custom,bad/host"})), &img)
+            .unwrap();
+        let compose_id = engine
+            .create(
+                Some("shop-api-1".into()),
+                mk_spec("bridge", serde_json::json!({"com.docker.compose.service": "api", "com.docker.compose.project": "shop"})),
+                &img,
+            )
+            .unwrap();
+        let web_id = engine.create(Some("web".into()), mk_spec("bridge", serde_json::json!({})), &img).unwrap();
+
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        {
+            let mut st = engine.lock();
+            for (idx, (id, ip)) in [
+                (&blackhole_id, None),
+                (&spoof_id, Some([172, 17, 0, 10])),
+                (&compose_id, Some([172, 17, 0, 11])),
+                (&web_id, Some([172, 17, 0, 12])),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let c = st.containers.get_mut(id).unwrap();
+                c.created = t0 + Duration::from_secs(idx as u64);
+                c.status = Status::Running;
+                c.ip = ip;
+            }
+        }
+
+        // Tier 1 beats Tier 3 even though `spoof` was created earlier.
+        assert_eq!(engine.route("web.asagiri.localhost").unwrap().id, web_id);
+        assert_eq!(engine.route(&format!("{}.asagiri.localhost", &web_id[..12])).unwrap().id, web_id);
+        // Tier 2 (`api.shop`) beats Tier 3 (`spoof` claiming `api.shop`).
+        assert_eq!(engine.route("api.shop.asagiri.localhost").unwrap().id, compose_id);
+        // Tier 3 skips unroutable `blackhole` (`c.ip == None`) and routes `custom` to `spoof`.
+        assert_eq!(engine.route("custom.asagiri.localhost").unwrap().id, spoof_id);
+        // Malformed hostnames (`..`, empty Compose labels `.`) never match.
+        assert!(engine.route(".asagiri.localhost").is_none());
+        assert!(engine.route("bad/host.asagiri.localhost").is_none());
+
+        // Deterministic tie-breaking within Tier 3: earlier `(created, id)` wins.
+        let later_id = engine
+            .create(Some("later-custom".into()), mk_spec("bridge", serde_json::json!({"dev.asagiri.domain": "custom"})), &img)
+            .unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&later_id).unwrap();
+            c.created = t0 + Duration::from_secs(99);
+            c.status = Status::Running;
+            c.ip = Some([172, 17, 0, 13]);
+        }
+        assert_eq!(engine.route("custom.asagiri.localhost").unwrap().id, spoof_id);
+
+        // `index()` deduplicates, excludes unroutable `blackhole`, and rejects invalid domain syntax.
+        let listed: Vec<String> = engine.index().into_iter().map(|e| e.domain).collect();
+        assert_eq!(listed.iter().filter(|d| d.starts_with("custom.")).count(), 1, "{listed:?}");
+        assert!(!listed.iter().any(|d| d.starts_with("blackhole.") || d.contains('/')), "{listed:?}");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// 10 ms timer slack applied to `asagiri-k8s` (`dev.asagiri.k8s`) so `k3s`'s dozens of
+/// staggered 100 ms `watch_progress` / `kine` / `cAdvisor` timers coalesce
+/// cleanly instead of waking virtual CPUs thousands of times per second (#989).
+const K8S_TIMER_SLACK_NS: u64 = 10_000_000;
+
+fn is_k8s_node(c: &Container) -> bool {
+    is_k8s_node_spec(&c.name, &c.spec)
+}
+
+fn is_k8s_node_spec(name: &str, spec: &Spec) -> bool {
+    name == crate::k8s::NAME && spec.privileged && spec.labels.get("dev.asagiri.k8s").is_some()
+}
+
+fn watches_host_binds(c: &Container) -> bool {
+    c.status == Status::Running && !is_k8s_node(c)
+}
+
+fn k8s_timer_slack_opt(name: &str, spec: &Spec) -> Option<String> {
+    is_k8s_node_spec(name, spec).then(|| format!("timerslack\t{K8S_TIMER_SLACK_NS}"))
+}
+
+fn k8s_rootfs_rshared_opt(name: &str, spec: &Spec) -> Option<String> {
+    is_k8s_node_spec(name, spec).then(|| "rootfs_prop\trshared".to_owned())
+}
+
+/// A privileged container whose name is `machine-<label>` for its nonempty
+/// `dev.asagiri.machine` label (`names_machine`, proved for every name).
+fn is_privileged_machine_spec(name: &str, spec: &Spec) -> bool {
+    spec.privileged && spec.labels.get(crate::machine::LABEL).and_then(serde_json::Value::as_str).is_some_and(|m| names_machine(name, m))
+}
+
+fn machine_devsync_opt(name: &str, spec: &Spec) -> Option<String> {
+    is_privileged_machine_spec(name, spec).then(|| "devsync\tloop".to_owned())
+}
+
+/// Whether a guest `Run` error reports that an image layer was missing under
+/// `/var/lib/asagiri/layers` (`asagiri-init`'s `roots::acquire` formats this as
+/// `"layer <digest> is not unpacked"`).
+/// Resolves `(process_label, mount_label)` for an owned (CRI / containerd)
+/// container, inheriting the pod holder's MCS label so containers in the same
+/// pod can share `:Z` (`selinux_relabel`) volumes while privileged / hostPID /
+/// hostIPC containers without explicit overrides remain unconfined.
+fn resolve_owned_selinux_labels(
+    spec: &Spec,
+    donor: Option<(&str, &str)>,
+    host: &super::selinux::Host,
+) -> Result<(String, String), String> {
+    let ipc_mode = spec.host_opts["IpcMode"].as_str().unwrap_or("");
+    let unconfined_by_mode = spec.privileged || ipc_mode == "host" || spec.pid_mode == "host";
+    let label_opts = super::selinux::parse_label_opts(&spec.security_opt)?;
+    if spec.privileged && !label_opts.disabled && !label_opts.has_process_override() {
+        let Some(spc) = super::selinux::spc_process_label(host) else {
+            return Ok((String::new(), String::new()));
+        };
+        let mnt = donor
+            .map(|(_, donor_mnt)| donor_mnt)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_default();
+        if !mnt.is_empty() {
+            super::selinux::reserve_container_labels("", &mnt);
+        }
+        return Ok((spc, mnt));
+    }
+    if let Some((donor_proc, donor_mnt)) = donor
+        && !label_opts.disabled
+        && !label_opts.has_process_override()
+        && label_opts.filetype.is_none()
+        && !unconfined_by_mode
+        && (!donor_proc.is_empty() || !donor_mnt.is_empty())
+    {
+        super::selinux::reserve_container_labels(donor_proc, donor_mnt);
+        return Ok((donor_proc.to_owned(), donor_mnt.to_owned()));
+    }
+    let mut effective_opts = Vec::new();
+    if label_opts.level.is_none()
+        && !label_opts.disabled
+        && (!unconfined_by_mode || label_opts.has_process_override())
+        && let Some((donor_proc, _)) = donor
+        && let Some(donor_level) = donor_proc.splitn(4, ':').nth(3).filter(|l| !l.is_empty())
+    {
+        effective_opts.push(format!("label=level:{donor_level}"));
+    }
+    effective_opts.extend(spec.security_opt.iter().cloned());
+    let (proc_lbl, mnt_lbl) = if std::ptr::eq(host, super::selinux::host()) {
+        super::selinux::labels_for(&effective_opts, unconfined_by_mode)?
+    } else {
+        let mut pool = super::selinux::McsPool::new();
+        super::selinux::labels_for_in(&effective_opts, unconfined_by_mode, host, &mut pool)?
+    };
+    Ok((proc_lbl.unwrap_or_default(), mnt_lbl.unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod unpack_answer_tests {
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    use asagiri_image::registry::LayerSink;
+
+    // A layer the guest computed is kept only with the config's diff_id;
+    // one it reports `present` only when this store saw the blob unpack
+    // to that diff_id itself: proved for every answer by
+    // proofs/asagiri-engine-unpack-matches.rs.
+
+    /// Writing 16 MiB into an `UnpackSink` whose peer never reads must never
+    /// block the caller: the bounded queue fills, aborts the tee cleanly, and
+    /// `finish` returns right away without hanging.
+    ///
+    /// It times calls in milliseconds, so it runs alone in a process of its
+    /// own: beside a hundred tests that fork and map memory in the same
+    /// address space, a call that blocks on nothing still waited 180-260 ms.
+    #[test]
+    fn stalled_unpack_sink_never_blocks_download_or_finish() {
+        if !crate::alone::rerun("daemon::engine::unpack_answer_tests::stalled_unpack_sink_never_blocks_download_or_finish") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("asagiri-unpack-stall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = asagiri_image::Store::open(&dir).unwrap();
+        let (host_sock, _stalled_peer) = UnixStream::pair().unwrap();
+        super::set_unpack_timeouts(host_sock.as_raw_fd(), super::UNPACK_IO_TIMEOUT).unwrap();
+        let f = std::fs::File::from(OwnedFd::from(host_sock));
+
+        let mut sink = super::UnpackSink::spawn(
+            None,
+            f,
+            b"header".to_vec(),
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
+            store.diff_ids(),
+            None,
+            std::sync::Arc::default(),
+            None,
+        )
+        .unwrap();
+
+        let chunk = vec![0xa5u8; 256 * 1024];
+        let t_write = Instant::now();
+        for _ in 0..64 {
+            sink.write_all(&chunk).unwrap();
+        }
+        let write_elapsed = t_write.elapsed();
+        assert!(
+            write_elapsed < Duration::from_millis(100),
+            "UnpackSink::write blocked for {write_elapsed:?}"
+        );
+        assert!(sink.aborted, "stalled stream must mark UnpackSink aborted");
+
+        let t_finish = Instant::now();
+        Box::new(sink).finish("sha256:2222222222222222222222222222222222222222222222222222222222222222");
+        let finish_elapsed = t_finish.elapsed();
+        assert!(
+            finish_elapsed < Duration::from_millis(100),
+            "UnpackSink::finish blocked for {finish_elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn healthy_unpack_sink_streams_chunks_and_records_diff_id() {
+        let dir = std::env::temp_dir().join(format!("asagiri-unpack-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = asagiri_image::Store::open(&dir).unwrap();
+        let (host_sock, mut guest_sock) = UnixStream::pair().unwrap();
+        super::set_unpack_timeouts(host_sock.as_raw_fd(), super::UNPACK_IO_TIMEOUT).unwrap();
+        let f = std::fs::File::from(OwnedFd::from(host_sock));
+
+        let digest = "sha256:966f707b259aa61fc53a7ec930c3a880e250cfd3be3b2eee35fbb827ab67336a";
+        let diff_id = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let mut bw = store.blob_writer(digest).unwrap();
+        bw.write_all(b"hello vsock world").unwrap();
+        let _pin = bw.finish_pinned().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut hdr = [0u8; 4];
+            guest_sock.read_exact(&mut hdr).unwrap();
+            assert_eq!(&hdr, b"HDR!");
+            let mut received = Vec::new();
+            loop {
+                let mut len_buf = [0u8; 4];
+                guest_sock.read_exact(&mut len_buf).unwrap();
+                let n = u32::from_le_bytes(len_buf) as usize;
+                if n == 0 {
+                    break;
+                }
+                let mut buf = vec![0u8; n];
+                guest_sock.read_exact(&mut buf).unwrap();
+                received.extend_from_slice(&buf);
+            }
+            let mut done = Vec::new();
+            asagiri_proto::Msg::CopyDone.encode(&mut done);
+            guest_sock.write_all(&done).unwrap();
+            guest_sock.write_all(format!("{diff_id}\n").as_bytes()).unwrap();
+            let mut keep = [0u8; 1];
+            guest_sock.read_exact(&mut keep).unwrap();
+            assert_eq!(&keep, b"y");
+            guest_sock.write_all(&done).unwrap();
+            received
+        });
+
+        let mut sink = super::UnpackSink::spawn(
+            None,
+            f,
+            b"HDR!".to_vec(),
+            digest.into(),
+            store.diff_ids(),
+            None,
+            std::sync::Arc::default(),
+            None,
+        )
+        .unwrap();
+        sink.write_all(b"hello ").unwrap();
+        sink.write_all(b"vsock world").unwrap();
+        assert!(!sink.aborted);
+        Box::new(sink).finish(diff_id);
+
+        assert_eq!(peer.join().unwrap(), b"hello vsock world");
+        assert_eq!(store.diff_ids().get(digest).as_deref(), Some(diff_id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Concurrent `prune_layers_with` must defer while any streamed guest unpack
+    /// is active, and duplicate in-flight streamed unpacks of the same digest
+    /// must be deduplicated and released cleanly on drop (#1480).
+    #[test]
+    fn stream_unpack_guard_defers_prune_and_deduplicates_inflight_digests() {
+        let root = std::env::temp_dir().join(format!("asagiri-stream-unpack-guard-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+        let digest = format!("sha256:{}", "a".repeat(64));
+
+        // 1. While StreamUnpackGuard is held, prune_layers_with defers without sending RetainLayers.
+        let guard = super::StreamUnpackGuard::new(&engine);
+        let mut called = false;
+        let dropped = engine
+            .prune_layers_with(|_| {
+                called = true;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(dropped, 0);
+        assert!(!called, "prune_layers_with must not send RetainLayers while a streamed unpack is active");
+
+        // 2. Concurrent InflightStreamDigest for the same digest is rejected until the first drops.
+        let d1 = super::InflightStreamDigest::try_new(&engine, &digest);
+        assert!(d1.is_some(), "first streamed unpack of digest must acquire inflight slot");
+        assert!(
+            super::InflightStreamDigest::try_new(&engine, &digest).is_none(),
+            "second concurrent streamed unpack of same digest must be skipped"
+        );
+        drop(d1);
+        assert!(
+            super::InflightStreamDigest::try_new(&engine, &digest).is_some(),
+            "slot must be released when UnpackSink finishes or cancels"
+        );
+
+        // 3. Once StreamUnpackGuard drops, prune_layers_with runs normally again.
+        drop(guard);
+        engine
+            .prune_layers_with(|_| {
+                called = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(called, "prune_layers_with must run after all streamed unpacks finish");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn asleep_pull_tee_deduplicates_evicted_layers_without_waking_vm() {
+        use asagiri_image::registry::LayerTee as _;
+        use std::io::Write as _;
+
+        let root = std::env::temp_dir().join(format!("asagiri-asleep-pull-tee-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+        engine.store.use_native_checks();
+
+        let tar = vec![1u8; 2048];
+        let diff = asagiri_image::store::sha256_digest(&tar);
+        let gz = vec![0x1f, 0x8b, 0x08, 0x00];
+        let mut lw = engine.store.ingest().unwrap();
+        lw.write_all(&gz).unwrap();
+        let (layer_digest, layer_size) = lw.finish().unwrap();
+
+        let cfg = serde_json::json!({
+            "os": "linux",
+            "architecture": "arm64",
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&diff]},
+        });
+        let mut cw = engine.store.ingest().unwrap();
+        cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (cfg_digest, _) = cw.finish().unwrap();
+
+        let mut layer = asagiri_image::Layer::new(
+            layer_digest.clone(),
+            layer_size,
+            "application/vnd.oci.image.layer.v1.tar+gzip".into(),
+        );
+        layer.diff_id = Some(diff.clone());
+        layer.unpacked_bytes = Some(tar.len() as u64);
+        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+        layer.source = Some("registry.invalid/base".into());
+        let img = asagiri_image::archive::from_config("base:evicted".into(), &cfg_digest, &cfg, vec![layer.clone()]);
+        engine.store.put_image(img).unwrap();
+        assert!(engine.store.evict_unpacked_blob(&layer_digest) >= layer_size);
+
+        // With VM asleep, `pull_tee(false)` never wakes VM, returns None from `open`
+        // (keeping newly downloaded blobs on host until first wake), and still hits
+        // `has_unpacked` with a live pin for already-evicted shared layers.
+        let tee = engine.pull_tee(false).expect("pull_tee active under native checks");
+        assert!(!engine.is_awake());
+        assert!(tee.open(&layer).is_none());
+        let reused = tee.has_unpacked(&layer).expect("evicted shared layer reused");
+        assert_eq!(reused.diff_id, diff);
+        assert_eq!(reused.unpacked_bytes, 2048);
+        assert!(
+            engine.retained_layers().unwrap().contains(&layer_digest),
+            "pin held in Engine::pinned_layers while UnpackedLayer is live"
+        );
+        drop(reused);
+        drop(tee);
+        assert!(!engine.is_awake());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn boot_reconciliation_drops_unrecoverable_images_and_emits_untag_and_delete_events() {
+        use std::io::Write as _;
+
+        let root = std::env::temp_dir().join(format!("asagiri-boot-reconcile-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+        let (_recent, rx) = engine.subscribe();
+
+        let tar1 = vec![0x11u8; 512];
+        let diff1 = asagiri_image::store::sha256_digest(&tar1);
+        let tar2 = vec![0x22u8; 768];
+        let diff2 = asagiri_image::store::sha256_digest(&tar2);
+
+        let put_blob = |bytes: &[u8]| {
+            let mut w = engine.store.ingest().unwrap();
+            w.write_all(bytes).unwrap();
+            w.finish().unwrap()
+        };
+        let (d_gone, s_gone) = put_blob(b"compressed-gone");
+        let (d_asleep, s_asleep) = put_blob(b"compressed-asleep");
+
+        let mk_img = |name: &str, layer_d: &str, layer_s: u64, diff: &str, unpacked: Option<u64>| {
+            let cfg = serde_json::json!({
+                "os": "linux",
+                "architecture": "arm64",
+                "config": {},
+                "rootfs": {"type": "layers", "diff_ids": [diff]},
+            });
+            let (cfg_d, _) = put_blob(&serde_json::to_vec(&cfg).unwrap());
+            let mut l = asagiri_image::Layer::new(
+                layer_d.to_owned(),
+                layer_s,
+                "application/vnd.oci.image.layer.v1.tar+gzip".into(),
+            );
+            if let Some(ub) = unpacked {
+                l.diff_id = Some(diff.to_owned());
+                l.unpacked_bytes = Some(ub);
+            }
+            // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+            l.source = Some("registry.invalid/base".into());
+            let mut img = asagiri_image::archive::from_config(name.into(), &cfg_d, &cfg, vec![l]);
+            img.digest = cfg_d;
+            img
+        };
+
+        // Two tags sharing the same evicted layer/config, plus one asleep-pulled image still on disk.
+        let evicted_a = mk_img("gone:1", &d_gone, s_gone, &diff1, Some(tar1.len() as u64));
+        let mut evicted_b = evicted_a.clone();
+        evicted_b.name = "gone:2".into();
+        let asleep = mk_img("asleep:1", &d_asleep, s_asleep, &diff2, None);
+
+        engine.store.put_image(evicted_a.clone()).unwrap();
+        engine.store.put_image(evicted_b.clone()).unwrap();
+        engine.store.put_image(asleep.clone()).unwrap();
+        assert!(engine.store.evict_unpacked_blob(&d_gone) >= s_gone);
+
+        // Initial boot with healthy inventory keeps all three images.
+        let store_id_1 = "0123456789abcdef0123456789abcdef";
+        let inv_ok = vec![(
+            d_gone.trim_start_matches("sha256:").to_owned(),
+            diff1.clone(),
+            tar1.len() as u64,
+        )];
+        let rep1 = engine.reconcile_boot_inventory(store_id_1, &inv_ok).unwrap();
+        assert!(rep1.removed.is_empty());
+        assert_eq!(engine.store.images().unwrap().len(), 3);
+
+        // Wiped/replaced guest store ID with empty inventory drops both unrecoverable
+        // evicted tags (`untag` before single `delete`) while retaining `asleep:1`.
+        let store_id_2 = "fedcba9876543210fedcba9876543210";
+        let rep2 = engine.reconcile_boot_inventory(store_id_2, &[]).unwrap();
+        assert!(rep2.store_id_changed);
+        assert_eq!(rep2.removed.len(), 2);
+        let remaining: Vec<String> = engine.store.images().unwrap().into_iter().map(|i| i.name).collect();
+        assert_eq!(remaining, vec!["asleep:1".to_owned()]);
+
+        let events: Vec<_> = rx.try_iter().collect();
+        let actions: Vec<&str> = events
+            .iter()
+            .filter_map(|e| e["Action"].as_str())
+            .collect();
+        assert_eq!(actions, vec!["untag", "untag", "delete"]);
+        assert_eq!(events[2]["Actor"]["ID"].as_str(), Some(evicted_a.config_digest.as_str()));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn retained_layers_keeps_pinned_evicted_layer_after_image_removal() {
+        use std::io::Write as _;
+
+        let root = std::env::temp_dir().join(format!("asagiri-pin-evicted-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+        engine.store.use_native_checks();
+
+        let tar = vec![0x33u8; 1024];
+        let diff = asagiri_image::store::sha256_digest(&tar);
+        let mut lw = engine.store.ingest().unwrap();
+        lw.write_all(&tar).unwrap();
+        let (layer_digest, layer_size) = lw.finish().unwrap();
+
+        let cfg = serde_json::json!({
+            "os": "linux",
+            "architecture": "arm64",
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&diff]},
+        });
+        let mut cw = engine.store.ingest().unwrap();
+        cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (cfg_digest, _) = cw.finish().unwrap();
+
+        let mut layer = asagiri_image::Layer::new(
+            layer_digest.clone(),
+            layer_size,
+            "application/vnd.oci.image.layer.v1.tar".into(),
+        );
+        layer.diff_id = Some(diff);
+        layer.unpacked_bytes = Some(layer_size);
+        // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+        layer.source = Some("registry.invalid/base".into());
+        let mut img = asagiri_image::archive::from_config("evicted-pin:1".into(), &cfg_digest, &cfg, vec![layer]);
+        img.digest = cfg_digest;
+        engine.store.put_image(img).unwrap();
+        assert!(engine.store.evict_unpacked_blob(&layer_digest) >= layer_size);
+        assert!(!engine.store.blob_path(&layer_digest).unwrap().exists());
+
+        // Pin atomically via `image_pinned_with_layers`, then remove the image via
+        // `store.remove_image`: `retained_layers()` must still keep the evicted
+        // layer until the LayerPin drops.
+        let (_img, _blob_pins, layer_pin) = engine
+            .image_pinned_with_layers("evicted-pin:1")
+            .unwrap()
+            .expect("evicted image resolves");
+        engine.store.remove_image("evicted-pin:1").unwrap();
+        assert!(
+            engine.retained_layers().unwrap().contains(&layer_digest),
+            "pinned guest-only evicted layer must stay retained after concurrent rmi"
+        );
+        drop(layer_pin);
+        assert!(
+            !engine.retained_layers().unwrap().contains(&layer_digest),
+            "unpinned evicted layer is eligible for prune once pin drops"
+        );
+
+        // With VM asleep, `sync_build_layers` returns `Ok(false)` (did not run).
+        assert!(!engine.sync_build_layers(&[format!("+{layer_digest}")]).unwrap());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staging_layers_are_not_marked_or_evicted_and_boot_inventory_seeds_durability() {
+        use std::io::Write as _;
+
+        let root = std::env::temp_dir().join(format!("asagiri-staging-durable-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+        engine.store.use_native_checks();
+
+        let make_img = |name: &str, byte: u8| {
+            let tar = vec![byte; 1024];
+            let diff = asagiri_image::store::sha256_digest(&tar);
+            let mut lw = engine.store.ingest().unwrap();
+            lw.write_all(&tar).unwrap();
+            let (layer_digest, layer_size) = lw.finish().unwrap();
+
+            let cfg = serde_json::json!({
+                "os": "linux",
+                "architecture": "arm64",
+                "config": {},
+                "rootfs": {"type": "layers", "diff_ids": [&diff]},
+            });
+            let mut cw = engine.store.ingest().unwrap();
+            cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+            let (cfg_digest, _) = cw.finish().unwrap();
+
+            let mut layer = asagiri_image::Layer::new(
+                layer_digest.clone(),
+                layer_size,
+                "application/vnd.oci.image.layer.v1.tar".into(),
+            );
+            // Pulled: only a layer a registry can give back is evicted (Kiri issue 1478).
+            layer.source = Some("registry.invalid/base".into());
+            let img = asagiri_image::archive::from_config(name.into(), &cfg_digest, &cfg, vec![layer]);
+            engine.store.put_image(img).unwrap();
+            (layer_digest, layer_size, diff, tar.len() as u64)
+        };
+
+        let (stage_digest, stage_size, stage_diff, stage_tar_len) = make_img("staging-only:1", 0x41);
+        assert!(!engine.is_layer_durable(&stage_digest, &stage_diff));
+
+        // 1. Build-step mode (`require_durable = false`) with `has_layer == true`
+        // (simulating an uncommitted `NO_SYNC` `.staging` layer): reuses the
+        // guest copy without `send_layer`, NEVER marks `diff_id`, and NEVER
+        // evicts the host blob.
+        let mut sent = 0usize;
+        let updates = engine
+            .ensure_layers_with(
+                |d, w| Ok(d == stage_digest && w == stage_diff),
+                |_, _, _| {
+                    sent += 1;
+                    Ok((stage_diff.clone(), stage_tar_len))
+                },
+                std::iter::once((stage_digest.as_str(), stage_diff.as_str(), Some(stage_size))),
+                false,
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(sent, 0);
+        assert!(updates.is_empty());
+        assert_eq!(engine.store.find("staging-only:1").unwrap().unwrap().layers[0].diff_id, None);
+        assert!(engine.store.has_blob(&stage_digest, stage_size));
+
+        // 2. Create/restore mode (`require_durable = true`) with the same
+        // uncommitted `.staging` layer MUST NOT skip `send_layer`: it promotes
+        // to `.done`, notes durability, marks `images.json`, and evicts.
+        let promoted = engine
+            .ensure_layers_with(
+                |d, w| Ok(d == stage_digest && w == stage_diff),
+                |d, w, blob| {
+                    assert_eq!(d, stage_digest);
+                    assert_eq!(w, stage_diff);
+                    assert!(blob.is_file());
+                    sent += 1;
+                    Ok((w.to_owned(), stage_tar_len))
+                },
+                std::iter::once((stage_digest.as_str(), stage_diff.as_str(), Some(stage_size))),
+                true,
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(sent, 1);
+        assert_eq!(promoted.len(), 1);
+        assert!(engine.has_durable_guest_unpack(&stage_digest, &stage_diff));
+        assert_eq!(
+            engine.store.find("staging-only:1").unwrap().unwrap().layers[0].diff_id.as_deref(),
+            Some(stage_diff.as_str())
+        );
+        assert!(!engine.store.blob_path(&stage_digest).unwrap().exists());
+
+        // 3. Boot inventory seeding (`seed_durable_unpacked_for_test`) populates
+        // retained `.done` entries while ignoring empty diff_ids and unretained
+        // orphans, allowing `require_durable = true` to skip `send_layer` and
+        // evict cleanly; `prune_layers_with` later drops unretained entries.
+        let (boot_digest, boot_size, boot_diff, _) = make_img("boot-done:1", 0x42);
+        let orphan_digest = format!("sha256:{}", "e".repeat(64));
+        let legacy_digest = format!("sha256:{}", "d".repeat(64));
+        let retained = engine.retained_layers().unwrap();
+        engine.seed_durable_unpacked_for_test(
+            &[
+                (boot_digest.trim_start_matches("sha256:").to_owned(), boot_diff.clone(), boot_size),
+                (orphan_digest.trim_start_matches("sha256:").to_owned(), boot_diff.clone(), 123),
+                (legacy_digest.trim_start_matches("sha256:").to_owned(), String::new(), 123),
+            ],
+            Some(&retained),
+        );
+        assert!(engine.has_durable_guest_unpack(&boot_digest, &boot_diff));
+        assert!(!engine.has_durable_guest_unpack(&orphan_digest, &boot_diff));
+        assert!(!engine.has_durable_guest_unpack(&legacy_digest, ""));
+
+        let boot_updates = engine
+            .ensure_layers_with(
+                |d, w| Ok(d == boot_digest && w == boot_diff),
+                |_, _, _| panic!("boot-seeded .done layer must not call send_layer"),
+                std::iter::once((boot_digest.as_str(), boot_diff.as_str(), Some(boot_size))),
+                true,
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(boot_updates.len(), 1);
+        assert_eq!(
+            engine.store.find("boot-done:1").unwrap().unwrap().layers[0].diff_id.as_deref(),
+            Some(boot_diff.as_str())
+        );
+        assert!(!engine.store.blob_path(&boot_digest).unwrap().exists());
+
+        engine.store.remove_image("boot-done:1").unwrap();
+        engine.prune_layers_with(|_| Ok(())).unwrap();
+        assert!(!engine.has_durable_guest_unpack(&boot_digest, &boot_diff));
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An image pulled again (buildx pulls its BuildKit image at each
+    /// bootstrap): readying it in the guest finds the layer there, marks the
+    /// record it replaces and would evict the blob just downloaded, while
+    /// its own record has no diff_id yet. Recorded after that, the layer
+    /// had neither a blob nor a diff_id, and the next create failed with
+    /// "No such file or directory". Held until it is recorded, the blob stays.
+    #[test]
+    fn an_image_pulled_again_keeps_its_blobs_until_it_is_recorded() {
+        let root = std::env::temp_dir().join(format!("asagiri-pulled-again-{}", super::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = super::boot_without_vm(&root);
+
+        let tar = vec![0x51u8; 1024];
+        let diff = asagiri_image::store::sha256_digest(&tar);
+        let mut lw = engine.store.ingest().unwrap();
+        lw.write_all(&tar).unwrap();
+        let (digest, size) = lw.finish().unwrap();
+        let cfg = serde_json::json!({
+            "os": "linux",
+            "architecture": "arm64",
+            "config": {},
+            "rootfs": {"type": "layers", "diff_ids": [&diff]},
+        });
+        let mut cw = engine.store.ingest().unwrap();
+        cw.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (cfg_digest, _) = cw.finish().unwrap();
+        let mut layer = asagiri_image::Layer::new(digest.clone(), size, "application/vnd.oci.image.layer.v1.tar".into());
+        layer.source = Some("registry.invalid/pulled-again".into());
+        let image = asagiri_image::archive::from_config("pulled-again:1".into(), &cfg_digest, &cfg, vec![layer]);
+        assert_eq!(image.layers[0].diff_id, None, "a fetched record has no diff_id");
+
+        // The first pull and create: recorded, unpacked in the guest, the blob evicted.
+        engine.store.put_image(image.clone()).unwrap();
+        engine.store.mark_layers_unpacked(&[(digest.clone(), diff.clone(), tar.len() as u64)]).unwrap();
+        assert!(engine.store.evict_unpacked_blob(&digest) >= size);
+
+        // The pull again: the blob downloaded anew and held, as the fetch holds it.
+        let mut lw = engine.store.ingest().unwrap();
+        lw.write_all(&tar).unwrap();
+        let (again, _, pin) = lw.finish_pinned().unwrap();
+        assert_eq!(again, digest);
+        engine
+            .record_prepared(&image, vec![pin], || {
+                engine
+                    .ensure_layers_with(
+                        |d, w| Ok(d == digest && w == diff),
+                        |_, _, _| panic!("the guest has the layer"),
+                        std::iter::once((digest.as_str(), diff.as_str(), Some(size))),
+                        true,
+                        &|| false,
+                    )
+                    .map(drop)
+            })
+            .unwrap();
+
+        let recorded = engine.store.find("pulled-again:1").unwrap().unwrap();
+        assert!(
+            engine.store.blob_path(&digest).unwrap().is_file() || recorded.layers[0].diff_id.is_some(),
+            "a layer keeps its blob or its diff_id"
+        );
+        engine.store.check_image(&recorded).expect("the next create's check");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod disk_dirty_tests {
+    use super::*;
+
+    fn layer_hex(seed: u8) -> String {
+        format!("sha256:{}", format!("{seed:02x}").repeat(32))
+    }
+
+    fn img(name: &str, cfg: &str, layers: &[&str]) -> Image {
+        Image {
+            mirror: None,
+            name: name.into(),
+            digest: format!("sha256:{}", "f".repeat(64)),
+            index_digest: None,
+            config_digest: format!("sha256:{cfg:0>64}"),
+            layers: layers
+                .iter()
+                .map(|d| asagiri_image::Layer::new((*d).into(), 1, "application/vnd.oci.image.layer.v1.tar".into()))
+                .collect(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            local_tag: false,
+            config: Default::default(),
+        }
+    }
+
+    #[test]
+    fn disk_dirty_tracks_actual_guest_deletions_and_ignores_noops() {
+        let root = std::env::temp_dir().join(format!("asagiri-disk-dirty-{}", random_hex(6)));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        assert!(!engine.is_disk_dirty());
+        assert!(!engine.take_disk_dirty());
+
+        // 1. Layer prune: adding/tagging or pruning with 0 deleted layers does not set disk_dirty;
+        //    removing an image drops > 0 layers.
+        let l1 = layer_hex(1);
+        let l2 = layer_hex(2);
+        engine.store.put_image(img("app:1", "a", &[&l1, &l2])).unwrap();
+        assert_eq!(engine.prune_layers_with(|_| Ok(())).unwrap(), 0);
+        assert!(!engine.is_disk_dirty());
+        engine.store.put_image(img("app:2", "a", &[&l1, &l2])).unwrap();
+        assert_eq!(engine.prune_layers_with(|_| Ok(())).unwrap(), 0);
+        engine.store.remove_image("app:1").unwrap();
+        assert_eq!(engine.prune_layers_with(|_| Ok(())).unwrap(), 0, "app:2 still retains both layers");
+        engine.store.remove_image("app:2").unwrap();
+        assert_eq!(engine.prune_layers_with(|_| Ok(())).unwrap(), 2);
+
+        // 2. Removing a non-existent container does not mark disk_dirty; removing an existing one does.
+        assert!(engine.remove("missing", false, false).is_err());
+        assert!(!engine.is_disk_dirty());
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "empty:1", "image_id": "sha256:b", "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {}
+        }))
+        .unwrap();
+        let cid = engine.create(Some("c1".into()), spec, &img("empty:1", "b", &[])).unwrap();
+        engine.exit_for_test(&cid, 0);
+        assert!(!engine.is_disk_dirty(), "exiting a normal container keeps its writable layer on disk");
+        engine.remove(&cid, false, false).unwrap();
+        assert!(engine.is_disk_dirty());
+        assert!(engine.take_disk_dirty());
+        assert!(!engine.is_disk_dirty());
+
+        // --rm auto-remove container exit marks disk_dirty.
+        let rm_spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "empty:1", "image_id": "sha256:b", "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": true, "network_mode": "none", "labels": {}
+        }))
+        .unwrap();
+        let rm_id = engine.create(Some("rm-c".into()), rm_spec, &img("empty:1", "b", &[])).unwrap();
+        engine.exit_for_test(&rm_id, 0);
+        assert!(engine.is_disk_dirty());
+        assert!(engine.take_disk_dirty());
+        assert!(!engine.is_disk_dirty());
+
+        // 3. Volume deletion marks disk_dirty only when the volume existed and guest deletion succeeded.
+        engine.volume_ensure("v-fail", serde_json::Value::Null, false).unwrap();
+        engine.volume_ensure("v-ok", serde_json::Value::Null, false).unwrap();
+        engine
+            .remove_volume_fixture
+            .set(Box::new(|name| {
+                if name == "v-ok" {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("guest stopped"))
+                }
+            }))
+            .ok()
+            .unwrap();
+        engine.volume_remove("v-fail", false).unwrap();
+        assert!(!engine.is_disk_dirty());
+        engine.volume_remove("v-ok", false).unwrap();
+        assert!(engine.is_disk_dirty());
+        assert!(engine.take_disk_dirty());
+        assert!(!engine.is_disk_dirty());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod random_tests {
+    use super::random_hex;
+
+    #[test]
+    fn random_hex_needs_no_descriptor_and_is_never_the_clock() {
+        // Out of descriptors (what a port-forward flood did), the old code
+        // fell back to the nanosecond clock. Checked in a child, whose
+        // descriptor limit is 0.
+        #[cfg(unix)]
+        {
+            // SAFETY: fork; the child only calls getrlimit/setrlimit,
+            // random_hex and _exit.
+            let pid = unsafe { libc::fork() };
+            if pid == 0 {
+                #[cfg(target_os = "linux")]
+                // SAFETY: drop inherited test sockets/pipes immediately so this
+                // short-lived child never holds another parallel test's port.
+                unsafe {
+                    libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32);
+                }
+                let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+                // SAFETY: on this (child) process only.
+                unsafe {
+                    libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim);
+                    lim.rlim_cur = 0;
+                    libc::setrlimit(libc::RLIMIT_NOFILE, &lim);
+                }
+                // The clock fallback's second half was 08090a0b0c0d0e0f.
+                let (a, b) = (random_hex(16), random_hex(16));
+                let ok = std::fs::File::open("/dev/urandom").is_err() && a != b && !a.ends_with("08090a0b0c0d0e0f") && !b.ends_with("08090a0b0c0d0e0f");
+                // SAFETY: ends the child without running the parent's destructors.
+                unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+            }
+            let mut st = 0;
+            // SAFETY: waits for the child above.
+            unsafe { libc::waitpid(pid, &mut st, 0) };
+            assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "random_hex with no descriptors left");
+        }
+        let a = random_hex(16);
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, random_hex(16));
+    }
+
+    #[test]
+    fn cri_pod_selinux_label_inheritance_and_unconfined_modes() {
+        use super::{Spec, resolve_owned_selinux_labels};
+        use super::super::selinux::{Context, Host, Policy};
+        let host = Host::Loaded(Policy {
+            process: Context::parse("system_u:system_r:container_t:s0").unwrap(),
+            file: Context::parse("system_u:object_r:container_file_t:s0").unwrap(),
+            shared_file: "system_u:object_r:container_file_t:s0".into(),
+            enforcing: true,
+        });
+        let pod_proc = "system_u:system_r:container_t:s0:c10,c20";
+        let pod_mnt = "system_u:object_r:container_file_t:s0:c10,c20";
+
+        // 1. Default container in pod inherits exact pod MCS process + mount labels.
+        let c1 = Spec::default();
+        assert_eq!(
+            resolve_owned_selinux_labels(&c1, Some((pod_proc, pod_mnt)), &host).unwrap(),
+            (pod_proc.to_owned(), pod_mnt.to_owned())
+        );
+
+        // 2. Partial override (type without level) keeps pod MCS level so shared volumes stay accessible.
+        let c_type = Spec { security_opt: vec!["label=type:spc_t".into()], ..Default::default() };
+        assert_eq!(
+            resolve_owned_selinux_labels(&c_type, Some((pod_proc, pod_mnt)), &host).unwrap(),
+            (
+                "system_u:system_r:spc_t:s0:c10,c20".into(),
+                "system_u:object_r:container_file_t:s0:c10,c20".into(),
+            )
+        );
+
+        // 3. Explicit level override replaces the pod MCS level.
+        let c_lvl = Spec { security_opt: vec!["label=level:s0:c99,c100".into()], ..Default::default() };
+        assert_eq!(
+            resolve_owned_selinux_labels(&c_lvl, Some((pod_proc, pod_mnt)), &host).unwrap(),
+            (
+                "system_u:system_r:container_t:s0:c99,c100".into(),
+                "system_u:object_r:container_file_t:s0:c99,c100".into(),
+            )
+        );
+
+        // 4. Privileged CRI containers without explicit selinux_options run under `spc_t:s0`
+        // (matching containerd/CRI-O) while hostPID / hostIPC without privileged stay unconfined.
+        let c_priv = Spec { privileged: true, ..Default::default() };
+        assert_eq!(
+            resolve_owned_selinux_labels(&c_priv, Some((pod_proc, pod_mnt)), &host).unwrap(),
+            ("system_u:system_r:spc_t:s0".into(), pod_mnt.to_owned())
+        );
+        let c_hpid = Spec { pid_mode: "host".into(), ..Default::default() };
+        assert_eq!(
+            resolve_owned_selinux_labels(&c_hpid, Some((pod_proc, pod_mnt)), &host).unwrap(),
+            (String::new(), String::new())
+        );
+
+        // 5. Privileged WITH explicit selinux_options honors the explicit label.
+        let c_priv_lbl = Spec {
+            privileged: true,
+            security_opt: vec!["label=type:container_t".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_owned_selinux_labels(&c_priv_lbl, Some((pod_proc, pod_mnt)), &host).unwrap(),
+            (
+                "system_u:system_r:container_t:s0:c10,c20".into(),
+                "system_u:object_r:container_file_t:s0:c10,c20".into(),
+            )
+        );
+    }
+
+    #[test]
+    fn hvf_forces_userspace_nat_and_disables_shared_nat() {
+        use super::effective_nat_modes;
+        // Under HVF, shared_nat must be false and userspace_nat true even when
+        // ASAGIRI_USERSPACE_NAT is not explicitly set, avoiding 600ms vmnet stalls.
+        assert_eq!(effective_nat_modes(true, false, true), (false, true));
+        assert_eq!(effective_nat_modes(false, false, true), (false, true));
+        assert_eq!(effective_nat_modes(true, true, true), (false, true));
+        // Under Virtualization.framework (hvf_active = false), existing behavior stays intact.
+        assert_eq!(effective_nat_modes(true, false, false), (true, false));
+        assert_eq!(effective_nat_modes(false, false, false), (false, false));
+        assert_eq!(effective_nat_modes(true, true, false), (false, true));
+
+        // While a VM boot holds `engine.waking` (before `is_awake()` turns true),
+        // `sync_vmm_if_asleep()` must skip without mutating `VMM_CONFIG`, and
+        // `vmm_backend()` must stay pinned to `running_hvf`.
+        #[cfg(target_os = "macos")]
+        {
+            let root = std::env::temp_dir().join(format!("asagiri-vmm-boot-race-{}", super::random_hex(6)));
+            let _ = std::fs::remove_dir_all(&root);
+            let engine = super::boot_without_vm(&root);
+            {
+                let _boot_guard = engine.waking.lock().unwrap();
+                assert!(!engine.is_awake());
+                assert!(
+                    !engine.sync_vmm_if_asleep_with(|| panic!("must not sync while waking lock is held")),
+                    "sync_vmm_if_asleep must skip while boot holds waking lock"
+                );
+                engine.running_hvf.store(true, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(engine.vmm_backend(), "hvf");
+                engine.running_hvf.store(false, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(engine.vmm_backend(), "vz");
+            }
+            let mut synced = false;
+            assert!(engine.sync_vmm_if_asleep_with(|| synced = true));
+            assert!(synced, "sync_vmm_if_asleep must run once waking lock is released while asleep");
+            drop(engine);
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }

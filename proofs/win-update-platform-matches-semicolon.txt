@@ -1,0 +1,9 @@
+    proof {
+        semicolon_facts(template@, 0);
+    }
+    while end < template.len() && template[end] != b';'
+        invariant
+            0 <= end <= template@.len(),
+            semicolon(template@, end as int) == semicolon(template@, 0),
+        decreases template@.len() - end,
+    {

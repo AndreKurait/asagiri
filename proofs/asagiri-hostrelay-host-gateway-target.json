@@ -1,0 +1,27 @@
+{
+  "summary": "The WSL host gateway relays a redirected connection exactly when its original destination address equals the host address and its port is neither 0 nor 53, and then relays that same port.",
+  "source": "crates/asagiri/src/hostrelay/host_gateway_target.rs",
+  "signature": "pub(super) fn host_gateway_target(dst_ip: [u8; 4], dst_port: u16, host_addr: [u8; 4]) -> Option<u16> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed"
+  ],
+  "mutants": [
+    {"name": "any-address", "before": "same_addr && ", "after": ""},
+    {"name": "allow-port-zero", "before": "dst_port != 0 && ", "after": ""},
+    {"name": "allow-dns", "before": " && dst_port != 53", "after": ""},
+    {"name": "dns-off-by-one", "before": "dst_port != 53", "after": "dst_port != 54"},
+    {"name": "wrong-port", "before": "Some(dst_port)", "after": "Some(dst_port.wrapping_add(1))"},
+    {"name": "last-byte-ignored", "before": " && dst_ip[3] == host_addr[3]", "after": ""},
+    {"name": "first-byte-ignored", "before": "dst_ip[0] == host_addr[0] && ", "after": ""},
+    {"name": "review-third-byte-crossed", "before": "dst_ip[2] == host_addr[2]", "after": "dst_ip[2] == host_addr[1]"},
+    {"name": "review-refuse-port-one", "before": "dst_port != 0", "after": "dst_port > 1"}
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::hostrelay::tests::host_gateway_target_validates_ip_and_port",
+      "covered_by": "ensures result == (if dst_ip@ =~= host_addr@ && dst_port != 0 && dst_port != 53 { Some(dst_port) } else { None }): ports 17433 and 80 to WSL_HOST_ADDR give Some(port); port 0, port 53, 172.17.0.1 and 127.0.0.1 give None"
+    }
+  ]
+}

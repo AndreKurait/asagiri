@@ -1,0 +1,5 @@
+            // A control byte or DEL.
+            proof {
+                reveal(printable);
+                assert(!(0x20u8 <= cg@[index as int] && cg@[index as int] != 0x7fu8));
+            }

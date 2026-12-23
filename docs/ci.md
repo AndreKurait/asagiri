@@ -49,6 +49,20 @@ concurrent Bake builds, host-gateway, cancellation and builder preference
 migration. These checks run for platform CI and both Linux release
 architectures. They do not establish native Mac VM or Windows WSL behavior.
 
+### Windows Defender probe
+
+On pull requests and manual runs, the Windows platform job ends with
+`scripts/ci/windows-defender-scan.ps1 -Probe` on the binaries it just built.
+It shows ahead of a release whether Defender on the hosted runner works the
+way the release scan needs
+([release qualification](release-qualification.md#windows-defender-and-authenticode)).
+It removes the Defender exclusions that cover the scanned paths, checks that
+Defender detects the EICAR control file, and scans each file. It prints the
+full JSON record to the step log after `Microsoft Defender probe record:` and
+adds a "Microsoft Defender probe" table to the job summary. Every problem
+becomes a `::warning::` annotation. The step always exits 0, has a 5-minute
+timeout and `continue-on-error`, so it never decides the Windows check.
+
 ### Cache service choice
 
 | Option | Fit for this repository |
@@ -114,12 +128,26 @@ concurrency groups, so they cannot displace a pending website deployment.
 
 Security checks include dependency advisories, licenses and sources,
 ShellCheck, workflow auditing, and CodeQL. Advisory failures remain failures
-on PRs as well as main. Superseded PR checks are canceled. Automatic platform
-and release builds cancel obsolete main runs to prioritize current source;
-manual checks, stable tags and explicit release recovery retain their own
-runs. Speed keeps every main run so performance history is not lost during
-rapid pushes. Every main build that completes all required checks successfully
-can publish its own prerelease.
+on PRs as well as main. Superseded PR checks are canceled. Main runs of the
+platform, UI, security, speed and CodeQL checks are never canceled: each main
+commit has its own run, because publication checks that exact commit, and
+Speed keeps every main measurement for performance history. Release runs one
+build per ref at a time and never cancels an active one; while it runs, only
+the newest pending main build waits, and older pending ones are dropped.
+Manual checks, stable tags and explicit release recovery have their own runs.
+Every main build whose Release run starts and completes all required checks
+successfully can publish its own prerelease.
+
+A pull request that changes only documentation skips the platform builds, UI
+tests, speed measurement and CodeQL. `DOCS` in `scripts/ci/change-scope.py`
+defines it: Markdown under `docs/` except `docs/releases/`, `docs/images/` and
+`docs/issue-verification.md`, top-level Markdown files, and the issue and pull
+request templates. The skipped jobs still report the required check names, and
+a stand-in job reports `speed`. Security checks run as usual. A pull request
+that changes only translation dictionaries skips the Linux paired comparisons
+and the GLib job. Pushes to main always run every check. Release recovery and
+hosted Mac retries listen only to main and tag runs, performance history only
+to main runs, and Scorecard runs weekly.
 
 Release packaging starts on each push to main, alongside those checks.
 The prerelease version is `RELEASE_VERSION-dev.N`, where `N` is the Release

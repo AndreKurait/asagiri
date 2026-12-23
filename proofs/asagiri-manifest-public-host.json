@@ -1,0 +1,140 @@
+{
+  "summary": "A plugin's settings link or share is on a public host exactly when the name is at most 253 bytes, two or more valid a-z/0-9/- labels, no localhost label, a letter or xn-- top level that is not a private one, and not under home.arpa.",
+  "source": "crates/asagiri/src/plugins/manifest/public_host.rs",
+  "signature": "pub fn public_host(s: &str) -> bool {",
+  "minimum_verified": 13,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    loop {",
+      "file": "proofs/asagiri-manifest-public-host-outer.txt"
+    },
+    {
+      "anchor": "        while end < s.len() && s[end] != b'.' {",
+      "file": "proofs/asagiri-manifest-public-host-end.txt"
+    },
+    {
+      "anchor": "        let label = &s[start..end];",
+      "file": "proofs/asagiri-manifest-public-host-label.txt"
+    },
+    {
+      "anchor": "        while index < label.len() {",
+      "file": "proofs/asagiri-manifest-public-host-class.txt"
+    },
+    {
+      "anchor": "                return false;\n            }\n            if !matches!(b, b'a'..=b'z') {",
+      "file": "proofs/asagiri-manifest-public-host-byte.txt"
+    },
+    {
+      "anchor": "            return false;\n        }\n        if end == s.len() {",
+      "file": "proofs/asagiri-manifest-public-host-localhost.txt"
+    },
+    {
+      "anchor": "            // The last label, the top level: a name has at least one label before it.",
+      "file": "proofs/asagiri-manifest-public-host-last.txt"
+    },
+    {
+      "anchor": "                || label == CORP;",
+      "file": "proofs/asagiri-manifest-public-host-result.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "longer-name",
+      "before": "s.len() > 253",
+      "after": "s.len() > 254"
+    },
+    {
+      "name": "longer-label",
+      "before": "label.len() > 63",
+      "after": "label.len() > 64"
+    },
+    {
+      "name": "allow-leading-hyphen",
+      "before": "label[0] == b'-'",
+      "after": "label[0] == b'#'"
+    },
+    {
+      "name": "allow-trailing-hyphen",
+      "before": "label[label.len() - 1] == b'-'",
+      "after": "label[label.len() - 1] == b'#'"
+    },
+    {
+      "name": "allow-uppercase",
+      "before": "b'a'..=b'z' | b'0'..=b'9' | b'-')",
+      "after": "b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-')"
+    },
+    {
+      "name": "allow-a-single-label",
+      "before": "return start > 0 && tld",
+      "after": "return tld"
+    },
+    {
+      "name": "allow-lan",
+      "before": "                || label == LAN\n",
+      "after": ""
+    },
+    {
+      "name": "allow-under-home-arpa",
+      "before": "!s.ends_with(&UNDER_HOME_ARPA)",
+      "after": "true"
+    },
+    {
+      "name": "allow-localhost6",
+      "before": "matches!(label[9], b'4' | b'6')",
+      "after": "matches!(label[9], b'4')"
+    },
+    {
+      "name": "allow-a-digit-top-level",
+      "before": "                letters = false;",
+      "after": "                letters = true;"
+    },
+    {
+      "name": "allow-localhost-label",
+      "before": "if label == LOCALHOST ||",
+      "after": "if false ||"
+    },
+    {
+      "name": "review-allow-one-letter-top-level",
+      "before": "(label.len() >= 2 && letters)",
+      "after": "(label.len() >= 1 && letters)"
+    },
+    {
+      "name": "review-allow-home-arpa",
+      "before": "s != HOME_ARPA &&",
+      "after": "true &&"
+    },
+    {
+      "name": "review-refuse-253-bytes",
+      "before": "s.len() > 253",
+      "after": "s.len() > 252"
+    },
+    {
+      "name": "review-refuse-localhost4-prefix",
+      "before": "label.len() == 10 && label.starts_with(&LOCALHOST)",
+      "after": "label.len() >= 10 && label.starts_with(&LOCALHOST)"
+    },
+    {
+      "name": "review2-refuse-one-letter-first-label",
+      "before": "return start > 0 && tld",
+      "after": "return start > 1 && tld"
+    },
+    {
+      "name": "review2-skip-label-byte",
+      "before": "start = end + 1;",
+      "after": "start = end + 2;"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::plugins::manifest::tests::public_host_allows_only_public_dns_names",
+      "covered_by": "ensures result == public_name(utf8(s)): for every string, accepted exactly when its bytes are at most 253, have a dot, every label is 1-63 a-z/0-9/- bytes without an edge hyphen or a localhost/localhost4/localhost6 name, the last label is two or more letters or xn-- and not a private top level, and the name is not home.arpa or under it; each of the test's 9 accepted and 35 refused names is decided by that clause"
+    }
+  ]
+}

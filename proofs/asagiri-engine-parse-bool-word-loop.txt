@@ -1,0 +1,7 @@
+    while index < word.len()
+        invariant
+            word.len() <= 5,
+            0 <= index <= word.len(),
+            forall|i: int| 0 <= i < index ==> lower[i] == lower_byte(word@[i]),
+        decreases word.len() - index,
+    {

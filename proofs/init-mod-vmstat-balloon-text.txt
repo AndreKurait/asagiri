@@ -1,0 +1,12 @@
+        let text = &s[line..end];
+        proof {
+            assert(text@ =~= s@.subrange(line as int, end as int));
+            if text@.len() >= 16 {
+                assert(text@.subrange(0, 16) =~= s@.subrange(line as int, line as int + 16));
+                assert(text@.subrange(16, text@.len() as int) =~= s@.subrange(line as int + 16, end as int));
+            }
+            if has_key(s@, line as int, end as int, INFLATE@) {
+                assert(s@.subrange(line as int, line as int + 16)[8] == INFLATE@[8]);
+                assert(!has_key(s@, line as int, end as int, DEFLATE@));
+            }
+        }

@@ -1,0 +1,4 @@
+        if matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r') {
+            proof {
+                lemma_no_key_between(bytes@, index as int, index as int + 1);
+            }

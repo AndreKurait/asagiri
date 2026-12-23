@@ -1,0 +1,2 @@
+            let len = index - start;
+            let ghost prev = out@;

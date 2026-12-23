@@ -4,22 +4,15 @@
 
 use std::time::{Duration, Instant};
 
-const HEADROOM: u64 = 256 << 20;
-const FLOOR: u64 = 256 << 20;
-const GROW: u64 = 1 << 30;
-const SHRINK: u64 = 128 << 20;
-const MIN_CHANGE: u64 = 64 << 20;
 const QUIET: Duration = Duration::from_secs(30);
-const REFAULT_THRESHOLD: u64 = 256;
 
-/// VZ targets include physical memory that Linux excludes from MemTotal.
-/// Reserve that difference alongside the cgroup's measured working set.
-/// An older guest can omit the working-set sample or report no total.
-pub fn working_set_target(working_kib: u64, total_kib: u64, ceiling: u64) -> u64 {
-    let working = working_kib.saturating_mul(1024);
-    if working == 0 || total_kib == 0 { return working; }
-    working.saturating_add(ceiling.saturating_sub(total_kib.saturating_mul(1024)))
-}
+mod next_target;
+mod under_pressure;
+mod working_set_target;
+
+use next_target::{GROW, MIN_CHANGE, next_target};
+use under_pressure::under_pressure;
+pub use working_set_target::working_set_target;
 
 pub struct Balloon {
     pub target: u64,
@@ -52,47 +45,26 @@ impl Balloon {
     pub fn sample(&mut self, used: u64, working_set: u64, refaults: u64,
         stall: u64, oom_kills: u64, ceiling: u64, now: Instant) -> Option<u64>
     {
-        let refaulting = self.refaults.replace(refaults)
-            .is_some_and(|previous| refaults.saturating_sub(previous) >= REFAULT_THRESHOLD);
-        let killed = self.oom_kills.replace(oom_kills).is_some_and(|previous| oom_kills > previous);
-        let mut want = used.max(working_set).saturating_add(HEADROOM).clamp(FLOOR.min(ceiling), ceiling);
-        if refaulting || killed || stall >= 100 {
-            // PSI is hundredths of a percent. Material refaults also catch
-            // file-cache thrashing before the guest reaches full-stall PSI.
-            self.quiet_until = now + QUIET;
-            want = want.max(self.target.saturating_add(GROW).min(ceiling));
-        } else if want > self.target {
+        let pressure = under_pressure(self.refaults.replace(refaults), refaults,
+            self.oom_kills.replace(oom_kills), oom_kills, stall);
+        // A shrink never follows a restart in the same sample, so the quiet
+        // period it checks is the one before this sample.
+        let quiet = now < self.quiet_until;
+        let (target, change, restart) = next_target(self.target, used, working_set, ceiling, pressure, quiet);
+        if restart {
             self.quiet_until = now + QUIET;
         }
-        if self.target > ceiling {
-            self.target = ceiling;
-            return Some(ceiling);
-        }
-        if want < self.target {
-            if now < self.quiet_until { return None; }
-            want = want.max(self.target.saturating_sub(SHRINK));
-        }
-        self.change(want)
+        self.target = target;
+        change
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::next_target::{HEADROOM, SHRINK};
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
-
-    #[test]
-    fn vz_target_accounts_for_pages_outside_linux_memtotal() {
-        let ceiling = 8 * GIB;
-        let total_kib = 8_211_244;
-        let working_kib = 544_764;
-        assert_eq!(working_set_target(working_kib, total_kib, ceiling),
-            working_kib * 1024 + ceiling - total_kib * 1024);
-        assert_eq!(working_set_target(working_kib, 0, ceiling), working_kib * 1024);
-        assert_eq!(working_set_target(0, total_kib, ceiling), 0);
-        assert_eq!(working_set_target(working_kib, u64::MAX, ceiling), working_kib * 1024);
-    }
 
     #[test]
     fn mapped_file_working_set_survives_low_anonymous_usage() {

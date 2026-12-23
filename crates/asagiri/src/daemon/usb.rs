@@ -29,6 +29,11 @@ use super::api::{Next, error, reply};
 use super::engine::{Engine, Error};
 use super::http::{self, Request};
 
+mod quick_count;
+mod same_device;
+use quick_count::quick_count;
+use same_device::same_device;
+
 struct Session {
     location: String,
     name: String,
@@ -196,7 +201,7 @@ fn attach_claimed(location: &str, name: &str, speed: u32, devid: u32, rejoin: Op
         set_timeout(&stream.fd, None);
         let port = i32::from_le_bytes(answer);
         if port < 0 {
-            return Err(io::Error::other(format!("the VM could not attach the device: {}", io::Error::from_raw_os_error(-port))));
+            return Err(io::Error::other(format!("the VM could not attach the device: {}", io::Error::from_raw_os_error(port.saturating_neg()))));
         }
         Ok((stream, port))
     })();
@@ -308,7 +313,7 @@ impl Ident {
     /// The same device: by serial number when it has one (it may come back
     /// in another port), else by the port.
     fn same(&self, o: &Ident) -> bool {
-        self.vendor == o.vendor && self.product == o.product && if self.serial.is_empty() { o.serial.is_empty() && self.location == o.location } else { self.serial == o.serial }
+        same_device((self.vendor, self.product, self.serial.as_bytes(), self.location.as_bytes()), (o.vendor, o.product, o.serial.as_bytes(), o.location.as_bytes()))
     }
 }
 
@@ -347,7 +352,6 @@ impl Wanted {
 }
 
 const QUICK: Duration = Duration::from_secs(5);
-const MAX_QUICK: u32 = 5;
 /// Attaches that fail in a row before Asagiri leaves the device to the Mac.
 const MAX_FAILURES: u32 = 5;
 
@@ -383,24 +387,22 @@ fn left(ident: Ident, name: &str, lasted: Duration) {
 /// Records a device that left. False when it has left too often right
 /// after being attached, and is no longer waited for.
 fn note_left(w: &mut Vec<Wanted>, ident: Ident, name: &str, lasted: Duration) -> bool {
-    let quick = u32::from(lasted < QUICK);
     let rejoin = NEXT_REJOIN.fetch_add(1, Ordering::Relaxed);
-    let i = match w.iter().position(|x| x.ident.same(&ident)) {
+    let at = w.iter().position(|x| x.ident.same(&ident));
+    let Some(quick) = quick_count(at.map(|i| w[i].quick), lasted < QUICK) else {
+        if let Some(i) = at {
+            w.remove(i);
+        }
+        return false;
+    };
+    match at {
         Some(i) => {
             let x = &mut w[i];
-            x.quick = if quick == 1 { x.quick + 1 } else { 0 };
+            x.quick = quick;
             (x.failures, x.next, x.ident, x.back) = (0, Instant::now(), ident, false);
             x.rejoin = rejoin;
-            i
         }
-        None => {
-            w.push(Wanted { ident, rejoin, name: name.to_owned(), back: false, quick, failures: 0, next: Instant::now() });
-            w.len() - 1
-        }
-    };
-    if w[i].quick >= MAX_QUICK {
-        w.remove(i);
-        return false;
+        None => w.push(Wanted { ident, rejoin, name: name.to_owned(), back: false, quick, failures: 0, next: Instant::now() }),
     }
     true
 }
@@ -499,6 +501,7 @@ fn set_timeout(fd: &OwnedFd, t: Option<Duration>) {
 
 #[cfg(test)]
 mod tests {
+    use super::quick_count::MAX_QUICK;
     use super::*;
 
     #[test]

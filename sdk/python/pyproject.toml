@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "asagiri-plugin-sdk"
+version = "0.1.0a1"
+description = "Zero-dependency Python SDK for building Asagiri plugins"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+keywords = ["asagiri", "plugin", "docker", "containers"]
+# Not published: this classifier makes PyPI refuse an upload.
+classifiers = ["Private :: Do Not Upload"]
+authors = [{ name = "Asagiri" }]
+
+[project.urls]
+Homepage = "https://github.com/AndreKurait/asagiri"
+Repository = "https://github.com/AndreKurait/asagiri"
+Documentation = "https://github.com/AndreKurait/asagiri/blob/main/api/plugins.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/asagiri_plugin_sdk"]

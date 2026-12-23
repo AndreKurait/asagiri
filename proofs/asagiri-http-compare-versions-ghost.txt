@@ -1,0 +1,6 @@
+    let (mut i, mut j) = (Some(0usize), Some(0usize));
+    let ghost mut n: nat = 0;
+    proof {
+        order_from_reverses(b@, a@, 0);
+        order_from_reflexive(a@, 0);
+    }

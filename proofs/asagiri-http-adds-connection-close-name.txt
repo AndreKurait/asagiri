@@ -1,0 +1,15 @@
+            while k < CONNECTION.len() && (extra[start + k] == CONNECTION[k] || extra[start + k] == CONNECTION[k] - 32)
+                invariant
+                    CONNECTION@ =~= connection(),
+                    CONNECTION@.len() == 10,
+                    status >= 200 && closing,
+                    0 <= start < extra@.len(),
+                    start + 10 < extra@.len(),
+                    start == 0 || extra@[start - 1] == 0x0au8,
+                    extra@[start + 10] == 0x3au8,
+                    forall|i: int| 0 <= i < start ==> !#[trigger] names_at(extra@, i),
+                    0 <= k <= 10,
+                    extra@.len() <= usize::MAX,
+                    forall|j: int| 0 <= j < k ==> either_case(#[trigger] extra@[start + j], connection()[j]),
+                decreases 10 - k,
+            {

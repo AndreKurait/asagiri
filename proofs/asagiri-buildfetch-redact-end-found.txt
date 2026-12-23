@@ -1,0 +1,6 @@
+            proof {
+                assert(find_end(url@, authority as int) == end as int);
+            }
+            break;
+        }
+        end += 1;

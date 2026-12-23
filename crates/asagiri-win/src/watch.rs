@@ -18,24 +18,37 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+// Proved for every input by proofs/win-watch-under-dir and
+// proofs/win-watch-wsl-to-windows.
+mod under_dir;
+mod wsl_windows_path;
+
+use under_dir::under_dir;
+use wsl_windows_path::wsl_windows_path;
+
 /// At most this many coalesced lines per `POST /asagiri/fs-events` request.
 pub const BATCH: usize = 512;
+/// Maximum distinct coalesced paths buffered across a bind-mount file storm
+/// before evicting the oldest non-pin path (prevents unbounded RAM growth).
+pub const MAX_QUEUED_PATHS: usize = 16_384;
 /// Debounce window before flushing a burst of Windows file-change events.
 #[cfg(windows)]
-const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(50);
-/// Maximum raw events buffered during one debounce window.
+const DEBOUNCE: Duration = Duration::from_millis(50);
+/// Maximum coalesced events accumulated before flushing early.
 #[cfg(windows)]
 const MAX_BURST: usize = 4096;
 /// Fallback rescan interval when the watcher is active (container events also
 /// wake it immediately).
 #[cfg(windows)]
-const RESCAN_FALLBACK: std::time::Duration = std::time::Duration::from_secs(5);
+const RESCAN_FALLBACK: Duration = Duration::from_secs(5);
 
 /// `%LOCALAPPDATA%\Asagiri\settings.json`.
 fn settings_path() -> Option<PathBuf> {
@@ -95,50 +108,20 @@ pub fn save_enabled(enabled: bool) -> io::Result<()> {
 /// (`C:\Users\me\app`). Rejects paths outside `automount_root`, non-drive
 /// entries (like `/mnt/mac/...`), control characters, and `..` traversal.
 pub fn wsl_to_windows(wsl_path: &str, automount_root: &str) -> Option<String> {
-    if !automount_root.starts_with('/') || !automount_root.ends_with('/') {
-        return None;
-    }
-    if wsl_path.contains(['\n', '\r', '\0']) {
-        return None;
-    }
-    let rest = wsl_path.strip_prefix(automount_root)?;
-    let bytes = rest.as_bytes();
-    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
-        return None;
-    }
-    let drive = (bytes[0] as char).to_ascii_uppercase();
-    if bytes.len() == 1 {
-        return Some(format!("{drive}:\\"));
-    }
-    if bytes[1] != b'/' {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for part in rest[2..].split('/') {
-        if part.is_empty() {
-            continue;
-        }
-        if part == "." || part == ".." || part.contains('\\') {
-            return None;
-        }
-        parts.push(part);
-    }
-    if parts.is_empty() {
-        Some(format!("{drive}:\\"))
-    } else {
-        Some(format!("{drive}:\\{}", parts.join("\\")))
-    }
+    // The bytes are the drive letter, `:\` and pieces of `wsl_path` cut at
+    // ASCII `/`, so always UTF-8.
+    String::from_utf8(wsl_windows_path(wsl_path.as_bytes(), automount_root.as_bytes())?).ok()
 }
 
 /// Translates a watched Windows root (`C:\Users\me\app`) plus a relative path
 /// from `ReadDirectoryChangesW` (`src\main.js`) back to a WSL automount path
 /// (`/mnt/c/Users/me/app/src/main.js`). Rejects `..`, `.`, control characters,
-/// or malformed roots.
+/// NTFS Alternate Data Streams (`:`), or malformed roots.
 pub fn windows_to_wsl(win_root: &str, rel_win: &str, automount_root: &str) -> Option<String> {
     if !automount_root.starts_with('/') || !automount_root.ends_with('/') {
         return None;
     }
-    if win_root.contains(['\n', '\r', '\0']) || rel_win.contains(['\n', '\r', '\0']) {
+    if win_root.contains(['\n', '\r', '\0', '\t']) || rel_win.contains(['\n', '\r', '\0', '\t']) {
         return None;
     }
     let b = win_root.as_bytes();
@@ -151,7 +134,7 @@ pub fn windows_to_wsl(win_root: &str, rel_win: &str, automount_root: &str) -> Op
         if part.is_empty() {
             continue;
         }
-        if part == "." || part == ".." {
+        if part == "." || part == ".." || part.contains(':') {
             return None;
         }
         comps.push(part);
@@ -161,7 +144,7 @@ pub fn windows_to_wsl(win_root: &str, rel_win: &str, automount_root: &str) -> Op
         if part.is_empty() {
             continue;
         }
-        if part == "." || part == ".." {
+        if part == "." || part == ".." || part.contains(':') {
             return None;
         }
         comps.push(part);
@@ -249,9 +232,9 @@ pub fn decode_notify_buffer(buf: &[u8]) -> Vec<(char, String)> {
 /// Merges two ops for the same path arriving within one 50 ms debounce window.
 fn merge_op(prev: char, next: char) -> char {
     match (prev, next) {
-        (_, 'D') => 'D',
-        ('C', 'M') | ('M', 'C') | ('C', 'C') => 'C',
-        ('D', 'M') | ('M', 'M') => 'M',
+        (_, 'D') | ('D', 'A') => 'D',
+        ('C', 'M') | ('M', 'C') | ('C', 'C') | ('C', 'A') | ('A', 'C') => 'C',
+        ('D', 'M') | ('M', 'M') | ('M', 'A') | ('A', 'M') => 'M',
         _ => next,
     }
 }
@@ -259,29 +242,195 @@ fn merge_op(prev: char, next: char) -> char {
 /// Coalesces duplicate/burst events within a batch, preserving arrival order
 /// and retaining both lifecycle events when a path is replaced. A root's pin
 /// (`P`) or unpin (`U`) is kept apart from changes to the same path; the
-/// later of the two wins.
+/// later of the two wins. The runtime coalesces the same way in [`EventQueue`].
+#[cfg(test)]
 pub fn coalesce_events(events: &[(char, String)]) -> Vec<String> {
-    let mut changes: Vec<Option<(char, &str)>> = Vec::new();
-    let mut latest: HashMap<(bool, &str), usize> = HashMap::new();
+    let q = EventQueue::new(usize::MAX);
     for (op, path) in events {
-        if !matches!(op, 'C' | 'M' | 'A' | 'D' | 'P' | 'U') || path.is_empty() {
-            continue;
+        q.push(*op, path.clone());
+    }
+    let mut s = q.state.lock().unwrap_or_else(PoisonError::into_inner);
+    EventQueue::drain_locked(&mut s)
+}
+
+/// Bounded, in-place coalescing queue between `ReadDirectoryChangesW` workers
+/// and the debounced HTTP sender.
+///
+/// Duplicate modifications to the same path coalesce in `O(1)` without extra
+/// allocations; a delete moves to its arrival position (after any rename
+/// destination) and a create after a delete is kept as a second change, so a
+/// replaced path reports both. Non-pin paths beyond `cap` evict the oldest
+/// non-pin entry so a multi-million-file storm never grows memory unboundedly
+/// or blocks directory handle teardown (`DirWatcher::stop`).
+pub struct EventQueue {
+    cap: usize,
+    state: Mutex<EventQueueState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct EventQueueState {
+    /// Coalesced changes in arrival order. `None` is a change that was evicted
+    /// or whose delete moved to its later arrival position.
+    order: VecDeque<Option<(char, (bool, String))>>,
+    /// Absolute position (`base` + index into `order`) of each key's latest change.
+    latest: HashMap<(bool, String), usize>,
+    /// Absolute position of `order[0]`.
+    base: usize,
+    /// Entries of `order` that are not `None`.
+    live: usize,
+    closed: bool,
+}
+
+impl EventQueueState {
+    /// Drops `None` slots at the front, and all of them once they outnumber `cap`.
+    fn trim(&mut self, cap: usize) {
+        while matches!(self.order.front(), Some(None)) {
+            self.order.pop_front();
+            self.base += 1;
         }
-        let key = (matches!(op, 'P' | 'U'), path.as_str());
-        if let Some(&index) = latest.get(&key) {
-            let (prev, _) = changes[index].expect("latest points to a live change");
-            if *op == 'D' && prev != 'D' {
-                // Keep the delete at its arrival position, after any rename destination.
-                changes[index] = None;
-            } else if (prev, *op) != ('D', 'C') {
-                changes[index] = Some((if key.0 { *op } else { merge_op(prev, *op) }, path));
-                continue;
+        if self.order.len() - self.live > cap {
+            self.order.retain(Option::is_some);
+            self.base = 0;
+            self.latest.clear();
+            for (at, (_, key)) in self.order.iter().flatten().enumerate() {
+                self.latest.insert(key.clone(), at);
             }
         }
-        latest.insert(key, changes.len());
-        changes.push(Some((*op, path)));
     }
-    changes.into_iter().flatten().map(|(op, path)| format!("{op}\t{path}")).collect()
+}
+
+impl EventQueue {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            state: Mutex::new(EventQueueState::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub fn push(&self, op: char, path: String) -> bool {
+        if !matches!(op, 'C' | 'M' | 'A' | 'D' | 'P' | 'U') || path.is_empty() {
+            return true;
+        }
+        let is_pin = matches!(op, 'P' | 'U');
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let s = &mut *guard;
+        if s.closed {
+            return false;
+        }
+        let key = (is_pin, path);
+        if let Some(&at) = s.latest.get(&key)
+            && let Some(index) = at.checked_sub(s.base)
+            && let Some(slot) = s.order.get_mut(index)
+            && let Some((prev, _)) = slot.as_mut()
+        {
+            if op == 'D' && *prev != 'D' {
+                // Keep the delete at its arrival position, after any rename destination.
+                *slot = None;
+                s.live -= 1;
+            } else if (*prev, op) != ('D', 'C') {
+                *prev = if is_pin { op } else { merge_op(*prev, op) };
+                self.cv.notify_all();
+                return true;
+            }
+        }
+        if !is_pin
+            && s.live >= self.cap
+            && let Some(pos) = s.order.iter().position(|e| matches!(e, Some((_, (false, _)))))
+            && let Some((_, evicted)) = s.order[pos].take()
+        {
+            s.live -= 1;
+            if s.latest.get(&evicted) == Some(&(s.base + pos)) {
+                s.latest.remove(&evicted);
+            }
+        }
+        s.latest.insert(key.clone(), s.base + s.order.len());
+        s.order.push_back(Some((op, key)));
+        s.live += 1;
+        s.trim(self.cap);
+        self.cv.notify_all();
+        true
+    }
+
+    pub fn close(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
+        self.cv.notify_all();
+    }
+
+    /// Waits for at least one event, then debounces for up to `debounce` (or
+    /// until `burst_limit` distinct paths accumulate) and drains coalesced
+    /// `OP\t/mnt/...` lines. Returns `None` once closed and empty.
+    pub fn recv_batch(&self, debounce: Duration, burst_limit: usize) -> Option<Vec<String>> {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while s.live == 0 && !s.closed {
+            s = self.cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        if s.live == 0 {
+            return None;
+        }
+        let deadline = Instant::now() + debounce;
+        while !s.closed && s.live < burst_limit {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else { break };
+            if rem.is_zero() {
+                break;
+            }
+            let (g, t) = self.cv.wait_timeout(s, rem).unwrap_or_else(PoisonError::into_inner);
+            s = g;
+            if t.timed_out() {
+                break;
+            }
+        }
+        Some(Self::drain_locked(&mut s))
+    }
+
+    #[cfg(test)]
+    pub fn pop_one(&self, timeout: Duration) -> Option<(char, String)> {
+        let deadline = Instant::now() + timeout;
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while s.live == 0 && !s.closed {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return None;
+            }
+            let (g, _) = self.cv.wait_timeout(s, rem).unwrap_or_else(PoisonError::into_inner);
+            s = g;
+        }
+        while let Some(slot) = s.order.pop_front() {
+            let at = s.base;
+            s.base += 1;
+            if let Some((op, key)) = slot {
+                s.live -= 1;
+                if s.latest.get(&key) == Some(&at) {
+                    s.latest.remove(&key);
+                }
+                return Some((op, key.1));
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).live
+    }
+
+    fn drain_locked(s: &mut EventQueueState) -> Vec<String> {
+        let mut out = Vec::with_capacity(s.live);
+        for (op, (_, path)) in s.order.drain(..).flatten() {
+            out.push(format!("{op}\t{path}"));
+        }
+        s.latest.clear();
+        s.base = 0;
+        s.live = 0;
+        if s.order.capacity() > 1024 {
+            s.order.shrink_to(256);
+        }
+        if s.latest.capacity() > 1024 {
+            s.latest.shrink_to(256);
+        }
+        out
+    }
 }
 
 /// The WSL path of a watched Windows directory (`C:\Users\me\app` ->
@@ -311,20 +460,7 @@ fn collapse_specs(specs: Vec<WatchSpec>) -> Vec<WatchSpec> {
     dirs.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
 
     let covered_by_dir = |path: &str, exclude_self: bool| -> bool {
-        dirs.iter().any(|parent| {
-            if exclude_self && parent.eq_ignore_ascii_case(path) {
-                return false;
-            }
-            if path.len() < parent.len() {
-                return false;
-            }
-            let head = &path[..parent.len()];
-            if !head.eq_ignore_ascii_case(parent) {
-                return false;
-            }
-            let rest = &path[parent.len()..];
-            parent.ends_with('\\') || rest.is_empty() || rest.starts_with('\\')
-        })
+        dirs.iter().any(|parent| under_dir(parent.as_bytes(), path.as_bytes(), exclude_self))
     };
 
     let mut seen: HashSet<String> = HashSet::new();
@@ -362,9 +498,9 @@ mod runtime {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::thread::JoinHandle;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -433,37 +569,40 @@ mod runtime {
         }
     }
 
-    struct DirWatcher {
+    pub(super) struct DirWatcher {
         /// Manual-reset event: once set, the worker's wait returns at once,
         /// whether it is waiting already or not yet.
         stop: HANDLE,
         thread: Option<JoinHandle<()>>,
-        /// The root's WSL path and the channel its `U` line goes out on.
-        unpin: Option<(String, mpsc::Sender<(char, String)>)>,
+        /// Whether `watch_dir_loop` opened the directory and emitted `P`.
+        pinned: Arc<AtomicBool>,
+        /// The root's WSL path and the bounded queue its `U` line goes out on.
+        unpin: Option<(String, Arc<EventQueue>)>,
     }
 
     impl DirWatcher {
-        fn start(spec: WatchSpec, automount_root: String, tx: mpsc::Sender<(char, String)>) -> Option<Self> {
+        pub(super) fn start(spec: WatchSpec, automount_root: String, queue: Arc<EventQueue>) -> Option<Self> {
             // SAFETY: an unnamed manual-reset event, initially not set.
             let stop = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
             if stop == 0 {
                 return None;
             }
             let pin = if spec.recursive { wsl_dir(&spec.dir, &automount_root) } else { None };
-            let tx_c = tx.clone();
-            let thread = std::thread::Builder::new().name("asagiri-win-dirwatch".into()).spawn(move || watch_dir_loop(spec, automount_root, tx_c, stop));
+            let pinned = Arc::new(AtomicBool::new(false));
+            let pinned_w = pinned.clone();
+            let pin_w = pin.clone();
+            let q_c = queue.clone();
+            let thread =
+                std::thread::Builder::new().name("asagiri-win-dirwatch".into()).spawn(move || watch_dir_loop(spec, automount_root, q_c, stop, pin_w, pinned_w));
             let Ok(thread) = thread else {
                 // SAFETY: our own event, never shared.
                 unsafe { CloseHandle(stop) };
                 return None;
             };
-            if let Some(root) = &pin {
-                let _ = tx.send(('P', root.clone()));
-            }
-            Some(DirWatcher { stop, thread: Some(thread), unpin: pin.map(|root| (root, tx)) })
+            Some(DirWatcher { stop, thread: Some(thread), pinned, unpin: pin.map(|root| (root, queue)) })
         }
 
-        fn stop(mut self) {
+        pub(super) fn stop(mut self) {
             // SAFETY: `self.stop` stays open until after the join below.
             unsafe { SetEvent(self.stop) };
             if let Some(t) = self.thread.take() {
@@ -471,15 +610,17 @@ mod runtime {
             }
             // SAFETY: the worker has exited; nothing else uses the event.
             unsafe { CloseHandle(self.stop) };
-            if let Some((root, tx)) = self.unpin.take() {
-                let _ = tx.send(('U', root));
+            if self.pinned.load(Ordering::Acquire)
+                && let Some((root, queue)) = self.unpin.take()
+            {
+                queue.push('U', root);
             }
         }
     }
 
     /// Reads changes with overlapped `ReadDirectoryChangesW`, waiting on the
     /// read and `stop` together, so a stop ends the wait at once.
-    fn watch_dir_loop(spec: WatchSpec, automount_root: String, tx: mpsc::Sender<(char, String)>, stop: HANDLE) {
+    fn watch_dir_loop(spec: WatchSpec, automount_root: String, queue: Arc<EventQueue>, stop: HANDLE, pin: Option<String>, pinned: Arc<AtomicBool>) {
         let wide: Vec<u16> = OsStr::new(&spec.dir).encode_wide().chain(std::iter::once(0)).collect();
         // SAFETY: valid NUL-terminated UTF-16 path with standard directory flags.
         let h = unsafe {
@@ -503,11 +644,11 @@ mod runtime {
             unsafe { CloseHandle(h) };
             return;
         }
-
         // 64 KiB DWORD-aligned buffer as required by ReadDirectoryChangesW.
         let mut buf = vec![0u32; 16384];
         let buf_len = (buf.len() * std::mem::size_of::<u32>()) as u32;
         let subtree = i32::from(spec.recursive);
+        let mut need_pin = pin;
 
         loop {
             // SAFETY: zeroed OVERLAPPED is valid; its event is ours.
@@ -519,10 +660,23 @@ mod runtime {
             if ok == 0 {
                 break;
             }
+            let mut returned: u32 = 0;
+            // Emit `P` only after the first `ReadDirectoryChangesW` is armed in
+            // the kernel so file writes immediately after `P` cannot be missed.
+            if let Some(root) = need_pin.take() {
+                if !queue.push('P', root) {
+                    // SAFETY: `h` and `ov` belong to the pending read above.
+                    unsafe {
+                        CancelIoEx(h, &ov);
+                        GetOverlappedResult(h, &ov, &mut returned, 1);
+                    }
+                    break;
+                }
+                pinned.store(true, Ordering::Release);
+            }
             let waits = [io, stop];
             // SAFETY: two valid event handles.
             let woke = unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, INFINITE) };
-            let mut returned: u32 = 0;
             if woke != WAIT_OBJECT_0 {
                 // Stopped (or the wait failed): cancel the read and wait for it
                 // to finish before `buf` and `ov` go away.
@@ -550,7 +704,7 @@ mod runtime {
                     continue;
                 }
                 let Some(wsl_path) = windows_to_wsl(&spec.dir, &rel, &automount_root) else { continue };
-                if tx.send((op, wsl_path)).is_err() {
+                if !queue.push(op, wsl_path) {
                     break;
                 }
             }
@@ -563,20 +717,15 @@ mod runtime {
         }
     }
 
-    fn flush_loop(rx: mpsc::Receiver<(char, String)>) {
-        while let Ok(first) = rx.recv() {
-            let mut batch = vec![first];
-            let deadline = Instant::now() + DEBOUNCE;
-            while batch.len() < MAX_BURST {
-                let Some(rem) = deadline.checked_duration_since(Instant::now()) else { break };
-                match rx.recv_timeout(rem) {
-                    Ok(ev) => batch.push(ev),
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
+    fn flush_loop(queue: Arc<EventQueue>) {
+        while let Some(lines) = queue.recv_batch(DEBOUNCE, MAX_BURST) {
+            if crate::serve::is_stopped() {
+                continue;
             }
-            let lines = coalesce_events(&batch);
             for chunk in lines.chunks(BATCH) {
+                if crate::serve::is_stopped() {
+                    break;
+                }
                 let body = json!({"events": chunk});
                 let _ = crate::client::request_within("POST", "/asagiri/fs-events", Some(&body), true, Some(Duration::from_secs(3)));
             }
@@ -584,6 +733,9 @@ mod runtime {
     }
 
     fn desired_watches() -> Option<(String, Vec<WatchSpec>)> {
+        if crate::serve::is_stopped() {
+            return None;
+        }
         let resp = crate::client::get_quick("/asagiri/watch-roots").ok()?;
         let root = resp["automount_root"].as_str().unwrap_or("/mnt/").to_owned();
         let mut specs = Vec::new();
@@ -606,13 +758,18 @@ mod runtime {
     }
 
     fn coordinate(stop: Arc<AtomicBool>, wake: Arc<(Mutex<bool>, Condvar)>) {
-        let (tx, rx) = mpsc::channel::<(char, String)>();
-        let sender = std::thread::Builder::new().name("asagiri-win-watch-tx".into()).spawn(move || flush_loop(rx)).ok();
+        let queue = Arc::new(EventQueue::new(MAX_QUEUED_PATHS));
+        let q_sender = queue.clone();
+        let sender = std::thread::Builder::new().name("asagiri-win-watch-tx".into()).spawn(move || flush_loop(q_sender)).ok();
         let mut active: HashMap<WatchSpec, DirWatcher> = HashMap::new();
         let mut last_root = String::from("/mnt/");
 
         while !stop.load(Ordering::SeqCst) {
-            if let Some((root, want)) = desired_watches() {
+            if crate::serve::is_stopped() {
+                for (_, w) in active.drain() {
+                    w.stop();
+                }
+            } else if let Some((root, want)) = desired_watches() {
                 let root_changed = root != last_root;
                 last_root = root.clone();
                 let want_set: HashSet<WatchSpec> = want.iter().cloned().collect();
@@ -624,7 +781,7 @@ mod runtime {
                 }
                 for spec in want {
                     if !active.contains_key(&spec)
-                        && let Some(w) = DirWatcher::start(spec.clone(), root.clone(), tx.clone())
+                        && let Some(w) = DirWatcher::start(spec.clone(), root.clone(), queue.clone())
                     {
                         active.insert(spec, w);
                     }
@@ -645,7 +802,7 @@ mod runtime {
         for (_, w) in active.drain() {
             w.stop();
         }
-        drop(tx);
+        queue.close();
         if let Some(t) = sender {
             let _ = t.join();
         }
@@ -796,6 +953,10 @@ mod tests {
             WatchSpec { dir: r"C:\Users\me\app".into(), recursive: false, only_file: Some(".env".into()) },
             WatchSpec { dir: r"C:\Users\me\application".into(), recursive: true, only_file: None },
             WatchSpec { dir: r"C:\Users\me".into(), recursive: false, only_file: Some(".env".into()) },
+            WatchSpec { dir: r"C:\ab".into(), recursive: true, only_file: None },
+            WatchSpec { dir: r"C:\a桥\sub".into(), recursive: true, only_file: None },
+            WatchSpec { dir: r"C:\桥".into(), recursive: true, only_file: None },
+            WatchSpec { dir: r"C:\桥\src".into(), recursive: true, only_file: None },
         ];
         let collapsed = collapse_specs(specs);
         assert_eq!(
@@ -804,7 +965,112 @@ mod tests {
                 WatchSpec { dir: r"C:\Users\me\app".into(), recursive: true, only_file: None },
                 WatchSpec { dir: r"C:\Users\me\application".into(), recursive: true, only_file: None },
                 WatchSpec { dir: r"C:\Users\me".into(), recursive: false, only_file: Some(".env".into()) },
+                WatchSpec { dir: r"C:\ab".into(), recursive: true, only_file: None },
+                WatchSpec { dir: r"C:\a桥\sub".into(), recursive: true, only_file: None },
+                WatchSpec { dir: r"C:\桥".into(), recursive: true, only_file: None },
             ]
         );
+    }
+
+    #[test]
+    fn preserves_mutations_across_attribute_events_and_rejects_ads_and_tabs() {
+        let expected_pairs = [
+            (('C', 'C'), 'C'),
+            (('C', 'M'), 'C'),
+            (('C', 'A'), 'C'),
+            (('C', 'D'), 'D'),
+            (('M', 'C'), 'C'),
+            (('M', 'M'), 'M'),
+            (('M', 'A'), 'M'),
+            (('M', 'D'), 'D'),
+            (('A', 'C'), 'C'),
+            (('A', 'M'), 'M'),
+            (('A', 'A'), 'A'),
+            (('A', 'D'), 'D'),
+            (('D', 'M'), 'M'),
+            (('D', 'A'), 'D'),
+            (('D', 'D'), 'D'),
+        ];
+        for ((first, second), want) in expected_pairs {
+            assert_eq!(coalesce_events(&[(first, "/mnt/c/app/f.js".into()), (second, "/mnt/c/app/f.js".into())]), vec![format!("{want}\t/mnt/c/app/f.js")]);
+        }
+        // A create after a delete is a replacement: both lifecycle events stay.
+        assert_eq!(coalesce_events(&[('D', "/mnt/c/app/f.js".into()), ('C', "/mnt/c/app/f.js".into())]), ["D\t/mnt/c/app/f.js", "C\t/mnt/c/app/f.js"]);
+
+        assert_eq!(windows_to_wsl(r"C:\Users\me\app", r"assets\logo.png:Zone.Identifier:$DATA", "/mnt/"), None);
+        assert_eq!(windows_to_wsl(r"C:\Users\bad:ads", r"a.js", "/mnt/"), None);
+        assert_eq!(windows_to_wsl(r"C:\Users\me\app", "src\\bad\tname.js", "/mnt/"), None);
+        assert_eq!(windows_to_wsl("C:\\Users\\bad\troot", r"a.js", "/mnt/"), None);
+        assert_eq!(wsl_to_windows("/mnt/c/Users/me/bad\tname", "/mnt/"), None);
+        assert_eq!(wsl_to_windows("/mnt/c/Users/me/file:Zone.Identifier", "/mnt/"), None);
+    }
+
+    #[test]
+    fn event_queue_coalesces_in_place_and_bounds_file_storms() {
+        let q = EventQueue::new(64);
+        assert!(q.push('P', "/mnt/c/app".into()));
+        // 50,000 modifications to the same file coalesce in O(1) to 1 entry.
+        for _ in 0..50_000 {
+            q.push('M', "/mnt/c/app/hot.js".into());
+        }
+        assert_eq!(q.len(), 2);
+
+        // 10,000 distinct paths evict oldest non-pin entries while preserving pin `P`.
+        for i in 0..10_000 {
+            q.push('C', format!("/mnt/c/app/f-{i}.js"));
+            assert!(q.len() <= 65);
+        }
+        let batch = q.recv_batch(Duration::from_millis(1), 65).unwrap();
+        assert!(batch.contains(&"P\t/mnt/c/app".to_owned()), "pin event must never be evicted");
+        assert!(batch.contains(&"C\t/mnt/c/app/f-9999.js".to_owned()));
+        assert_eq!(q.len(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dir_watcher_emits_pin_before_events_and_skips_unopened_roots() {
+        let vq = std::sync::Arc::new(EventQueue::new(64));
+        let vanished = WatchSpec { dir: format!(r"C:\asagiri-nonexistent-watch-{}", std::process::id()), recursive: true, only_file: None };
+        if let Some(w) = runtime::DirWatcher::start(vanished, "/mnt/".into(), vq.clone()) {
+            w.stop();
+        }
+        assert!(vq.pop_one(Duration::from_millis(20)).is_none(), "unopened directory must emit neither P nor U");
+
+        let dir = std::env::temp_dir().join(format!("asagiri-win-watch-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let win_dir = dir.to_string_lossy().replace('/', "\\");
+        let wsl_root = wsl_dir(&win_dir, "/mnt/").unwrap();
+
+        let q = std::sync::Arc::new(EventQueue::new(64));
+        let spec = WatchSpec { dir: win_dir, recursive: true, only_file: None };
+        let watcher = runtime::DirWatcher::start(spec, "/mnt/".into(), q.clone()).unwrap();
+
+        let first = q.pop_one(Duration::from_secs(20)).unwrap();
+        assert_eq!(first, ('P', wsl_root.clone()));
+
+        let file = dir.join("app.js");
+        std::fs::write(&file, b"1\n").unwrap();
+        let _ = std::fs::write(format!("{}:Zone.Identifier", file.display()), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+
+        let want_file = format!("{wsl_root}/app.js");
+        let mut saw_file = false;
+        while !saw_file {
+            let (op, path) = q.pop_one(Duration::from_secs(20)).unwrap();
+            assert!(!path.contains(":Zone.Identifier"), "ADS event leaked: {path}");
+            if path == want_file {
+                assert!(matches!(op, 'C' | 'M'));
+                saw_file = true;
+            }
+        }
+
+        watcher.stop();
+        let mut tail = Vec::new();
+        while let Some(ev) = q.pop_one(Duration::from_millis(20)) {
+            assert!(!ev.1.contains(":Zone.Identifier"));
+            tail.push(ev);
+        }
+        assert_eq!(tail.last(), Some(&('U', wsl_root)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

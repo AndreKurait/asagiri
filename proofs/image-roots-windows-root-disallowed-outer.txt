@@ -1,0 +1,10 @@
+    while index < disallowed_for_tls.len()
+        invariant
+            0 <= index <= disallowed_for_tls@.len(),
+            forall|a: &T, b: &T| #[trigger] same.requires((a, b)),
+            forall|a: &T, b: &T, r1: bool, r2: bool| #[trigger] same.ensures((a, b), r1) && #[trigger] same.ensures((a, b), r2) ==> r1 == r2,
+            out@.len() == old(out)@.len() + disallowed_of(same, disallowed_for_tls@, allowed_in_root@, bundled@, index as int).len(),
+            forall|i: int| 0 <= i < old(out)@.len() ==> #[trigger] out@[i] == old(out)@[i],
+            forall|i: int| 0 <= i < disallowed_of(same, disallowed_for_tls@, allowed_in_root@, bundled@, index as int).len() ==> *out@[old(out)@.len() + i] == disallowed_of(same, disallowed_for_tls@, allowed_in_root@, bundled@, index as int)[i],
+        decreases disallowed_for_tls@.len() - index,
+    {

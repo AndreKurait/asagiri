@@ -1,0 +1,7 @@
+    while index < n
+        invariant
+            n == raw@.len(),
+            0 <= index <= n,
+            forall|i: int| 0 <= i < index ==> !is_ctrl(#[trigger] raw@[i]),
+        decreases n - index,
+    {

@@ -1,0 +1,10 @@
+    proof {
+        assert(bytes@.subrange(i as int, bytes@.len() as int) =~= Seq::<u8>::empty());
+        assert(dec(Seq::<u8>::empty()) == Some(Seq::<u8>::empty())) by { reveal(dec); }
+        assert(out@ + Seq::<u8>::empty() =~= out@);
+        lemma_dec_sound(bytes@, out@);
+        assert forall|w: Seq<u8>| w.len() > 0 && #[trigger] encode(w) == bytes@ implies w == out@ by {
+            lemma_dec_complete(w);
+        }
+    }
+    Some(out)

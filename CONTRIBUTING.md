@@ -29,6 +29,11 @@ live tests for behavior changes and preserve platform parity in the UI.
 Performance is checked against the base branch. Do not loosen the performance
 limits to make a regression pass. Explain platform limitations in the PR.
 
+`tests/e2e.sh` only removes containers, networks and volumes it created.
+From a source tree it refuses the Asagiri in `~/.asagiri` (usually the installed
+one): run it with a Dev app's context (`DOCKER_CONTEXT=asagiri-dev`), or set
+`E2E_USE_DOT_ASAGIRI=1` to test `~/.asagiri` on purpose.
+
 ## Commits and attribution
 
 Use signed commits and add your sign-off with `git commit -S -s`. A sign-off

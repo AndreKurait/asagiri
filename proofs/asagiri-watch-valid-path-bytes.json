@@ -1,0 +1,85 @@
+{
+  "summary": "A Mac path is sent to the guest exactly when it starts with '/', holds no newline, carriage return or NUL byte, has no '..' component, and stays below 4096 bytes after the guest mount prefix.",
+  "source": "crates/asagiri/src/daemon/watch/valid_path_bytes.rs",
+  "signature": "pub(super) fn valid_path_bytes(path: &[u8], prefix_len: usize) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < path.len() {",
+      "file": "proofs/asagiri-watch-valid-path-loop.txt"
+    },
+    {
+      "anchor": "            // It would end the guest's line early.",
+      "file": "proofs/asagiri-watch-valid-path-bad.txt"
+    },
+    {
+      "anchor": "                // A `..` component would climb out of the bind source.",
+      "file": "proofs/asagiri-watch-valid-path-dotdot.txt"
+    },
+    {
+      "anchor": "    // The last component, which no '/' ends.",
+      "file": "proofs/asagiri-watch-valid-path-last.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "old-host-accepts-carriage-return",
+      "before": "byte == b'\\n' || byte == b'\\r' || byte == 0",
+      "after": "byte == b'\\n' || byte == 0"
+    },
+    {
+      "name": "accept-newline",
+      "before": "byte == b'\\n' || byte == b'\\r'",
+      "after": "byte == b'\\r'"
+    },
+    {
+      "name": "accept-relative",
+      "before": "path.is_empty() || path[0] != b'/'",
+      "after": "path.is_empty()"
+    },
+    {
+      "name": "miss-last-dotdot",
+      "before": "    index - start != 2 || path[start] != b'.' || path[start + 1] != b'.'",
+      "after": "    true"
+    },
+    {
+      "name": "miss-inner-dotdot",
+      "before": "            if index - start == 2 && path[start] == b'.' && path[start + 1] == b'.' {",
+      "after": "            if index - start == 3 && path[start] == b'.' && path[start + 1] == b'.' {"
+    },
+    {
+      "name": "refuse-single-dot-pair-prefix",
+      "before": "    index - start != 2 ||",
+      "after": "    index - start < 2 ||"
+    },
+    {
+      "name": "one-byte-longer",
+      "before": "path.len() >= GUEST_PATH_LIMIT - prefix_len",
+      "after": "path.len() > GUEST_PATH_LIMIT - prefix_len"
+    },
+    {
+      "name": "component-not-reset",
+      "before": "            start = index + 1;",
+      "after": "            start = index;"
+    },
+    {
+      "name": "inner-dot-prefix-refused",
+      "before": " && path[start + 1] == b'.' {",
+      "after": " {"
+    },
+    {
+      "name": "tab-instead-of-nul",
+      "before": "byte == b'\\r' || byte == 0",
+      "after": "byte == b'\\r' || byte == 9"
+    }
+  ],
+  "retired_tests": []
+}

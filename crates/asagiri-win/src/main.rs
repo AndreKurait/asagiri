@@ -13,7 +13,11 @@
 
 #[cfg(windows)]
 mod app;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+mod ui_queue;
+// The address the window's page is served at, from memory: plain code,
+// tested on any host.
+#[cfg(any(windows, test))]
 mod page;
 // The window's page, put together as on the Mac and Linux.
 #[cfg(windows)]
@@ -23,7 +27,7 @@ mod assemble;
 #[cfg(windows)]
 #[path = "../../asagiri/src/ui/lang.rs"]
 mod lang;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod client;
 #[cfg(windows)]
 mod detail;
@@ -46,7 +50,12 @@ mod relay;
 #[cfg(windows)]
 #[path = "../../asagiri/src/hostrelay.rs"]
 mod hostrelay;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../../asagiri/src/dockerctx.rs"]
+mod dockerctx;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod win;
 // The window's USB view, through usbipd-win.
 #[cfg(windows)]
@@ -74,6 +83,7 @@ mod builds;
 // and Linux's own crates/asagiri/src/buildwith.rs.
 #[cfg(windows)]
 #[path = "../../asagiri/src/buildwith.rs"]
+#[allow(dead_code)]
 mod buildwith;
 // Asagiri's program moved or deleted from where it started: the Mac's and
 // Linux's own crates/asagiri/src/appwatch.rs.
@@ -97,8 +107,21 @@ mod daemon {
 }
 #[cfg(windows)]
 mod wslconfig;
+// Which page links open, shared with the Mac and Linux window.
+#[cfg(any(windows, test))]
+#[path = "../../asagiri/src/weburl.rs"]
+mod weburl;
+// The window's settings file (ui.json), read and written in turn, shared
+// with the Mac and Linux window.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../../asagiri/src/uiprefs.rs"]
+mod uiprefs;
 // Asagiri Dev's names (the window on Windows is always Asagiri) and Share, the
-// Mac's own files: crates/asagiri/src/flavor.rs and share.rs.
+// Mac's own files: crates/asagiri/src/flavor.rs and share.rs. Share's roots
+// come from crates/asagiri-image/src/roots.rs, mounted here directly as
+// crate::roots — the name share.rs reaches it by in asagiri, whose main.rs
+// aliases asagiri_image::roots — so the same file compiles unchanged.
 #[cfg(windows)]
 #[path = "../../asagiri/src/flavor.rs"]
 mod flavor;
@@ -106,23 +129,63 @@ mod flavor;
 #[path = "../../asagiri/src/integrations.rs"]
 mod integrations;
 #[cfg(windows)]
+#[path = "../../asagiri-image/src/roots.rs"]
+#[allow(dead_code)]
+mod roots;
+#[cfg(windows)]
 #[path = "../../asagiri/src/share.rs"]
 #[allow(dead_code)]
 mod share;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod announce;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod update;
+#[cfg(any(windows, test))]
+#[path = "../../asagiri/src/update_err.rs"]
+mod update_err;
+#[cfg(any(windows, test))]
+#[path = "../../asagiri/src/version.rs"]
+mod version;
+// Windows inbound published-port forwarder (UDP and non-loopback host-IP TCP
+// to WSL 2's eth0 IPv4 address): tested on any host.
+#[cfg(any(windows, test))]
+mod ports;
+
+#[cfg(any(windows, test))]
+pub(crate) fn format_try_wait(res: std::io::Result<Option<std::process::ExitStatus>>) -> Option<String> {
+    match res {
+        Ok(None) => None,
+        Ok(Some(status)) => Some(format!("{status}")),
+        Err(e) => Some(format!("{e}")),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn format_wait_status(res: std::io::Result<std::process::ExitStatus>) -> String {
+    match res {
+        Ok(status) => format!("{status}"),
+        Err(e) => format!("{e}"),
+    }
+}
 // Settings → Import from Docker Desktop: the Mac's and Linux's own
 // crates/asagiri/src/import.rs, through the docker CLI's contexts.
 #[cfg(windows)]
 #[path = "../../asagiri/src/import.rs"]
 #[allow(dead_code)]
 mod import;
+// The engine's files put into WSL, and what a docker client is told when
+// the engine there cannot be reached: plain code, tested on any host.
 #[cfg(any(windows, test))]
 mod wslsync;
 #[cfg(any(windows, test))]
 mod refuse;
+// Settings → Storage: custom WSL distro location in %LOCALAPPDATA%\Asagiri\storage.json.
 #[cfg(any(windows, test))]
 mod storage;
+// Opt-in Windows bind-mount watcher (ReadDirectoryChangesW -> /asagiri/fs-events):
+// path mapping, buffer decoding and coalescing tested on any host.
 #[cfg(any(windows, test))]
 mod watch;
 
@@ -154,6 +217,23 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    // Uninstalling, too: remove Asagiri-managed CLI plugins from
+    // %USERPROFILE%\.docker\cli-plugins and any legacy Asagiri cliPluginsExtraDirs.
+    if std::env::args().any(|a| a == "--uninstall-plugins") {
+        let Some(dir) = dockerctx::docker_dir() else {
+            return std::process::ExitCode::SUCCESS;
+        };
+        let exe = std::env::current_exe().ok();
+        let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+        let plugins = dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+        return match dockerctx::uninstall_windows_cli_plugins(&dir, plugins.as_deref(), local.as_deref()) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                serve::log(&format!("uninstall: cli-plugins: {e}"));
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // An update Later staged that the last quit didn't install: in now, and
     // the helper opens the new Asagiri once this process has gone.
     // A staged update goes in before anything else, once: if the helper
@@ -171,6 +251,7 @@ fn main() -> std::process::ExitCode {
     // distro (--distro) is for development and skips it.
     let setup = !std::env::args().any(|a| a == "--distro") && setup::needed();
     serve::set_setup_pending(setup);
+    serve::init_stopped();
     if let Err(e) = serve::start(cfg.clone()) {
         // Another asagiri-win already serves the pipe: show its window instead.
         if app::running() {
@@ -187,6 +268,12 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
     client::set_pipe(&cfg.pipe);
+    update::clean_stale();
+    setup::clean_stale_downloads();
+    if !setup {
+        engine::heal_docker_config(&cfg.pipe);
+    }
+    ports::start();
     if let Err(e) = dns::start() {
         serve::log(&format!("dns on 127.0.0.1:53: {e}"));
     }
@@ -215,7 +302,9 @@ fn main() -> std::process::ExitCode {
     // an explicit Start wakes an engine the user stopped.
     if background && !setup {
         engine::send(engine::Cmd::Revive);
+        update::start_background_recheck();
     }
+    engine::seed_last_seen();
     let result = app::run(
         !background || setup,
         setup,
@@ -241,4 +330,34 @@ fn main() -> std::process::ExitCode {
 fn main() -> std::process::ExitCode {
     eprintln!("asagiri-win runs on Windows only");
     std::process::ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod exit_status_tests {
+    #[test]
+    fn formats_exit_status_with_display_instead_of_nested_debug() {
+        let run = |code: i32| {
+            #[cfg(windows)]
+            let mut cmd = {
+                let mut c = std::process::Command::new("cmd");
+                c.args(["/C", &format!("exit {code}")]);
+                c
+            };
+            #[cfg(not(windows))]
+            let mut cmd = {
+                let mut c = std::process::Command::new("sh");
+                c.args(["-c", &format!("exit {code}")]);
+                c
+            };
+            cmd.status().unwrap()
+        };
+        let status = run(15);
+        let waited = super::format_wait_status(Ok(status));
+        assert!(!waited.contains("Ok(") && !waited.contains("ExitStatus("), "nested Debug leaked: {waited}");
+        assert!(waited.contains("15"), "{waited}");
+        let polled = super::format_try_wait(Ok(Some(status))).unwrap();
+        assert_eq!(polled, waited);
+        assert_eq!(super::format_try_wait(Ok(None)), None);
+        assert_eq!(super::format_wait_status(Err(std::io::Error::other("wait failed"))), "wait failed");
+    }
 }

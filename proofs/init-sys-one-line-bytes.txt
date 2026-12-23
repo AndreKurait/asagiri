@@ -1,0 +1,9 @@
+    while i < s.len()
+        invariant
+            0 <= i <= s@.len(),
+            out@ + flat_from(s@, i as int) =~= flat_from(s@, 0),
+            out@.len() <= i,
+            forall|k: int| 0 <= k < out@.len() ==> !is_break(#[trigger] out@[k]),
+            (forall|k: int| 0 <= k < i ==> !is_break(#[trigger] s@[k])) ==> out@ =~= s@.subrange(0, i as int),
+        decreases s@.len() - i,
+    {

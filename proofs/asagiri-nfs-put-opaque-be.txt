@@ -1,0 +1,4 @@
+    proof {
+        be4_bytes(n);
+    }
+    out.push((n >> 24) as u8);

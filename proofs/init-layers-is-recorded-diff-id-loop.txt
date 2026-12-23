@@ -1,0 +1,9 @@
+    while index < bytes.len()
+        invariant
+            7 <= index <= bytes@.len(),
+            bytes@ == utf8(text),
+            bytes@.len() == 71,
+            forall|i: int| 0 <= i < 7 ==> #[trigger] bytes@[i] == algorithm()[i],
+            forall|i: int| 7 <= i < index ==> lower_hex(#[trigger] bytes@[i]),
+        decreases bytes@.len() - index,
+    {

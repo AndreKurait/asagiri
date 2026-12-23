@@ -1,0 +1,7 @@
+;
+    proof {
+        assert(forall|x: u8| #[trigger] ((x & 0xfc) | 0x02) & 0x01 == 0) by (bit_vector);
+        assert(forall|x: u8| #[trigger] ((x & 0xfc) | 0x02) & 0x02 == 0x02) by (bit_vector);
+        assert(forall|x: u8| #[trigger] (((x & 0xfc) | 0x02) >> 2u8) == x >> 2u8) by (bit_vector);
+    }
+    b

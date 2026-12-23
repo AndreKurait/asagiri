@@ -1,0 +1,12 @@
+    while user_end < at
+        invariant
+            authority <= user_end <= at < end <= url@.len(),
+            authority == colon + 3,
+            find_sep(url@, 0) == colon as int,
+            find_end(url@, authority as int) == end as int,
+            forall|k: int| authority <= k < end ==> !ends_authority(#[trigger] url@[k]),
+            find_last_at(url@, authority as int, end as int) == at as int,
+            url@[at as int] == b'@',
+            find_colon(url@, authority as int, at as int) == find_colon(url@, user_end as int, at as int),
+        decreases at - user_end,
+    {

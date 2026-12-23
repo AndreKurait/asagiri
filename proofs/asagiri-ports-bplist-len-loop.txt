@@ -1,0 +1,16 @@
+    while i < b.len()
+        invariant
+            1 <= b@.len() <= 8,
+            i <= b@.len(),
+            v as nat == be(b@.subrange(0, i as int)),
+            (v as nat) < p256(i as nat),
+        decreases b@.len() - i,
+    {
+        proof {
+            lemma_p256_le_7(i as nat);
+            lemma_shift_or(v, b@[i as int]);
+            let s = b@.subrange(0, i as int + 1);
+            assert(s.drop_last() =~= b@.subrange(0, i as int));
+            assert(s.last() == b@[i as int]);
+            assert(p256(i as nat + 1) == 256 * p256(i as nat));
+        }

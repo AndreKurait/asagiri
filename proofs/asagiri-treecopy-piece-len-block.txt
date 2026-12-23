@@ -1,0 +1,4 @@
+    proof {
+        assert((64usize << 10usize) == 65536usize) by (bit_vector);
+    }
+    (BLOCK - 

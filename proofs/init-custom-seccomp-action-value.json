@@ -1,0 +1,24 @@
+{
+  "summary": "A seccomp action's kernel value is exactly that of <linux/seccomp.h> for every action and errno: the errno (EPERM when absent) sits in the low 16 bits of ERRNO and TRACE, errnos from 4095 and data above 0xffff are refused for every action, and NOTIFY and unknown names never give a value.",
+  "source": "crates/asagiri-init/src/linux/custom_seccomp/action_value.rs",
+  "signature": "pub(super) fn action_value(act: Option<Act>, errno: Option<u64>) -> Result<u32, ActionError> {",
+  "minimum_verified": 3,
+  "negative_diagnostics": ["postcondition not satisfied", "assertion failed", "possible arithmetic underflow/overflow"],
+  "annotations": [
+    {"anchor": "    // The kernel has no errno above 4095, and Docker takes none from there on.", "file": "proofs/init-custom-seccomp-action-value-bits.txt"}
+  ],
+  "mutants": [
+    {"name": "errno-limit-off-by-one", "before": "data >= MAX_ERRNO", "after": "data > MAX_ERRNO"},
+    {"name": "wide-data-accepted", "before": "data > 0xffff", "after": "data > 0x1_ffff"},
+    {"name": "default-errno-zero", "before": "errno.unwrap_or(EPERM)", "after": "errno.unwrap_or(0)"},
+    {"name": "errno-limit-for-every-action", "before": "matches!(act, Some(Act::Errno)) && data", "after": "data"},
+    {"name": "trace-without-data", "before": "Ok(RET_TRACE | data as u32)", "after": "Ok(RET_TRACE)"},
+    {"name": "kill-process-as-thread", "before": "Some(Act::KillProcess) => Ok(RET_KILL_PROCESS)", "after": "Some(Act::KillProcess) => Ok(RET_KILL)"},
+    {"name": "notify-allowed", "before": "Some(Act::Notify) => Err(ActionError::NeedsListener)", "after": "Some(Act::Notify) => Ok(RET_ALLOW)"},
+    {"name": "wrong-errno-value", "before": "RET_ERRNO: u32 = 0x0005_0000", "after": "RET_ERRNO: u32 = 0x0006_0000"},
+    {"name": "wrong-log-value", "before": "RET_LOG: u32 = 0x7ffc_0000", "after": "RET_LOG: u32 = 0x7ffd_0000"},
+    {"name": "unknown-as-kill", "before": "None => Err(ActionError::Unknown)", "after": "None => Ok(RET_KILL)"},
+    {"name": "too-wide-reports-limit", "before": "return Err(ActionError::TooWide(data));", "after": "return Err(ActionError::TooWide(0xffff));"}
+  ],
+  "retired_tests": []
+}

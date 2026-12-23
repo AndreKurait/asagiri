@@ -7,22 +7,21 @@ use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
+mod mask_from_prefix;
+use mask_from_prefix::mask_from_prefix;
+mod mask_to_prefix;
+use mask_to_prefix::mask_to_prefix;
+mod parse_bsd_sockaddr_ipv4;
+// Called only by the macOS getifaddrs walk.
+#[cfg(target_os = "macos")]
+use parse_bsd_sockaddr_ipv4::parse_bsd_sockaddr_ipv4;
+
 /// A host bridge interface serving Apple's shared NAT network (`bridge100`, …).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bridge {
     pub name: String,
     pub gateway: [u8; 4],
     pub prefix: u8,
-}
-
-pub fn mask_to_prefix(mask: [u8; 4]) -> Option<u8> {
-    let bits = u32::from_be_bytes(mask);
-    let ones = bits.leading_ones();
-    ((1..=30).contains(&ones) && bits == (u32::MAX << (32 - ones))).then_some(ones as u8)
-}
-
-fn mask_from_prefix(prefix: u8) -> u32 {
-    if prefix == 0 { 0 } else { u32::MAX << (32 - u32::from(prefix)) }
 }
 
 fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
@@ -33,7 +32,8 @@ pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
     let mut mac = [0u8; 6];
     let mut parts = s.trim().split(':');
     for b in &mut mac {
-        let p = parts.next().filter(|p| !p.is_empty() && p.len() <= 2)?;
+        // Only hex digits: from_str_radix would also take a sign ("+1").
+        let p = parts.next().filter(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))?;
         *b = u8::from_str_radix(p, 16).ok()?;
     }
     parts.next().is_none().then_some(mac)
@@ -81,8 +81,9 @@ pub fn parse_dhcpd_leases(text: &str) -> Vec<([u8; 4], Option<[u8; 6]>)> {
     out
 }
 
-/// Parses `netstat -anv -p udp` output for listeners bound to UDP port 67.
-pub fn parse_udp67_listeners(netstat: &str) -> Vec<(Option<String>, u32)> {
+/// Parses `netstat -anv -p udp` or `-p tcp` output for listeners bound to `port`.
+pub fn parse_netstat_listeners(netstat: &str, port: u16, udp: bool) -> Vec<(Option<String>, u32)> {
+    let suffix = format!(".{port}");
     let (mut out, mut pid_col) = (Vec::new(), None);
     for line in netstat.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some((_, after)) = line.split_once("(state)") {
@@ -90,14 +91,19 @@ pub fn parse_udp67_listeners(netstat: &str) -> Vec<(Option<String>, u32)> {
             continue;
         }
         let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 6 || !matches!(f[0], "udp4" | "udp46" | "udp6") || !f[3].ends_with(".67") {
+        let proto_ok = if udp {
+            matches!(f.first().copied(), Some("udp4" | "udp46" | "udp6"))
+        } else {
+            matches!(f.first().copied(), Some("tcp4" | "tcp46" | "tcp6")) && f.get(5) == Some(&"LISTEN")
+        };
+        if !proto_ok || f.len() < if udp { 6 } else { 7 } || !f[3].ends_with(&suffix) {
             continue;
         }
         let named = |t: &str| {
             let (n, p) = t.rsplit_once(':')?;
             (!n.is_empty() && !n.starts_with("0x") && !n.contains(':')).then(|| p.parse::<u32>().ok().filter(|&p| p > 0))?.map(|p| (Some(n.to_owned()), p))
         };
-        let tail = &f[5..];
+        let tail = if udp { &f[5..] } else { &f[6..] };
         let entry = pid_col
             .and_then(|i| tail.get(i).copied())
             .and_then(|t| named(t).or_else(|| t.parse::<u32>().ok().filter(|&p| p > 0).map(|p| (None, p))))
@@ -107,6 +113,11 @@ pub fn parse_udp67_listeners(netstat: &str) -> Vec<(Option<String>, u32)> {
         }
     }
     out
+}
+
+/// Parses `netstat -anv -p udp` output for listeners bound to UDP port 67.
+pub fn parse_udp67_listeners(netstat: &str) -> Vec<(Option<String>, u32)> {
+    parse_netstat_listeners(netstat, 67, true)
 }
 
 /// Picks the host bridge backing Apple's shared NAT network (`bridge100+`).
@@ -175,20 +186,6 @@ pub fn format_udp67_summary(listeners: &[(Option<String>, u32)]) -> Option<Strin
     }
     items.sort_by_key(|(sys, _)| *sys);
     (!items.is_empty()).then(|| items.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join(", "))
-}
-
-/// Extracts the IPv4 octets (`sin_addr`, bytes `4..8` of BSD `sockaddr_in`)
-/// from a raw BSD `sockaddr` slice (`raw[0] == sa_len`), zero-padding
-/// truncated netmasks (`sa_len` 5..8 on macOS) without reading past `sa_len`.
-pub fn parse_bsd_sockaddr_ipv4(raw: &[u8], min_len: usize) -> Option<[u8; 4]> {
-    let len = usize::from(*raw.first()?).min(raw.len());
-    if len < min_len || len <= 4 {
-        return None;
-    }
-    let mut out = [0u8; 4];
-    let n = (len - 4).min(4);
-    out[..n].copy_from_slice(&raw[4..4 + n]);
-    Some(out)
 }
 
 #[cfg(target_os = "macos")]
@@ -302,20 +299,25 @@ pub fn discover_uplink(_store_root: &Path) -> Result<(Bridge, [u8; 4], std::fs::
 }
 
 #[cfg(target_os = "macos")]
+pub fn process_name(pid: u32) -> Option<String> {
+    std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| {
+            let raw = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+            (!raw.is_empty()).then(|| Path::new(&raw).file_name().and_then(|f| f.to_str()).unwrap_or(&raw).to_owned())
+        })
+}
+
+#[cfg(target_os = "macos")]
 pub fn udp67_holder() -> Option<String> {
     let out = std::process::Command::new("/usr/sbin/netstat").args(["-anv", "-p", "udp"]).stderr(std::process::Stdio::null()).output().ok()?;
     let mut listeners = parse_udp67_listeners(&String::from_utf8_lossy(&out.stdout));
     for (name, pid) in &mut listeners {
         if name.is_none() {
-            *name = std::process::Command::new("/bin/ps")
-                .args(["-p", &pid.to_string(), "-o", "comm="])
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()
-                .and_then(|o| {
-                    let raw = String::from_utf8_lossy(&o.stdout).trim().to_owned();
-                    (!raw.is_empty()).then(|| Path::new(&raw).file_name().and_then(|f| f.to_str()).unwrap_or(&raw).to_owned())
-                });
+            *name = process_name(*pid);
         }
     }
     format_udp67_summary(&listeners)
@@ -385,12 +387,9 @@ mod tests {
     }
 
     #[test]
-    fn decodes_truncated_bsd_netmask_sockaddrs() {
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[4, 2, 0, 0], 5), None);
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[7, 2, 0, 0, 255, 255, 255], 8), None);
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[5, 2, 0, 0, 255], 5).and_then(mask_to_prefix), Some(8));
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[7, 2, 0, 0, 255, 255, 255], 5).and_then(mask_to_prefix), Some(24));
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[8, 2, 0, 0, 255, 255, 255, 252], 5).and_then(mask_to_prefix), Some(30));
-        assert_eq!(parse_bsd_sockaddr_ipv4(&[16, 2, 0, 0, 192, 168, 64, 1, 0, 0, 0, 0, 0, 0, 0, 0], 8), Some([192, 168, 64, 1]));
+    fn a_mac_group_is_hex_digits_only() {
+        assert_eq!(parse_mac("f6:49:47:3e:68:51"), Some([0xf6, 0x49, 0x47, 0x3e, 0x68, 0x51]));
+        assert_eq!(parse_mac("+1:+2:+3:+4:+5:+6"), None);
+        assert_eq!(parse_mac("f6:49:47:3e:68:+5"), None);
     }
 }

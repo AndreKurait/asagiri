@@ -1,0 +1,31 @@
+{
+  "summary": "A build step's mount target is accepted exactly when it starts with '/', holds no TAB or LF, and has no '/'-separated component equal to '..'.",
+  "source": "crates/asagiri/src/daemon/buildports/mount_target_ok.rs",
+  "signature": "pub(super) fn mount_target_ok(target: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {"anchor": "    while index < target.len() {", "file": "proofs/asagiri-buildports-mount-target-ok-loop.txt"},
+    {"anchor": "            // The component after this slash is \"..\".", "file": "proofs/asagiri-buildports-mount-target-ok-dotdot.txt"}
+  ],
+  "mutants": [
+    {"name": "accept-relative", "before": "target[0] != b'/'", "after": "target[0] == b'\\0'"},
+    {"name": "accept-tab", "before": "byte == b'\\t' || ", "after": ""},
+    {"name": "accept-newline", "before": " || byte == b'\\n'", "after": ""},
+    {"name": "dotdot-only-at-end", "before": "(target.len() - index == 3 || target[index + 3] == b'/')", "after": "target.len() - index == 3"},
+    {"name": "dotdot-only-inside", "before": "(target.len() - index == 3 || target[index + 3] == b'/')", "after": "(target.len() - index > 3 && target[index + 3] == b'/')"},
+    {"name": "refuse-dot-prefix", "before": "(target.len() - index == 3 || target[index + 3] == b'/')", "after": "true"},
+    {"name": "single-dot", "before": "            && target[index + 2] == b'.'\n", "after": ""},
+    {"name": "skip-a-byte", "before": "        index += 1;", "after": "        index += 2;"},
+    {"name": "loop-skips-leading-slash", "before": "let mut index = 0;", "after": "let mut index = 1;"},
+    {"name": "trailing-dotdot-missed", "before": "target.len() - index >= 3", "after": "target.len() - index > 3"}
+  ],
+  "retired_tests": []
+}

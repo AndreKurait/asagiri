@@ -1,0 +1,5 @@
+    proof {
+        assert(((res_id >> 8) as u8) as u16 == res_id / 256u16) by (bit_vector);
+        assert((res_id as u8) as u16 == res_id % 256u16) by (bit_vector);
+    }
+    [family

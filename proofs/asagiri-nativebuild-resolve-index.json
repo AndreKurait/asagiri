@@ -1,0 +1,99 @@
+{
+  "summary": "A build-path lookup names the one image whose id after \"sha256:\" starts with the asked 1 to 64 hex digits (after an optional \"sha256:\"); a short id that matches none or several falls back to the first id equal to the name lookup, and the result is never outside the id list.",
+  "source": "crates/asagiri/src/daemon/nativebuild/resolve_index.rs",
+  "signature": "pub(super) fn resolve_index(asked: &str, ids: &[&str], by_name: Option<&str>) -> Option<usize> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access",
+    "precondition not satisfied"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while hex_ok && digit < hex.len() {",
+      "file": "proofs/asagiri-nativebuild-resolve-index-digits.txt"
+    },
+    {
+      "anchor": "        while index < ids.len() {",
+      "file": "proofs/asagiri-nativebuild-resolve-index-ids.txt"
+    },
+    {
+      "anchor": "                if found.is_some() {",
+      "file": "proofs/asagiri-nativebuild-resolve-index-match.txt"
+    },
+    {
+      "anchor": "        if !ambiguous && found.is_some() {",
+      "file": "proofs/asagiri-nativebuild-resolve-index-unique.txt"
+    },
+    {
+      "anchor": "    if let Some(name) = by_name {",
+      "file": "proofs/asagiri-nativebuild-resolve-index-name.txt"
+    },
+    {
+      "anchor": "        while position < ids.len() {",
+      "file": "proofs/asagiri-nativebuild-resolve-index-names.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "asked-prefix-unchecked",
+      "before": "&& bytes[6] == b':'",
+      "after": "&& bytes[6] == bytes[6]"
+    },
+    {
+      "name": "accept-65-digits",
+      "before": "hex.len() <= 64",
+      "after": "hex.len() <= 65"
+    },
+    {
+      "name": "accept-empty-short-id",
+      "before": "!hex.is_empty() && ",
+      "after": ""
+    },
+    {
+      "name": "accept-g",
+      "before": "b'a'..=b'f'",
+      "after": "b'a'..=b'g'"
+    },
+    {
+      "name": "first-of-several",
+      "before": "ambiguous = true;",
+      "after": "ambiguous = false;"
+    },
+    {
+      "name": "last-of-several",
+      "before": "                    ambiguous = true;",
+      "after": "                    found = Some(index);"
+    },
+    {
+      "name": "id-prefix-unchecked",
+      "before": "&& id[6] == b':'",
+      "after": "&& id[6] == id[6]"
+    },
+    {
+      "name": "name-not-in-ids",
+      "before": "                return Some(position);",
+      "after": "                return Some(position + 1);"
+    },
+    {
+      "name": "name-ignored-after-short-id",
+      "before": "if ids[position] == name {",
+      "after": "if ids[position] == name && !hex_ok {"
+    },
+    {
+      "name": "reviewer-strip-six",
+      "before": "        7\n    } else {",
+      "after": "        6\n    } else {"
+    },
+    {
+      "name": "reviewer-name-skips-odd",
+      "before": "position += 1;",
+      "after": "position += 2;"
+    }
+  ],
+  "retired_tests": []
+}

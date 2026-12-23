@@ -1,0 +1,5 @@
+        i += 4;
+        proof {
+            let t = s@.subrange(i - 4, s@.len() as int);
+            assert(t.subrange(4, t.len() as int) =~= s@.subrange(i as int, s@.len() as int));
+        }

@@ -1,0 +1,17 @@
+{
+  "summary": "The host may send a vsock peer exactly its advertised buffer minus the bytes in flight (sent minus forwarded, modulo 2^32), never less than 0 nor more than the buffer, and nothing before the connection is established.",
+  "source": "crates/asagiri-vmm/src/hvf/vsock/peer_credit.rs",
+  "signature": "pub(super) fn peer_credit(established: bool, tx_cnt: u32, peer_fwd_cnt: u32, peer_buf_alloc: u32) -> usize {",
+  "minimum_verified": 2,
+  "negative_diagnostics": ["postcondition not satisfied", "possible arithmetic underflow/overflow", "assertion failed"],
+  "mutants": [
+    {"name": "credit-before-established", "before": "if !established {", "after": "if false {"},
+    {"name": "counters-swapped", "before": "tx_cnt.wrapping_sub(peer_fwd_cnt)", "after": "peer_fwd_cnt.wrapping_sub(tx_cnt)"},
+    {"name": "in-flight-ignored", "before": "peer_buf_alloc.saturating_sub(in_flight)", "after": "peer_buf_alloc.saturating_sub(0)"},
+    {"name": "wrapping-credit", "before": "peer_buf_alloc.saturating_sub(in_flight)", "after": "peer_buf_alloc.wrapping_sub(in_flight)"},
+    {"name": "no-wraparound", "before": "tx_cnt.wrapping_sub(peer_fwd_cnt)", "after": "tx_cnt.saturating_sub(peer_fwd_cnt)"},
+    {"name": "review-established-inverted", "before": "if !established {", "after": "if established {"},
+    {"name": "review-one-byte-in-flight-forgiven", "before": "peer_buf_alloc.saturating_sub(in_flight)", "after": "peer_buf_alloc.saturating_sub(in_flight.saturating_sub(1))"}
+  ],
+  "retired_tests": []
+}

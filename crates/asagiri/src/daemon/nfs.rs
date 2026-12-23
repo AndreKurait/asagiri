@@ -27,6 +27,19 @@ use std::time::Duration;
 use super::engine::{Engine, Status};
 use super::vmlink::FileInfo;
 
+mod decode_fh;
+mod encode_fh;
+mod handle_slot;
+mod put_opaque;
+mod read_opaque;
+mod rpc_header;
+use decode_fh::decode_fh;
+use encode_fh::encode_fh;
+use handle_slot::{Slot, handle_slot};
+use put_opaque::put_opaque;
+use read_opaque::read_opaque;
+use rpc_header::{Header, rpc_header};
+
 /// Handles kept before the table starts over.
 const MAX_HANDLES: usize = 50_000;
 /// Largest READ answered, matching what the guest reads per request.
@@ -43,10 +56,11 @@ const NOENT: u32 = 2;
 const IO: u32 = 5;
 const ACCES: u32 = 13;
 const NOTDIR: u32 = 20;
+const INVAL: u32 = 22;
 const ROFS: u32 = 30;
 const STALE: u32 = 70;
 const BADHANDLE: u32 = 10001;
-const NOTSUPP: u32 = 10004;
+const TOOSMALL: u32 = 10005;
 
 /// The export's filesystem id, `ASAGIRI`.
 const FSID: u64 = 0x4b49_5249;
@@ -129,8 +143,9 @@ pub fn mount(socket: &Path) -> io::Result<PathBuf> {
     // ticotsord with socket paths: mount_nfs's local transport ("<>" is the
     // host). noac: attributes are never reused, so every read sees the
     // current file. soft: if the daemon is gone, Finder gets an error
-    // instead of hanging.
-    let opts = format!("vers=3,proto=ticotsord,port={socket},mountport={socket},rdonly,nolocks,soft,intr,timeo=10,retrans=2,noac");
+    // instead of hanging. nobrowse: open ~/Asagiri directly without Finder's
+    // automatic "<" entry for the Unix socket mount.
+    let opts = format!("vers=3,proto=ticotsord,port={socket},mountport={socket},rdonly,nobrowse,nolocks,soft,intr,timeo=10,retrans=2,noac");
     let status = std::process::Command::new("/sbin/mount_nfs").args(["-o", &opts, "<>:/"]).arg(&dir).status()?;
     if !status.success() {
         return Err(io::Error::other(format!("mount_nfs failed: {status}")));
@@ -302,32 +317,18 @@ impl Handles {
     }
 
     fn node(&self, fh: &[u8]) -> Result<Node, u32> {
-        let (generation, i) = decode_fh(fh).ok_or(BADHANDLE)?;
-        if generation == u64::MAX && i == 0 {
-            return Ok(Node::Root);
+        match handle_slot(self.generation, self.nodes.len(), decode_fh(fh)) {
+            Slot::Root => Ok(Node::Root),
+            Slot::Node(index) => self.nodes.get(index).cloned().ok_or(STALE),
+            Slot::Stale => Err(STALE),
+            Slot::Bad => Err(BADHANDLE),
         }
-        if generation != self.generation {
-            return Err(STALE);
-        }
-        self.nodes.get((i as usize).wrapping_sub(1)).cloned().ok_or(STALE)
     }
 
     /// A stable file id: the handle's index, unique across the export.
     fn fileid(fh: &[u8; 16]) -> u64 {
         decode_fh(fh).map_or(1, |(_, i)| i + 1)
     }
-}
-
-fn encode_fh(generation: u64, i: u64) -> [u8; 16] {
-    let mut fh = [0u8; 16];
-    fh[..8].copy_from_slice(&generation.to_be_bytes());
-    fh[8..].copy_from_slice(&i.to_be_bytes());
-    fh
-}
-
-fn decode_fh(fh: &[u8]) -> Option<(u64, u64)> {
-    let fh: &[u8; 16] = fh.try_into().ok()?;
-    Some((u64::from_be_bytes(fh[..8].try_into().ok()?), u64::from_be_bytes(fh[8..].try_into().ok()?)))
 }
 
 /// XDR decoding over one call's bytes.
@@ -348,10 +349,9 @@ impl<'a> Args<'a> {
     }
 
     fn opaque(&mut self) -> Option<&'a [u8]> {
-        let len = self.u32()? as usize;
-        let v = self.b.get(self.pos..self.pos.checked_add(len)?)?;
-        self.pos += len.div_ceil(4) * 4;
-        Some(v)
+        let (pos, v) = read_opaque(self.b, self.pos);
+        self.pos = pos;
+        v
     }
 
     fn fixed(&mut self, len: usize) -> Option<&'a [u8]> {
@@ -384,10 +384,9 @@ impl Out {
         self.u32(u32::from(v))
     }
 
+    /// Length, bytes and zero padding to a multiple of four (put_opaque.rs).
     fn opaque(&mut self, v: &[u8]) -> &mut Self {
-        self.u32(v.len() as u32);
-        self.0.extend_from_slice(v);
-        self.0.resize(self.0.len().div_ceil(4) * 4, 0);
+        put_opaque(&mut self.0, v);
         self
     }
 }
@@ -445,9 +444,9 @@ impl Attr {
         // SAFETY: getuid/getgid cannot fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         o.u32(ftype).u32(mode).u32(if self.dir { 2 } else { 1 }).u32(uid).u32(gid);
-        o.u64(self.size).u64(self.size.div_ceil(4096) * 4096).u32(0).u32(0).u64(FSID).u64(self.fileid);
+        o.u64(self.size).u64(self.size.div_ceil(4096).saturating_mul(4096)).u32(0).u32(0).u64(FSID).u64(self.fileid);
         for _ in 0..3 {
-            o.u32(self.mtime.max(0) as u32).u32(self.mtime_nsec);
+            o.u32(u32::try_from(self.mtime.max(0)).unwrap_or(u32::MAX)).u32(self.mtime_nsec);
         }
     }
 
@@ -494,24 +493,20 @@ impl Server<'_> {
     }
 
     fn call(&mut self, record: &[u8]) -> Option<Vec<u8>> {
-        let mut a = Args { b: record, pos: 0 };
-        let xid = a.u32()?;
-        if a.u32()? != 0 {
-            return None; // not a CALL
-        }
+        // The fixed header, through the credential and the verifier (rpc_header.rs).
+        let (xid, prog, vers, proc_, pos) = match rpc_header(record, read_opaque) {
+            Header::Drop => return None, // too short, or not a CALL
+            Header::Mismatch(xid) => {
+                // RPC_MISMATCH is a denied reply.
+                let mut d = Out::default();
+                d.u32(xid).u32(1).u32(1).u32(0).u32(2).u32(2);
+                return Some(d.0);
+            }
+            Header::Call(xid, prog, vers, proc_, pos) => (xid, prog, vers, proc_, pos),
+        };
+        let mut a = Args { b: record, pos };
         let mut o = Out::default();
         o.u32(xid).u32(1).u32(0); // REPLY, MSG_ACCEPTED
-        if a.u32()? != 2 {
-            // RPC_MISMATCH is a denied reply.
-            let mut d = Out::default();
-            d.u32(xid).u32(1).u32(1).u32(0).u32(2).u32(2);
-            return Some(d.0);
-        }
-        let (prog, vers, proc_) = (a.u32()?, a.u32()?, a.u32()?);
-        a.u32()?; // credential flavor
-        a.opaque()?;
-        a.u32()?; // verifier flavor
-        a.opaque()?;
         o.u32(0).u32(0); // AUTH_NONE verifier
         match (prog, vers) {
             (PROG_NFS, 3) => {
@@ -591,9 +586,8 @@ impl Server<'_> {
                 }
             }
             5 => {
-                // Links are followed inside the container, so none are shown.
-                a.opaque()?;
-                o.u32(NOTSUPP).bool(false);
+                let fh = a.opaque()?;
+                self.read_link(fh, o);
             }
             6 => {
                 let fh = a.opaque()?;
@@ -801,6 +795,34 @@ impl Server<'_> {
         }
     }
 
+    /// READLINK. Links are served as links (#648), pointing where they do
+    /// inside the container: see `in_container`.
+    fn read_link(&self, fh: &[u8], o: &mut Out) {
+        let at = match self.attr(fh) {
+            Ok(a) => a,
+            Err(e) => {
+                o.u32(e).bool(false);
+                return;
+            }
+        };
+        let (Ok(Node::File { id, path }), true) = (self.node(fh), at.link) else {
+            o.u32(INVAL);
+            at.post_op(o);
+            return;
+        };
+        match self.engine.fs_read_link(&id, &path) {
+            Ok(target) => {
+                o.u32(OK);
+                at.post_op(o);
+                o.opaque(in_container(&path, &String::from_utf8_lossy(&target)).as_bytes());
+            }
+            Err(e) => {
+                o.u32(errno(e));
+                at.post_op(o);
+            }
+        }
+    }
+
     fn readdir(&mut self, fh: &[u8; 16], cookie: u64, count: u32, plus: bool, o: &mut Out) {
         let dir_attr = match self.attr(fh) {
             Ok(a) => a,
@@ -838,6 +860,7 @@ impl Server<'_> {
             self.listing = Some((*fh, list));
         }
         let entries = self.listing.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
+        let reply_start = o.0.len();
         o.u32(OK);
         dir_attr.post_op(o);
         o.u64(0); // cookie verifier
@@ -869,8 +892,41 @@ impl Server<'_> {
             }
             o.0.extend_from_slice(&e.0);
         }
+        if !eof && o.0.len() == start {
+            // Not even the first entry fits: an empty page that is not the
+            // end would have the client ask again forever. RFC 1813 answers
+            // NFS3ERR_TOOSMALL with the folder's attributes (READDIR3resfail).
+            o.0.truncate(reply_start);
+            o.u32(TOOSMALL);
+            dir_attr.post_op(o);
+            return;
+        }
         o.bool(false).bool(eof);
     }
+}
+
+/// The link at `link`'s `target`, made relative so that the Mac resolves it
+/// inside the container's folder: `/` in a link is the container's root,
+/// not the Mac's, and `..` stops at that root, as in the container. A link
+/// to `/etc/hosts` at `/usr/x` reads `../etc/hosts`.
+fn in_container(link: &str, target: &str) -> String {
+    let target = target.split('\0').next().unwrap_or("");
+    let depth = link.split('/').filter(|c| !c.is_empty()).count().saturating_sub(1);
+    let (mut up, mut down) = if target.starts_with('/') { (depth, Vec::new()) } else { (0, Vec::new()) };
+    for c in target.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                if down.pop().is_none() && up < depth {
+                    up += 1;
+                }
+            }
+            c => down.push(c),
+        }
+    }
+    let mut out = vec![".."; up];
+    out.extend(down);
+    if out.is_empty() { ".".into() } else { out.join("/") }
 }
 
 fn garbage(xid: u32) -> Vec<u8> {
@@ -899,6 +955,56 @@ fn errno(e: io::Error) -> u32 {
 mod tests {
     use super::*;
 
+    /// A READDIR whose count leaves no room for the first entry of a
+    /// non-empty folder is refused with NFS3ERR_TOOSMALL and the folder's
+    /// attributes, never an empty page that is not the end; with room the
+    /// same folder lists its entry and the end.
+    #[test]
+    fn readdir_too_small_for_the_first_entry_is_refused() {
+        let root = std::env::temp_dir().join(format!("asagiri-nfs-readdir-toosmall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = super::super::engine::boot_without_vm(&root);
+        let image = asagiri_image::Image { mirror: None,
+            name: "local:1".into(), digest: "sha256:0123".into(), index_digest: None, local_tag: false, config_digest: "sha256:0123".into(),
+            layers: Vec::new(), size: 0, platform: "linux/arm64".into(), created: String::new(), pulled_at: 0, config: Default::default(),
+        };
+        let spec: super::super::engine::Spec = serde_json::from_value(serde_json::json!({
+            "image": image.name, "image_id": image.config_digest, "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        }))
+        .unwrap();
+        let id = engine.create(Some("web".into()), spec, &image).unwrap();
+        engine.set_status(&id, Status::Running);
+        let handles = Mutex::new(Handles::default());
+        let mut server = Server { engine: &engine, handles: &handles, listing: None };
+        let dir = encode_fh(u64::MAX, 0);
+        let word = |o: &Out, at: usize| u32::from_be_bytes(o.0[at..at + 4].try_into().unwrap());
+
+        for plus in [false, true] {
+            let mut o = Out::default();
+            o.u32(0xdead_beef); // the RPC reply header written before the call stays
+            server.readdir(&dir, 0, 129, plus, &mut o);
+            assert_eq!(word(&o, 0), 0xdead_beef);
+            assert_eq!(word(&o, 4), TOOSMALL, "plus={plus}");
+            // post_op_attr: present, then the 84-byte fattr3; nothing after it.
+            assert_eq!(word(&o, 8), 1);
+            assert_eq!(o.0.len(), 4 + 4 + 4 + 84, "plus={plus}");
+        }
+
+        let mut o = Out::default();
+        server.readdir(&dir, 0, 4096, false, &mut o);
+        assert_eq!(word(&o, 0), OK);
+        let n = o.0.len();
+        // The last entry's `false` (no more entries), then eof = true.
+        assert_eq!((word(&o, n - 8), word(&o, n - 4)), (0, 1));
+        assert!(o.0.windows(3).any(|w| w == b"web"), "the folder's entry is listed");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn handles_round_trip_and_roll_over() {
         let mut h = Handles::default();
@@ -925,6 +1031,75 @@ mod tests {
         assert!(allowed(&a));
     }
 
+    /// A link resolves inside its container's folder, never into the Mac's.
+    #[test]
+    fn links_point_inside_the_container() {
+        assert_eq!(in_container("/usr/bin/X11", "."), ".");
+        assert_eq!(in_container("/bin", "usr/bin"), "usr/bin");
+        assert_eq!(in_container("/usr/x", "/etc/hosts"), "../etc/hosts");
+        assert_eq!(in_container("/lib64", "/"), ".");
+        assert_eq!(in_container("/a/b/c", "/"), "../..");
+        assert_eq!(in_container("/sys/bus/virtio/devices/virtio5/subsystem", "../../../bus/virtio"), "../../../bus/virtio");
+        // Above the root is the root, as in the container.
+        assert_eq!(in_container("/etc/x", "../../../../etc/passwd"), "../etc/passwd");
+        assert_eq!(in_container("/etc/x", "/../../etc/passwd"), "../etc/passwd");
+        assert_eq!(in_container("/a/l", "b/../../../c"), "../c");
+        assert_eq!(in_container("/l", "a/../../../.."), ".");
+        assert_eq!(in_container("/a/b/l", "///Users/victim/.ssh/id_rsa"), "../../Users/victim/.ssh/id_rsa");
+        assert_eq!(in_container("/a/b/l", "../../../../Users/victim/.ssh"), "../../Users/victim/.ssh");
+        assert_eq!(in_container("/a/l", "/a/b/../c"), "../a/c");
+        assert_eq!(in_container("/a/l", "sub/.."), ".");
+        assert_eq!(in_container("/l", ""), ".");
+        assert_eq!(in_container("/a/l", "..\0/../../etc/passwd"), "..");
+        assert_eq!(in_container("/a/l", &String::from_utf8_lossy(b"/etc/\xff/hosts")), "../etc/\u{fffd}/hosts");
+        let long = format!("/{}", "a/".repeat(1024));
+        assert_eq!(in_container("/usr/l", &long), format!("../{}", vec!["a"; 1024].join("/")));
+
+        // Chained symlinks evaluated by the Mac's VFS from ~/Asagiri/<container>
+        // never step above ~/Asagiri/<container>.
+        let links = HashMap::from([
+            ("/dir1", "."),
+            ("/a/b", ".."),
+            ("/a/root", "/"),
+            ("/a/c/up", "../../../.."),
+            ("/a/escape1", "b/../../../../Users/victim/.ssh"),
+            ("/a/escape2", "root/../../../../etc/passwd"),
+            ("/a/c/escape3", "up/../../.."),
+            ("/escape4", "dir1/../../.."),
+            ("/escape5", "a/b/../.."),
+        ]);
+        let host_root = ["Users", "victim", "Asagiri", "ctr"];
+        for (&start_link, &raw_target) in &links {
+            let parent_parts: Vec<&str> = start_link.split('/').filter(|c| !c.is_empty()).collect();
+            let mut cur: Vec<String> = host_root.iter().chain(&parent_parts[..parent_parts.len() - 1]).map(|s| (*s).to_owned()).collect();
+            let rewritten = in_container(start_link, raw_target);
+            let mut queue: std::collections::VecDeque<String> = rewritten.split('/').map(str::to_owned).collect();
+            let mut hops = 0;
+            while let Some(comp) = queue.pop_front() {
+                match comp.as_str() {
+                    "" | "." => {}
+                    ".." => {
+                        cur.pop();
+                    }
+                    name => {
+                        cur.push(name.to_owned());
+                        assert!(cur.iter().map(String::as_str).ge(host_root), "{start_link} -> {raw_target} ({rewritten}) escaped to {cur:?}");
+                        let cpath = format!("/{}", cur[host_root.len()..].join("/"));
+                        if let Some(&next_target) = links.get(cpath.as_str()) {
+                            hops += 1;
+                            assert!(hops <= 16, "symlink loop");
+                            cur.pop(); // resolve relative to the symlink's parent directory
+                            for step in in_container(&cpath, next_target).split('/').rev() {
+                                queue.push_front(step.to_owned());
+                            }
+                        }
+                    }
+                }
+                assert!(cur.len() >= host_root.len() && cur[..host_root.len()] == host_root, "{start_link} -> {raw_target} ({rewritten}) escaped to {cur:?}");
+            }
+        }
+    }
+
     #[test]
     fn xdr_opaque_is_padded() {
         let mut o = Out::default();
@@ -934,6 +1109,19 @@ mod tests {
         assert_eq!(a.opaque(), Some(&b"abcde"[..]));
         assert_eq!(a.pos, 12);
         assert_eq!(a.u32(), None);
+    }
+
+    #[test]
+    fn far_sizes_and_times_saturate() {
+        // nfstime3 seconds are 32 bits: a year-2200 file shows the latest
+        // time NFS can say, not 1970; space used never wraps to 0.
+        let mut o = Out::default();
+        Attr { dir: false, link: false, mode: 0o100644, size: u64::MAX, mtime: 1 << 32, mtime_nsec: 0, fileid: 2 }.put(&mut o);
+        assert_eq!(o.0.len(), 84);
+        let mut a = Args { b: &o.0, pos: 28 };
+        assert_eq!(a.u64(), Some(u64::MAX));
+        a.pos = 60;
+        assert_eq!(a.u32(), Some(u32::MAX));
     }
 
     fn scratch(name: &str) -> PathBuf {

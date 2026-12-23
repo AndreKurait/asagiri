@@ -1,0 +1,96 @@
+{
+  "summary": "request_line_fields finds the end and the two spaces of a request line exactly when the first CR or LF lies in the first 8192 bytes and the text before it is a 1 to 16 letter A-Z method, a path and an HTTP/ version split by exactly two spaces, and None for every other input.",
+  "source": "crates/asagiri/src/share/request_line_fields.rs",
+  "signature": "pub(super) fn request_line_fields(b: &[u8]) -> Option<(usize, usize, usize)> {",
+  "minimum_verified": 7,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while end < limit {",
+      "file": "proofs/asagiri-share-request-line-fields-scan.txt"
+    },
+    {
+      "anchor": "            } else {\n                return None;",
+      "file": "proofs/asagiri-share-request-line-fields-third-space.txt"
+    },
+    {
+      "anchor": "    if end == limit {",
+      "file": "proofs/asagiri-share-request-line-fields-no-end.txt"
+    },
+    {
+      "anchor": "        _ => return None,",
+      "file": "proofs/asagiri-share-request-line-fields-missing.txt"
+    },
+    {
+      "anchor": "    if method_end == 0",
+      "file": "proofs/asagiri-share-request-line-fields-checks.txt"
+    },
+    {
+      "anchor": "!= HTTP_SLASH {",
+      "file": "proofs/asagiri-share-request-line-fields-bad-shape.txt"
+    },
+    {
+      "anchor": "    let mut i = 0;\n    while i < method_end {",
+      "file": "proofs/asagiri-share-request-line-fields-method.txt"
+    },
+    {
+      "anchor": "            return None;\n        }\n        i += 1;",
+      "file": "proofs/asagiri-share-request-line-fields-not-a-letter.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "limit-one-byte-longer",
+      "before": "LINE_LIMIT: usize = 8192",
+      "after": "LINE_LIMIT: usize = 8193"
+    },
+    {
+      "name": "carriage-return-not-an-end",
+      "before": "if c == b'\\r' || c == b'\\n' {",
+      "after": "if c == b'\\n' {"
+    },
+    {
+      "name": "third-space-overwrites-the-path",
+      "before": "} else if path_end.is_none() {",
+      "after": "} else if true {"
+    },
+    {
+      "name": "seventeen-letter-method",
+      "before": "method_end > 16",
+      "after": "method_end > 17"
+    },
+    {
+      "name": "empty-method",
+      "before": "    if method_end == 0 || method_end > 16 ||",
+      "after": "    if method_end == 0 && false || method_end > 16 ||"
+    },
+    {
+      "name": "lowercase-method",
+      "before": "b'A'..=b'Z'",
+      "after": "b'A'..=b'z'"
+    },
+    {
+      "name": "version-read-one-byte-early",
+      "before": "b[path_end + 1..path_end + 6]",
+      "after": "b[path_end..path_end + 5]"
+    },
+    {
+      "name": "review-method-end-after-the-space",
+      "before": "method_end = Some(end);",
+      "after": "method_end = Some(end + 1);"
+    },
+    {
+      "name": "review-first-method-letter-unchecked",
+      "before": "if !matches!(b[i], b'A'..=b'Z') {",
+      "after": "if !matches!(b[i], b'A'..=b'Z') && i > 0 {"
+    }
+  ],
+  "retired_tests": []
+}

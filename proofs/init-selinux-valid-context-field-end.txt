@@ -1,0 +1,6 @@
+        while end < len && b[end] != b':'
+            invariant
+                start <= end <= len,
+                find(b@, b':', start as int, len as int) == find(b@, b':', end as int, len as int),
+            decreases len - end,
+        {

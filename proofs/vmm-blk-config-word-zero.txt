@@ -1,0 +1,6 @@
+        proof {
+            assert forall|j: u64| j < 8 implies #[trigger] byte_of(0u64, j) == 0 by {
+                lemma_zero_bytes(j);
+            }
+        }
+        return 0;

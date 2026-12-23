@@ -1,0 +1,6 @@
+        index += 1;
+    }
+    proof {
+        assert(path@.subrange(0, path@.len() as int) =~= path@);
+        lemma_collapsed(path@);
+    }

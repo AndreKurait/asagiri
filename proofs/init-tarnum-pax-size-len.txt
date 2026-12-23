@@ -1,0 +1,15 @@
+        while i < space
+            invariant
+                at < data@.len(),
+                pax_from(data@, 0) == pax_from(data@, at as int),
+                at < end <= data@.len(),
+                end as int == find(data@, 10, at as int, data@.len() as int),
+                at <= space < end,
+                space as int == find(data@, 32, at as int, end as int),
+                data@[space as int] == 32u8,
+                plus(data@, at as int, space as int) < space,
+                plus(data@, at as int, space as int) <= i <= space,
+                digits(data@, plus(data@, at as int, space as int), i as int),
+                len as int == dec(data@, plus(data@, at as int, space as int), i as int),
+            decreases space - i,
+        {

@@ -1,0 +1,13 @@
+    while i < 25
+        invariant
+            0 <= i <= 25,
+            pow36(i as nat) > 0,
+            rest as int == n as int / pow36(i as nat),
+            n as int == rest as int * pow36(i as nat) + value(out@, i as nat),
+            0 <= value(out@, i as nat) < pow36(i as nat),
+            forall|j: int| 0 <= j < i ==> base36_char(#[trigger] out@[j]),
+            forall|j: int| 0 <= j < i ==> digit_value(#[trigger] out@[j]) == (n as int / pow36(j as nat)) % 36,
+        decreases 25 - i,
+    {
+        let ghost before = out@;
+        let ghost old_rest = rest as int;

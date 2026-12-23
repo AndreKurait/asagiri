@@ -1,0 +1,4 @@
+            // This source holds the path: keep the oldest start.
+            proof {
+                assert(holds(roots@, start_of, index as int, start));
+            }

@@ -1,0 +1,5 @@
+                // A later digit cannot make an overflowing prefix fit.
+                proof {
+                    lemma_field_rejected(bytes@, field as nat, index as int, value, any_digit);
+                    lemma_bad_field(bytes@, field as nat);
+                }

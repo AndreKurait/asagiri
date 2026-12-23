@@ -1,0 +1,101 @@
+{
+  "summary": "A panic counts as closed output (no crash file) exactly when its message starts with 'failed printing to stdout' or '... stderr' and contains 'Broken pipe', '(os error 32)', '(os error 109)' or '(os error 232)' somewhere.",
+  "source": "crates/asagiri/src/diag/closed_output.rs",
+  "signature": "pub(super) fn closed_output(message: &str) -> bool {",
+  "minimum_verified": 9,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "assertion failed",
+    "precondition not met: index in bounds for this access",
+    "possible arithmetic underflow/overflow"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while p < prefixes.len() && !printing {",
+      "file": "proofs/asagiri-diag-closed-output-prefixes.txt"
+    },
+    {
+      "anchor": "        while j < prefix.len() && j < b.len() && b[j] == prefix[j] {",
+      "file": "proofs/asagiri-diag-closed-output-prefix.txt"
+    },
+    {
+      "anchor": "        p += 1;",
+      "file": "proofs/asagiri-diag-closed-output-prefix-done.txt"
+    },
+    {
+      "anchor": "    while e < endings.len() {",
+      "file": "proofs/asagiri-diag-closed-output-endings.txt"
+    },
+    {
+      "anchor": "        while ending.len() <= b.len() - start {",
+      "file": "proofs/asagiri-diag-closed-output-starts.txt"
+    },
+    {
+      "anchor": "            while j < ending.len() && b[start + j] == ending[j] {",
+      "file": "proofs/asagiri-diag-closed-output-compare.txt"
+    },
+    {
+      "anchor": "                j += 1;\n            }",
+      "file": "proofs/asagiri-diag-closed-output-found.txt"
+    },
+    {
+      "anchor": "        e += 1;",
+      "file": "proofs/asagiri-diag-closed-output-absent.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "no-print-prefix-needed",
+      "before": "    if !printing {\n        return false;",
+      "after": "    if false {\n        return false;"
+    },
+    {
+      "name": "skip-odd-positions",
+      "before": "            start += 1;",
+      "after": "            start += 2;"
+    },
+    {
+      "name": "skip-broken-pipe",
+      "before": "let mut e = 0;",
+      "after": "let mut e = 1;"
+    },
+    {
+      "name": "stderr-not-checked",
+      "before": "\"failed printing to stderr\".as_bytes()",
+      "after": "\"failed printing to stdout\".as_bytes()"
+    },
+    {
+      "name": "truncated-prefix-counts",
+      "before": "printing = j == prefix.len();",
+      "after": "printing = j == b.len() || j == prefix.len();"
+    },
+    {
+      "name": "partial-match-counts",
+      "before": "            if j == ending.len() {",
+      "after": "            if j + 1 >= ending.len() {"
+    },
+    {
+      "name": "wrong-windows-code",
+      "before": "\"(os error 109)\".as_bytes()",
+      "after": "\"(os error 108)\".as_bytes()"
+    },
+    {
+      "name": "review-os-error-3x",
+      "before": "\"(os error 32)\".as_bytes()",
+      "after": "\"(os error 3\".as_bytes()"
+    },
+    {
+      "name": "review-prefix-one-short",
+      "before": "printing = j == prefix.len();",
+      "after": "printing = j + 1 >= prefix.len();"
+    }
+  ],
+  "retired_tests": [
+    {
+      "test": "asagiri::diag::tests::closed_output_is_not_a_crash",
+      "covered_by": "ensures result == closed(encode_utf8(message@)): the stderr/Broken pipe (os error 32), stdout/(os error 232) and stdout/(os error 109) messages start with a print failure and contain a reader_gone text (true); the (os error 28) message contains none of them and the unwrap message lacks the print prefix (false); all five are also concrete witnesses in fn main"
+    }
+  ]
+}

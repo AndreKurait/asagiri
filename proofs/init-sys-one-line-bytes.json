@@ -1,0 +1,28 @@
+{
+  "summary": "one_line's bytes are, read from the left, the input with each CR LF pair and each other CR or LF replaced by one space and every other byte kept: no line break remains, the output is never longer, and text without a break is unchanged.",
+  "source": "crates/asagiri-init/src/linux/sys/one_line_bytes.rs",
+  "signature": "pub(super) fn one_line_bytes(s: &[u8]) -> Vec<u8> {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "possible arithmetic underflow/overflow",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {"anchor": "    while i < s.len() {", "file": "proofs/init-sys-one-line-bytes.txt"}
+  ],
+  "mutants": [
+    {"name": "pair-becomes-two-spaces", "before": "            out.push(b' ');\n            i += 2;", "after": "            out.push(b' ');\n            out.push(b' ');\n            i += 2;"},
+    {"name": "lone-cr-kept", "before": "s[i] == b'\\n' || s[i] == b'\\r'", "after": "s[i] == b'\\n'"},
+    {"name": "pair-reads-past-end", "before": "i + 1 < s.len() && s[i + 1]", "after": "i < s.len() && s[i + 1]"},
+    {"name": "pair-eats-next-byte", "before": "i += 2;", "after": "i += 3;"},
+    {"name": "lf-cr-is-a-pair", "before": "s[i] == b'\\r' && i + 1 < s.len() && s[i + 1] == b'\\n'", "after": "(s[i] == b'\\r' || s[i] == b'\\n') && i + 1 < s.len() && (s[i + 1] == b'\\n' || s[i + 1] == b'\\r')"},
+    {"name": "byte-dropped", "before": "            out.push(s[i]);\n", "after": ""},
+    {"name": "high-bit-cleared", "before": "out.push(s[i]);", "after": "out.push(s[i] & 0x7f);"},
+    {"name": "tab-lf-is-the-pair", "before": "if s[i] == b'\\r' && i + 1", "after": "if s[i] == b'\\t' && i + 1"}
+  ],
+  "retired_tests": []
+}

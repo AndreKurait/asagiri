@@ -1,0 +1,63 @@
+{
+  "summary": "A pod metadata value may go into CNI_ARGS, for every byte string, exactly when none of its bytes is ';', '=', NUL, CR or LF, so no value can end its own pair, start another or break the line.",
+  "source": "crates/asagiri/src/daemon/cni/exec/cni_arg_value_ok.rs",
+  "signature": "pub(super) fn cni_arg_value_ok(v: &[u8]) -> bool {",
+  "minimum_verified": 2,
+  "negative_diagnostics": [
+    "postcondition not satisfied",
+    "possible arithmetic underflow/overflow",
+    "assertion failed",
+    "invariant not satisfied before loop",
+    "invariant not satisfied at end of loop body",
+    "precondition not met: index in bounds for this access"
+  ],
+  "annotations": [
+    {
+      "anchor": "    while index < v.len() {",
+      "file": "proofs/asagiri-exec-cni-arg-value-ok-loop.txt"
+    }
+  ],
+  "mutants": [
+    {
+      "name": "semicolon-allowed",
+      "before": "b == b';' || ",
+      "after": ""
+    },
+    {
+      "name": "equals-allowed",
+      "before": "b == b'=' || ",
+      "after": ""
+    },
+    {
+      "name": "nul-allowed",
+      "before": "b == 0 || ",
+      "after": ""
+    },
+    {
+      "name": "cr-allowed",
+      "before": "b == b'\\r' || ",
+      "after": ""
+    },
+    {
+      "name": "lf-allowed",
+      "before": " || b == b'\\n'",
+      "after": ""
+    },
+    {
+      "name": "every-other-byte",
+      "before": "index += 1;",
+      "after": "index += 2;"
+    },
+    {
+      "name": "review-tab-also-refused",
+      "before": "b == b'\\n'",
+      "after": "b == b'\\n' || b == 9"
+    },
+    {
+      "name": "review-first-byte-skipped",
+      "before": "let mut index = 0usize;",
+      "after": "let mut index = 1usize;"
+    }
+  ],
+  "retired_tests": []
+}
