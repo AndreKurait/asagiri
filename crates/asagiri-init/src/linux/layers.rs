@@ -2493,6 +2493,21 @@ mod tests {
         if !crate::alone::rerun("linux::layers::tests::a_replaced_directory_does_not_reach_into_a_mount") {
             return;
         }
+        // Its own mount namespace, as well: the other test process shares the
+        // one it starts in, and anything there that holds one of these mounts
+        // open makes the unmount fail. Without the right to make one there is
+        // no right to mount either, which is skipped below.
+        // SAFETY: this process runs only this test. CLONE_NEWNS also gives
+        // this thread its own filesystem context.
+        if unsafe { libc::unshare(libc::CLONE_NEWNS) } == 0 {
+            // SAFETY: NUL-terminated strings; the others may be null here.
+            let private = unsafe { libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) };
+            assert_eq!(private, 0, "{}", io::Error::last_os_error());
+        }
+        let unmount = |m: &std::ffi::CStr| {
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::umount(m.as_ptr()) }, 0, "umount: {}", io::Error::last_os_error());
+        };
         let dest = scratch("retype-mount");
         fs::create_dir_all(dest.join("d/m")).unwrap();
         fs::write(dest.join("d/f"), b"f").unwrap();
@@ -2508,8 +2523,7 @@ mod tests {
         let err = clear(root.as_fd(), c"d").unwrap_err();
         assert!(err.to_string().contains("mount"), "{err}");
         assert_eq!(fs::read(dest.join("d/m/keep")).unwrap(), b"keep");
-        // SAFETY: a NUL-terminated path.
-        unsafe { libc::umount(m.as_ptr()) };
+        unmount(&m);
 
         // A bind mount of the same filesystem: the same device, another
         // mount ID (a kernel before 5.8 can't tell it apart: skipped).
@@ -2524,8 +2538,7 @@ mod tests {
             let err = clear(root.as_fd(), c"d").unwrap_err();
             assert!(err.to_string().contains("mount"), "{err}");
             assert_eq!(fs::read(src.join("keep")).unwrap(), b"keep");
-            // SAFETY: a NUL-terminated path.
-            unsafe { libc::umount(m.as_ptr()) };
+            unmount(&m);
             fs::remove_dir_all(src).unwrap();
         }
         drop(root);
