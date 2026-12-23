@@ -2343,7 +2343,7 @@
       "updated_at": "2026-11-17T03:28:07Z",
       "body_sha256": "30826a3e03a46956103a417754bacce6d8c19782faaa21b5f5b813139af6b97b",
       "disposition": "platform-gap",
-      "reason": "No root cause is known and upstream has no fix (Kiri #424 is open). Asagiri's window is a standard overlapped window with a native title bar; showing it restores, shows and foregrounds it, and a resize refits the WebView. Recorded in Asagiri #206: on hosted Windows Server 2025 the published dev.212 MSI kept its bounds and WebView after Alt+Tab, and a title-bar drag moved it (run 45241977232; the workflow is on branch qualification/windows-setup-focus-206, not in main). Not verified: a Windows 10 x64 desktop (the reporter's OS), non-100% DPI and multiple monitors. Native check in tests/native-window-regressions.md and docs/native-acceptance-checklist.md.",
+      "reason": "No root cause is known and upstream has no fix (Kiri #424 is open). Asagiri's window is a standard overlapped window with a native title bar; showing it restores, shows and foregrounds it, and a resize refits the WebView. Recorded in Asagiri #206: on hosted Windows Server 2025 the published dev.212 MSI kept its bounds and WebView after Alt+Tab, and a title-bar drag moved it (run 45241977232; its workflow is kept as tests/qualification/windows-setup-focus-206.yml, not an active workflow). Not verified: a Windows 10 x64 desktop (the reporter's OS), non-100% DPI and multiple monitors. Native check in tests/native-window-regressions.md and docs/native-acceptance-checklist.md.",
       "tracking": {
         "repository": "AndreKurait/asagiri",
         "issue": 206,

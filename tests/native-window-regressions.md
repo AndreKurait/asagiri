@@ -240,9 +240,9 @@ and dragging moved the intact window to `(105,72)–(1026,763)`.
 The workflow run succeeded at `c19ceb508c260feb87f004b73cd4f76a0a937410`.
 That workflow revision does not establish the published MSI's build source.
 The recorded results cover Windows Server x64. Windows 10 remains open.
-The automated check is `.github/workflows/windows-setup-focus-206.yml` on
-branch `qualification/windows-setup-focus-206` at that commit; it is not on
-`main` and is pinned to dev.212. Upstream Kiri has no fix: Kiri #424 is still
+The workflow that run used is kept as
+`tests/qualification/windows-setup-focus-206.yml`; it is not an active
+workflow and is pinned to dev.212. Upstream Kiri has no fix: Kiri #424 is still
 open at upstream `0d49886`, and no upstream change touches this window's
 creation, restore or drag handling. If the stuck window reproduces on
 Windows 10, also record `IsIconic` and `GetWindowPlacement` for the window,
