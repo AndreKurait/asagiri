@@ -73,6 +73,8 @@ if [ "$suite" != clients ] && [ "$suite" != kind ]; then
     --output "$compose_evidence/health-docker.json" || exit 2
   ASAGIRI_TEST_BUILD_BASE="$build_base" timed reference/compose-health python3 "$src/tests/compose-health.py" /var/run/docker.sock alpine:3.21 --reference-docker \
     --compose-plugin "$compose_evidence/docker-compose" --output "$compose_evidence/compose-docker.json" || exit 2
+  ASAGIRI_TEST_ENGINE=1 ASAGIRI_TEST_BUILD_BASE="$build_base" timed reference/build-parent-images \
+    python3 "$src/tests/build-parent-images.py" /var/run/docker.sock --reference-docker || exit 2
 
 fi
 
@@ -310,6 +312,7 @@ run registry-config
 run buildkit-driver alpine:3.21
 run compose-health alpine:3.21 --compose-plugin /opt/compose-client/docker-compose --output /tmp/compose-asagiri.json
 keep_health_result /tmp/compose-asagiri.json compose-asagiri.json
+run build-parent-images
 run builder-idle alpine:3.21
 run kind-cluster alpine:3.21
 

@@ -30,6 +30,7 @@ use super::http::{self, Request};
 
 mod clean_path_bytes;
 mod extra_host_name_end;
+mod parents;
 
 use clean_path_bytes::clean_path_bytes;
 use extra_host_name_end::extra_host_name_end;
@@ -1247,6 +1248,8 @@ impl Options {
         for c in &self.cache_from {
             a.extend(["--import-cache".into(), format!("type=registry,ref={c}")]);
         }
+        // Names this build in BuildKit's history, for parents.rs.
+        a.extend(["--ref-file".into(), parents::ref_file(dir)]);
         // An image archive on stdout, which the daemon loads into Asagiri's
         // store; the names are quoted, the CSV way, since there may be several.
         a.push("--output".into());
@@ -1470,7 +1473,9 @@ fn run(req: &Request, engine: &Engine, o: &mut Options, r: &mut BufReader<UnixSt
         if o.remote.is_none() {
             send_context(engine, &id, &dir, req, r, o)?;
         }
-        buildctl(engine, &id, &dir, o, env, out, probe)
+        let images = buildctl(engine, &id, &dir, o, env, out, probe)?;
+        parents::register(engine, &id, &dir, req, o, out, probe);
+        Ok(images)
     })();
     let _ = engine.exec_capture(&id, &["rm", "-rf", &dir]);
     built
