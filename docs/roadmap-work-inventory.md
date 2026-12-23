@@ -1,5 +1,9 @@
 # Asagiri roadmap work inventory
 
+> **Historical snapshot, taken 2026-11-20.** Nothing here is updated: the pull
+> requests and issues it lists as open have since been merged or closed. The
+> [implementation roadmap](implementation-roadmap.md) has the current state.
+
 GitHub snapshot for `AndreKurait/asagiri` on 2026-11-20. See the [implementation roadmap](implementation-roadmap.md) for sequencing and qualification evidence.
 
 ## Open pull requests (14)
