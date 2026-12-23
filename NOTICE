@@ -2891,7 +2891,7 @@ limitations under the License.
 Apache License 2.0
 ----------------------------------------------------------------------
 Used by:
-- http 1.5.0 (https://github.com/hyperium/http)
+- http 1.6.0 (https://github.com/hyperium/http)
 
                               Apache License
                         Version 2.0, January 2004
@@ -3307,7 +3307,7 @@ limitations under the License.
 Apache License 2.0
 ----------------------------------------------------------------------
 Used by:
-- rustls-pki-types 1.15.1 (https://github.com/rustls/pki-types)
+- rustls-pki-types 1.16.0 (https://github.com/rustls/pki-types)
 
                               Apache License
                         Version 2.0, January 2004
@@ -3751,7 +3751,7 @@ Used by:
 - fastrand 2.5.0 (https://github.com/smol-rs/fastrand)
 - filetime 0.2.29 (https://github.com/alexcrichton/filetime)
 - find-msvc-tools 0.1.15 (https://github.com/rust-lang/cc-rs)
-- flate2 1.1.10 (https://github.com/rust-lang/flate2-rs)
+- flate2 1.1.11 (https://github.com/rust-lang/flate2-rs)
 - fnv 1.0.7 (https://github.com/servo/rust-fnv)
 - futures-lite 2.6.1 (https://github.com/smol-rs/futures-lite)
 - gimli 0.32.3 (https://github.com/gimli-rs/gimli)
@@ -3790,8 +3790,8 @@ Used by:
 - ring 0.17.14 (https://github.com/briansmith/ring)
 - rustc_version 0.4.1 (https://github.com/djc/rustc-version-rs)
 - rustix 1.1.6 (https://github.com/bytecodealliance/rustix)
-- rustls-native-certs 0.8.3 (https://github.com/rustls/rustls-native-certs)
-- rustls 0.23.46 (https://github.com/rustls/rustls)
+- rustls-native-certs 0.8.5 (https://github.com/rustls/rustls-native-certs)
+- rustls 0.23.49 (https://github.com/rustls/rustls)
 - scopeguard 1.2.0 (https://github.com/bluss/scopeguard)
 - security-framework-sys 2.17.0 (https://github.com/kornelski/rust-security-framework)
 - security-framework 3.7.0 (https://github.com/kornelski/rust-security-framework)
@@ -3800,7 +3800,7 @@ Used by:
 - socket2 0.6.5 (https://github.com/rust-lang/socket2)
 - syn 1.0.109 (https://github.com/dtolnay/syn)
 - system-deps 6.2.2 (https://github.com/gdesmott/system-deps)
-- tar 0.4.46 (https://github.com/composefs/tar-rs)
+- tar 0.4.47 (https://github.com/composefs/tar-rs)
 - tempfile 3.27.0 (https://github.com/Stebalien/tempfile)
 - toml_datetime 0.6.3 (https://github.com/toml-rs/toml)
 - tungstenite 0.30.0 (https://github.com/snapview/tungstenite-rs)
@@ -4242,7 +4242,7 @@ Used by:
 - password-hash 0.6.1 (https://github.com/RustCrypto/traits)
 - phc 0.6.1 (https://github.com/RustCrypto/formats)
 - sha1 0.11.0 (https://github.com/RustCrypto/hashes)
-- sha2 0.11.1 (https://github.com/RustCrypto/hashes)
+- sha2 0.11.3 (https://github.com/RustCrypto/hashes)
 
                               Apache License
                         Version 2.0, January 2004
@@ -5916,8 +5916,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Community Data License Agreement Permissive 2.0
 ----------------------------------------------------------------------
 Used by:
-- webpki-root-certs 1.0.10 (https://github.com/rustls/webpki-roots)
-- webpki-roots 1.0.11 (https://github.com/rustls/webpki-roots)
+- webpki-root-certs 1.0.12 (https://github.com/rustls/webpki-roots)
+- webpki-roots 1.0.12 (https://github.com/rustls/webpki-roots)
 
 # Community Data License Agreement - Permissive - Version 2.0
 
@@ -6685,7 +6685,7 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ISC License
 ----------------------------------------------------------------------
 Used by:
-- rustls-webpki 0.103.16 (https://github.com/rustls/webpki)
+- rustls-webpki 0.103.17 (https://github.com/rustls/webpki)
 
 Except as otherwise noted, this project is licensed under the following
 (ISC-style) terms:
@@ -7300,7 +7300,7 @@ THE SOFTWARE.
 MIT License
 ----------------------------------------------------------------------
 Used by:
-- hyper 1.12.0 (https://github.com/hyperium/hyper)
+- hyper 1.13.1 (https://github.com/hyperium/hyper)
 
 Copyright (c) 2014-2026 Sean McArthur
 
@@ -7470,7 +7470,7 @@ SOFTWARE.
 MIT License
 ----------------------------------------------------------------------
 Used by:
-- h2 0.4.20 (https://github.com/hyperium/h2)
+- h2 0.4.21 (https://github.com/hyperium/h2)
 
 Copyright (c) 2017 h2 authors
 
@@ -7699,7 +7699,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 ----------------------------------------------------------------------
 Used by:
-- hyper-util 0.1.21 (https://github.com/hyperium/hyper-util)
+- hyper-util 0.1.22 (https://github.com/hyperium/hyper-util)
 
 Copyright (c) 2023-2025 Sean McArthur
 
@@ -8617,7 +8617,7 @@ For more information, please refer to <http://unlicense.org/>
 zlib License
 ----------------------------------------------------------------------
 Used by:
-- zlib-rs 0.6.8 (https://github.com/trifectatechfoundation/zlib-rs)
+- zlib-rs 0.6.10 (https://github.com/trifectatechfoundation/zlib-rs)
 
 (C) 2024 Trifecta Tech Foundation
 
