@@ -1,8 +1,8 @@
 //! Built-in host GPU bridge and cross-platform GPU configuration (`~/.asagiri/gpu.json`).
 //!
 //! On macOS Apple Silicon (Kiri-356), serves a local Unix socket at
-//! `~/.asagiri/run/gpu.sock` (mode `0600` in a `0700` directory, verifying
-//! `getpeereid` on every connection) that vsock port 1046 (`GPU_BRIDGE_PORT`) relays into
+//! `~/.asagiri/run/gpu.sock` (mode `0600`, verifying `getpeereid`
+//! on every connection) that vsock port 1046 (`GPU_BRIDGE_PORT`) relays into
 //! `--gpus` containers and Kubernetes DRA pods as `/run/asagiri/gpu.sock`:
 //! - `GET /v1/info` - live Apple Metal hardware telemetry (`MTLCreateSystemDefaultDevice`).
 //! - `POST /v1/metal/compute` - native Metal compute shader execution (MSL source,
@@ -193,6 +193,35 @@ fn bridge_body_limit(method: &str, path: &str) -> usize {
         ("POST", "/v1/chat/completions" | "/v1/completions" | "/v1/embeddings") => 4 << 20,
         _ => 0,
     }
+}
+
+/// Reads a Unix socket up to one absolute `deadline`. A socket read timeout
+/// alone bounds each `recv`, so a peer sending one byte at a time could hold
+/// its worker for as long as it liked; `BufReader::read_line` over this cannot.
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(unix, test)))]
+struct DeadlineReader {
+    stream: std::os::unix::net::UnixStream,
+    deadline: std::time::Instant,
+}
+
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(unix, test)))]
+impl io::Read for DeadlineReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        // macOS refuses this once the peer has closed; the read then returns
+        // at once with what was sent, or the end of the stream.
+        let _ = self.stream.set_read_timeout(Some(left));
+        io::Read::read(&mut self.stream, buf)
+    }
+}
+
+/// Whether a read ended on its timeout (`EAGAIN` or `ETIMEDOUT`, by platform).
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(unix, test)))]
+fn timed_out(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
 }
 
 fn decode_chunked_body(raw: &[u8]) -> Option<Vec<u8>> {
@@ -685,8 +714,22 @@ fn linux_cdi_report(
             let mut kind_valid = false;
             for n in &candidates {
                 let q = format!("{kind}={n}");
-                match reg.resolve(std::slice::from_ref(&q)) {
-                    Ok(_) => {
+                // A spec outlives its card, or the driver that made the nodes,
+                // and a container that asks for a missing node cannot start.
+                let usable = match reg.resolve(std::slice::from_ref(&q)) {
+                    Ok(edits) => match edits.devices.iter().find(|d| !std::path::Path::new(&d.host_path).exists()) {
+                        Some(d) => Err(format!(
+                            "CDI device {q} needs {}, which this host does not have; load its driver, or run `sudo asagiri gpu setup` to write the spec again",
+                            d.host_path
+                        )),
+                        None => Ok(()),
+                    },
+                    Err(e) => Err(format!(
+                        "CDI spec {kind} is unusable ({e}); run `sudo asagiri gpu setup` to generate a hook-free spec"
+                    )),
+                };
+                match usable {
+                    Ok(()) => {
                         kind_valid = true;
                         devices.push(json!({
                             "name": q,
@@ -695,12 +738,8 @@ fn linux_cdi_report(
                             "cdi_name": q,
                         }));
                     }
-                    Err(e) => {
-                        if invalid_spec_hint.is_none() {
-                            invalid_spec_hint = Some(format!(
-                                "CDI spec {kind} is unusable ({e}); run `sudo asagiri gpu setup` to generate a hook-free spec"
-                            ));
-                        }
+                    Err(hint) => {
+                        invalid_spec_hint.get_or_insert(hint);
                     }
                 }
             }
@@ -817,6 +856,10 @@ pub fn sync_with_config() {
         if std::env::var_os("ASAGIRI_GPU_SOCK").is_some_and(|v| !v.is_empty()) {
             return;
         }
+        // Read gpu.json and act on it as one step. Two requests at once could
+        // otherwise leave the listener up after the later one turned it off.
+        static SYNC: Mutex<()> = Mutex::new(());
+        let _sync = SYNC.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = load_config();
         if cfg.enabled {
             if let Err(e) = server::start_default() {
@@ -1311,16 +1354,19 @@ pub(crate) mod server {
     use std::io::{self, BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
 
     const MAX_WORKERS: usize = 32;
+    /// How long a client gets for its request line and headers, and again
+    /// for its body.
+    const READ_PHASE_LIMIT: Duration = Duration::from_secs(30);
     const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
     const MAX_HTTP_BODY_BYTES: usize = 16 << 20;
 
@@ -1403,8 +1449,9 @@ pub(crate) mod server {
     }
 
     /// Starts an Apple Silicon GPU bridge server listening on `sock_path`
-    /// (`0700` parent directory, `0600` socket, verifying `getpeereid` on each
-    /// accepted connection). Exposed for unit tests as well as daemon startup.
+    /// (`0600` socket, verifying `getpeereid` on each accepted connection; a
+    /// missing parent directory is made `0700`, an existing one is left as it
+    /// is). Exposed for unit tests as well as daemon startup.
     pub fn start_at(sock_path: PathBuf) -> io::Result<Handle> {
         let parent = sock_path
             .parent()
@@ -1417,14 +1464,16 @@ pub(crate) mod server {
                 format!("refusing to bind GPU bridge inside symlink directory {}", parent.display()),
             ));
         }
-        std::fs::create_dir_all(parent)?;
+        // `run/` also holds docker.sock, which a socket group may reach, so a
+        // folder that is there keeps its mode: the socket's own 0600 and the
+        // peer check on each connection are what keep others out.
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
         if std::fs::symlink_metadata(parent)?.file_type().is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!("refusing to bind GPU bridge inside symlink directory {}", parent.display()),
             ));
         }
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
         // Never follow symlinks or remove non-socket files at `sock_path`.
         if let Ok(md) = std::fs::symlink_metadata(&sock_path) {
             if !md.file_type().is_socket() {
@@ -1466,7 +1515,12 @@ pub(crate) mod server {
                     let stream = match listener.accept() {
                         Ok((s, _)) => s,
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                        Err(_) => continue,
+                        Err(_) => {
+                            // Out of descriptors, say: the connection stays
+                            // queued, so poll would answer at once, for ever.
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        }
                     };
                     if stop_bg.load(Ordering::Acquire) {
                         break;
@@ -1522,14 +1576,23 @@ pub(crate) mod server {
         if stop.load(Ordering::Acquire) {
             return;
         }
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
         let Ok(reader_stream) = stream.try_clone() else { return };
-        let mut reader = BufReader::new(reader_stream);
+        // One deadline for the request line and every header together.
+        let mut reader = BufReader::new(super::DeadlineReader {
+            stream: reader_stream,
+            deadline: Instant::now() + READ_PHASE_LIMIT,
+        });
 
         let mut req_line = String::new();
-        let Ok(n) = reader.by_ref().take(MAX_HTTP_HEADER_BYTES as u64).read_line(&mut req_line) else {
-            return;
+        let n = match reader.by_ref().take(MAX_HTTP_HEADER_BYTES as u64).read_line(&mut req_line) {
+            Ok(n) => n,
+            Err(e) => {
+                if super::timed_out(&e) {
+                    let _ = write_json(&stream, 408, &json!({"error": "request headers read timed out"}));
+                }
+                return;
+            }
         };
         if n == 0 {
             return;
@@ -1552,8 +1615,14 @@ pub(crate) mod server {
         let mut total_hdr = n;
         loop {
             let mut line = String::new();
-            let Ok(k) = reader.by_ref().take(MAX_HTTP_HEADER_BYTES as u64).read_line(&mut line) else {
-                return;
+            let k = match reader.by_ref().take(MAX_HTTP_HEADER_BYTES as u64).read_line(&mut line) {
+                Ok(k) => k,
+                Err(e) => {
+                    if super::timed_out(&e) {
+                        let _ = write_json(&stream, 408, &json!({"error": "request headers read timed out"}));
+                    }
+                    return;
+                }
             };
             if k == 0 {
                 // Premature EOF before blank header terminator line.
@@ -1632,20 +1701,10 @@ pub(crate) mod server {
 
         let mut body = Vec::with_capacity(content_len.min(64 * 1024));
         if content_len > 0 {
-            let body_deadline = std::time::Instant::now() + Duration::from_secs(30);
+            reader.get_mut().deadline = Instant::now() + READ_PHASE_LIMIT;
             let mut remaining = content_len;
             let mut buf = [0u8; 16 * 1024];
             while remaining > 0 {
-                let Some(rem_time) = body_deadline.checked_duration_since(std::time::Instant::now())
-                else {
-                    let _ = write_json(&stream, 408, &json!({"error": "request body read timed out"}));
-                    return;
-                };
-                if rem_time.is_zero() {
-                    let _ = write_json(&stream, 408, &json!({"error": "request body read timed out"}));
-                    return;
-                }
-                let _ = reader.get_ref().set_read_timeout(Some(rem_time));
                 let want = remaining.min(buf.len());
                 match reader.read(&mut buf[..want]) {
                     Ok(0) => {
@@ -1653,19 +1712,10 @@ pub(crate) mod server {
                         return;
                     }
                     Ok(n) => {
-                        if std::time::Instant::now() > body_deadline {
-                            let _ = write_json(&stream, 408, &json!({"error": "request body read timed out"}));
-                            return;
-                        }
                         body.extend_from_slice(&buf[..n]);
                         remaining -= n;
                     }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                        ) =>
-                    {
+                    Err(e) if super::timed_out(&e) => {
                         let _ = write_json(&stream, 408, &json!({"error": "request body read timed out"}));
                         return;
                     }
@@ -1675,6 +1725,12 @@ pub(crate) mod server {
                     }
                 }
             }
+        }
+
+        // GPU support may have been turned off while the body came in.
+        if stop.load(Ordering::Acquire) {
+            let _ = write_json(&stream, 503, &json!({"error": "GPU bridge stopping"}));
+            return;
         }
 
         match (method.as_str(), path.as_str()) {
@@ -1874,6 +1930,47 @@ mod tests {
         }
     }
 
+    /// A peer that sends a header one byte at a time, each well inside a
+    /// per-read timeout, is cut off at the deadline all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_request_header_ends_at_the_deadline() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixStream;
+        use std::time::Instant;
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let drip = std::thread::spawn(move || {
+            // Ends when the reader is dropped, or by itself after 10 s.
+            for _ in 0..500 {
+                if client.write_all(b"a").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let start = Instant::now();
+        let mut reader = BufReader::new(DeadlineReader { stream: server, deadline: start + Duration::from_millis(300) });
+        let mut line = String::new();
+        let err = reader.read_line(&mut line).unwrap_err();
+        let took = start.elapsed();
+        assert!(timed_out(&err), "{err:?}");
+        assert!(took >= Duration::from_millis(290) && took < Duration::from_secs(5), "{took:?}");
+        // Past the deadline nothing more is read, even with bytes waiting.
+        assert!(timed_out(&reader.read_line(&mut line).unwrap_err()));
+        drop(reader);
+        drip.join().unwrap();
+
+        // A prompt request reads as before, and so does its end.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        drop(client);
+        let mut reader = BufReader::new(DeadlineReader { stream: server, deadline: Instant::now() + Duration::from_secs(5) });
+        let mut line = String::new();
+        assert_eq!(reader.read_line(&mut line).unwrap(), 16);
+        assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+    }
+
     #[test]
     fn a_container_probes_the_inference_port_only_where_loopback_rules_allow() {
         assert!(container_may_probe_inference("http://127.0.0.1:8080", |p| p == 8080));
@@ -1931,7 +2028,13 @@ mod tests {
         let dir = PathBuf::from(format!("/tmp/asagiri-metal-t-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sock = dir.join("g.sock");
+        // A folder that is there keeps its mode, as docker.sock's must.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let handle = server::start_at(sock.clone()).unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
 
         // 1. Live probe succeeds against our bridge.
         assert!(crate::daemon::ports::probe_gpu_bridge_sock(&sock));
@@ -2094,6 +2197,44 @@ mod tests {
 
         // Non-loopback addresses are refused immediately without connecting.
         assert!(probe_inference_server_at(SocketAddr::from(([169, 254, 169, 254], 80)), "bad").is_none());
+    }
+
+    #[test]
+    fn linux_cdi_report_is_ready_only_when_the_device_nodes_exist() {
+        let dir = std::env::temp_dir().join(format!("asagiri-cdi-nodes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // /dev/null stands in for a card that is there.
+        std::fs::write(
+            dir.join("v.json"),
+            r#"{"cdiVersion":"0.6.0","kind":"vendor.com/gpu","devices":[
+                {"name":"0","containerEdits":{"deviceNodes":[{"path":"/dev/null"}]}},
+                {"name":"1","containerEdits":{"deviceNodes":[{"path":"/dev/asagiri-no-such-gpu"}]}}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("w.json"),
+            r#"{"cdiVersion":"0.6.0","kind":"gone.com/gpu","devices":[
+                {"name":"0","containerEdits":{"deviceNodes":[{"path":"/dev/dri/x","hostPath":"/dev/asagiri-no-such-gpu"}]}}]}"#,
+        )
+        .unwrap();
+        let dirs = vec![dir.clone()];
+        let r = linux_cdi_report(true, true, &dirs, true, Vec::new());
+        assert_eq!(r["ready"], true, "{r}");
+        assert_eq!(r["cdi_specs"], json!(["vendor.com/gpu"]));
+        let names: Vec<&str> = r["devices"].as_array().unwrap().iter().filter_map(|d| d["cdi_name"].as_str()).collect();
+        assert_eq!(names, ["vendor.com/gpu=0"]);
+
+        std::fs::remove_file(dir.join("v.json")).unwrap();
+        let r = linux_cdi_report(true, true, &dirs, true, Vec::new());
+        assert_eq!(r["ready"], false, "{r}");
+        assert_eq!(r["devices"], json!([]));
+        let hint = r["hint"].as_str().unwrap();
+        assert!(hint.contains("gone.com/gpu=0 needs /dev/asagiri-no-such-gpu"), "{hint}");
+        // A container's caller is not told the host's paths.
+        let c = linux_cdi_report(false, true, &dirs, true, Vec::new());
+        assert_eq!(c["hint"], "GPU passthrough is not ready on the host");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

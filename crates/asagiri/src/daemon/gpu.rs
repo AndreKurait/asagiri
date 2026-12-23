@@ -1196,16 +1196,16 @@ fn dedup_preserve(items: Vec<String>) -> Vec<String> {
 /// key already set by the image or the user, and appends colon-separated path
 /// entries (e.g. `LD_LIBRARY_PATH`) without duplicating existing entries.
 pub fn merge_env(env: &mut Vec<String>, edits: &GpuEdits) {
-    let has_key = |env: &[String], key: &str| {
-        env.iter()
-            .any(|e| e.split_once('=').map_or(e.as_str(), |(k, _)| k) == key)
-    };
+    let given = env.len();
     for entry in &edits.env {
         let Some((key, _)) = entry.split_once('=') else { continue };
-        if has_key(env, key) {
-            continue;
+        match env.iter().position(|e| e.split_once('=').map_or(e.as_str(), |(k, _)| k) == key) {
+            Some(at) if at < given => {}
+            // Among the edits the later one wins: a CDI spec's own edits come
+            // first, and the device's, which are more specific, after them.
+            Some(at) => env[at] = entry.clone(),
+            None => env.push(entry.clone()),
         }
-        env.push(entry.clone());
     }
     for (key, path) in &edits.env_append_path {
         if let Some(pos) = env
@@ -1918,6 +1918,26 @@ mod tests {
         )
         .is_ok());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_devices_own_env_wins_over_its_specs_and_neither_over_the_containers() {
+        let dir = std::env::temp_dir().join(format!("asagiri-cdi-env-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("v.json"),
+            r#"{"cdiVersion":"0.6.0","kind":"vendor.com/gpu",
+                "containerEdits":{"env":["MODE=spec","ONLY_SPEC=1","IMAGE=spec"]},
+                "devices":[{"name":"0","containerEdits":{"env":["MODE=device","IMAGE=device"]}}]}"#,
+        )
+        .unwrap();
+        let resolved = cdi::resolve_in(&["vendor.com/gpu=0".to_owned()], std::slice::from_ref(&dir)).unwrap();
+        let edits = GpuEdits { env: resolved.env, ..Default::default() };
+        let mut env = vec!["IMAGE=set".to_owned(), "PATH=/bin".to_owned()];
+        merge_env(&mut env, &edits);
+        assert_eq!(env, ["IMAGE=set", "PATH=/bin", "MODE=device", "ONLY_SPEC=1"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

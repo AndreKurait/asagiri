@@ -14737,7 +14737,9 @@ mod ps_port_filter_tests {
             digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
             index_digest: None,
             config_digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
-            platform: "linux/arm64".into(),
+            // This machine's: an Intel Mac refuses to create from an arm64
+            // image, before any of the checks below.
+            platform: format!("linux/{}", go_arch()),
             created: String::new(),
             pulled_at: 0,
             size: 0,
