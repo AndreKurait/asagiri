@@ -200,6 +200,8 @@ def main():
             assert browser.js("getComputedStyle(document.documentElement).colorScheme === 'light'")
             browser.js("document.querySelector('[data-theme-pick=dark]').click()")
             assert browser.js("getComputedStyle(document.documentElement).colorScheme === 'dark'")
+            # The language list is on the General tab.
+            browser.js("prefs.tab='general'; show('settings')")
             browser.js("{ const lang=document.getElementById('pref-lang'); lang.value='ar'; lang.dispatchEvent(new Event('change',{bubbles:true})); }")
             assert browser.js("document.documentElement.lang==='ar' && document.documentElement.dir==='rtl'")
             browser.js("{ const lang=document.getElementById('pref-lang'); lang.value='en'; lang.dispatchEvent(new Event('change',{bubbles:true})); }")
