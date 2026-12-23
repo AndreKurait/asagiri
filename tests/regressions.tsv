@@ -957,3 +957,4 @@ crates/asagiri/src/daemon/gpu_bridge.rs::inference_server_probe_discovers_loopba
 crates/asagiri/src/dra_plugin.rs::dra_plugin_handles_registration_prepare_checkpoint_and_unprepare	#356	Built-in Kubernetes 1.37 DRA kubelet plugin must handle Registration, NodePrepareResources, atomic checkpoint reload, and NodeUnprepareResources
 crates/asagiri/src/dra_plugin.rs::dra_manifest_parses_cleanly_as_valid_yaml_documents	#356	asagiri gpu dra-manifest must emit valid multi-document Kubernetes DRA DeviceClass and ResourceSlice YAML without stripped indentation
 tests/ui/gpu.js	#356	Settings GPU tab must ship with macOS, Windows, and Linux parity and wire toggle, live GPU test, inference server detection, and DRA commands
+crates/asagiri/src/stale.rs::stale_asagiri_ignores_login_shell_banners_and_nonexistent_paths	#1500	stale_asagiri must require command -v asagiri success with a sentinel and an existing file, never flagging login shell banner lines like .hushlogin
