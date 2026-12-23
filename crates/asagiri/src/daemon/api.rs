@@ -5433,7 +5433,7 @@ fn endpoints(c: &Container, networks: &[super::network::Network]) -> Value {
                 "MacAddress": mac,
                 "GwPriority": gw_priority,
                 "DriverOpts": null,
-                "NetworkID": net.map(|n| n.id.clone()).unwrap_or_default(),
+                "NetworkID": network_id(c, name, networks).unwrap_or_default(),
                 "EndpointID": if attached { endpoint_id(net.map_or(name, |n| n.id.as_str()), &c.id) } else { String::new() },
                 "Gateway": gateway,
                 "IPAddress": ip.map(super::network::ip_str).unwrap_or_default(),
@@ -5454,6 +5454,35 @@ fn endpoints(c: &Container, networks: &[super::network::Network]) -> Value {
         add(&x.name, c.extra_ips.iter().find(|(n, _)| *n == x.name).map(|(_, ip)| *ip), ip6, &x.aliases, &x.ipv4_address, &x.ipv6_address, &x.mac_address, x.gw_priority);
     }
     Value::Object(out)
+}
+
+/// The name of the network a container's spec calls `key`: a name (of a
+/// network that may be gone by now), an id, or `default` for the bridge.
+fn network_name<'a>(key: &'a str, networks: &'a [super::network::Network]) -> &'a str {
+    if matches!(key, "default" | "") {
+        return "bridge";
+    }
+    networks.iter().find(|n| n.name == key || n.id == key).map_or(key, |n| n.name.as_str())
+}
+
+/// The id of the network `key` of a container, as Docker shows it: of the one
+/// it had its endpoint on, also once stopped, and none before its first start
+/// there. A start under way has not recorded it yet: it is on the current one.
+fn network_id<'a>(c: &'a Container, key: &str, networks: &'a [super::network::Network]) -> Option<&'a str> {
+    let name = network_name(key, networks);
+    c.network_ids.get(name).or_else(|| networks.iter().find(|n| c.status == Status::Running && n.name == name).map(|n| &n.id)).map(String::as_str)
+}
+
+/// The container list's `network` filter, as Docker's: the name of a network
+/// in its `NetworkSettings.Networks`, or the start of a `NetworkID` there. So
+/// a container that never started matches its networks by name only.
+fn on_network(c: &Container, networks: &[super::network::Network], wanted: &str) -> bool {
+    if c.spec.network_detached || c.spec.network_mode.starts_with("container:") {
+        return false;
+    }
+    std::iter::once(&c.spec.network_mode).chain(c.spec.extra_networks.iter().map(|x| &x.name)).any(|key| {
+        network_name(key, networks) == wanted || network_id(c, key, networks).is_some_and(|id| id.starts_with(wanted))
+    })
 }
 
 /// Whether a container has an endpoint on `net` now: it runs, and has an
@@ -5733,10 +5762,7 @@ fn list(req: &Request, engine: &Engine) -> Result<Value, Error> {
             && f.any("status", |v| v == state_word(c))
             && exited.as_ref().is_none_or(|codes| c.status == Status::Exited && codes.contains(&c.exit_code))
             && (f.values("ancestor").is_none() || ancestors.contains(&c.spec.image_id))
-            && f.any("network", |v| networks.iter().any(|n| (n.name == v || n.id.starts_with(v))
-                && ((!c.spec.network_detached && (n.name == c.spec.network_mode || n.id == c.spec.network_mode))
-                    || (c.spec.network_mode == "default" && n.name == "bridge")
-                    || c.spec.extra_networks.iter().any(|x| x.name == n.name || x.name == n.id))))
+            && f.any("network", |v| on_network(c, &networks, v))
             && f.any("volume", |v| c.spec.volumes.iter().chain(&c.spec.anon_volumes).any(|n| n == v) || c.spec.mount_info.iter().any(|m| m["Destination"] == v || m["Source"] == v))
             && f.any("health", |v| v == health.get(&c.id).map_or("none", |h| h.status.as_str()))
             && ((!filter_publish && !filter_expose)
@@ -12040,6 +12066,191 @@ mod network_option_tests {
         assert_eq!(endpoint_address(&json!({})).unwrap(), (String::new(), String::new(), String::new()));
         assert!(endpoint_address(&json!({"IPAMConfig": {"IPv4Address": "10.5.0.300"}})).is_err());
         assert!(endpoint_address(&json!({"MacAddress": "02:42:0a"})).is_err());
+    }
+
+    /// `NetworkID` in inspect and in list rows, and the list's `network`
+    /// filter, for containers that never started, stopped, or changed
+    /// networks while stopped.
+    mod network_filter_tests {
+        use super::*;
+        use asagiri_image::Image;
+        use std::path::PathBuf;
+
+        struct Fixture {
+            root: PathBuf,
+            engine: Arc<Engine>,
+            id: String,
+            front: String,
+            back: String,
+        }
+
+        impl Fixture {
+            /// A created container on `mode`, and networks `front` and `back`.
+            fn new(mode: &str) -> Self {
+                let root = std::env::temp_dir().join(format!("asagiri-network-filter-{}", super::super::super::engine::random_hex(8)));
+                std::fs::create_dir(&root).unwrap();
+                let engine = super::super::super::engine::boot_without_vm(&root);
+                let front = engine.lock_net().create("front", Default::default()).unwrap().id;
+                let back = engine.lock_net().create("back", Default::default()).unwrap().id;
+                let image: Image = serde_json::from_value(json!({
+                    "name": "test:network-filter", "digest": "", "config_digest": "",
+                    "layers": [], "size": 0, "platform": "linux/amd64", "pulled_at": 0, "config": {},
+                })).unwrap();
+                let spec: Spec = serde_json::from_value(json!({
+                    "image": image.name, "image_id": "", "entrypoint": [], "cmd": ["true"],
+                    "env": [], "cwd": "/", "user": "", "auto_remove": false,
+                    "network_mode": mode, "labels": {},
+                })).unwrap();
+                let id = engine.create(Some("filter-test".into()), spec, &image).unwrap();
+                Self { root, engine, id, front, back }
+            }
+
+            fn connect_back(&self) {
+                self.engine.connect("back", &self.id, Vec::new(), String::new(), String::new(), String::new(), 0).unwrap();
+            }
+
+            /// The endpoint in inspect, checked to be the list row's too.
+            fn network_id(&self, name: &str) -> String {
+                let ep = container_inspect(&self.engine, &self.id).unwrap()["NetworkSettings"]["Networks"][name].clone();
+                let req = Request::internal("GET", "/containers/json", &[("all", "1")], Vec::new());
+                assert_eq!(list(&req, &self.engine).unwrap()[0]["NetworkSettings"]["Networks"][name], ep);
+                assert_eq!(ep["EndpointID"], "", "it has no address");
+                ep["NetworkID"].as_str().unwrap().to_owned()
+            }
+
+            fn listed(&self, values: &[&str]) -> bool {
+                let filters = json!({"network": values}).to_string();
+                let req = Request::internal("GET", "/containers/json", &[("all", "1"), ("filters", &filters)], Vec::new());
+                let rows = list(&req, &self.engine).unwrap();
+                rows.as_array().unwrap().iter().any(|row| row["Id"] == self.id.as_str())
+            }
+
+            /// Listed by the network's name; by its id, whole or short, as `by_id`.
+            fn assert_on(&self, name: &str, id: &str, by_id: bool) {
+                assert!(self.listed(&[name]), "{name}");
+                assert_eq!(self.listed(&[id]), by_id, "{name} by id");
+                assert_eq!(self.listed(&[&id[..12]]), by_id, "{name} by short id");
+                assert_eq!(self.network_id(name), if by_id { id } else { "" }, "{name}");
+            }
+
+            fn reload(&mut self) {
+                self.engine = super::super::super::engine::boot_without_vm(&self.root);
+            }
+
+            /// Restarts the engine on a changed saved record.
+            fn rewrite(&mut self, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+                let path = self.root.join("containers.json");
+                let mut rows: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                change(rows[0].as_object_mut().unwrap());
+                std::fs::write(path, serde_json::to_vec(&rows).unwrap()).unwrap();
+                self.reload();
+            }
+
+            /// As if it had run and stopped, with these networks joined.
+            fn exited(&mut self, network_ids: Option<Value>) {
+                self.rewrite(|row| {
+                    row.insert("status".into(), json!("exited"));
+                    row.insert("started_ns".into(), json!(1));
+                    row.insert("finished_ns".into(), json!(2));
+                    match network_ids {
+                        Some(ids) => row.insert("network_ids".into(), ids),
+                        None => row.remove("network_ids"),
+                    };
+                });
+            }
+        }
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+
+        #[test]
+        fn a_container_that_never_started_matches_its_networks_by_name_only() {
+            let mut f = Fixture::new("front");
+            assert!(!f.listed(&["back"]));
+            f.connect_back();
+            f.assert_on("front", &f.front, false);
+            f.assert_on("back", &f.back, false);
+            assert!(!f.listed(&["fron"]), "names match whole");
+            assert!(f.listed(&["missing", "back"]), "any of the values");
+            f.reload();
+            f.assert_on("front", &f.front, false);
+            for name in ["bridge", "host", "none"] {
+                let f = Fixture::new(name);
+                let id = f.engine.lock_net().find(name).unwrap().id.clone();
+                f.assert_on(name, &id, false);
+            }
+            assert!(Fixture::new("default").listed(&["bridge"]));
+        }
+
+        #[test]
+        fn a_container_whose_start_is_under_way_has_its_network_ids() {
+            let f = Fixture::new("front");
+            f.connect_back();
+            f.engine.set_status(&f.id, Status::Running);
+            f.assert_on("front", &f.front, true);
+            f.assert_on("back", &f.back, true);
+            f.engine.set_status(&f.id, Status::Created);
+            f.assert_on("front", &f.front, false);
+        }
+
+        #[test]
+        fn a_stopped_container_keeps_its_network_ids_until_it_leaves() {
+            let mut f = Fixture::new("front");
+            f.connect_back();
+            f.exited(Some(json!({"front": f.front, "back": f.back})));
+            f.assert_on("front", &f.front, true);
+            f.assert_on("back", &f.back, true);
+            f.engine.disconnect("back", &f.id).unwrap();
+            assert!(!f.listed(&["back"]) && !f.listed(&[&f.back]));
+            // Joined again while stopped: no endpoint there yet.
+            f.connect_back();
+            f.reload();
+            f.assert_on("back", &f.back, false);
+            f.assert_on("front", &f.front, true);
+            // The first network left: `back` takes its place, with no id still.
+            f.engine.disconnect("front", &f.id).unwrap();
+            assert!(!f.listed(&["front"]) && !f.listed(&[&f.front]));
+            f.assert_on("back", &f.back, false);
+            f.engine.disconnect("back", &f.id).unwrap();
+            assert!(!f.listed(&["back"]) && !f.listed(&["none"]), "on no network at all");
+        }
+
+        #[test]
+        fn a_network_made_again_under_the_same_name_is_another_network() {
+            let mut f = Fixture::new("front");
+            f.exited(Some(json!({"front": f.front})));
+            f.engine.lock_net().remove("front").unwrap();
+            f.assert_on("front", &f.front, true);
+            let again = f.engine.lock_net().create("front", Default::default()).unwrap().id;
+            assert_ne!(again, f.front);
+            f.assert_on("front", &f.front, true);
+            assert!(!f.listed(&[&again]));
+        }
+
+        #[test]
+        fn records_from_before_network_ids_were_kept_show_what_they_did() {
+            let mut f = Fixture::new("front");
+            f.connect_back();
+            f.exited(None);
+            f.assert_on("front", &f.front, true);
+            f.assert_on("back", &f.back, true);
+            // An empty record is not an old one.
+            f.exited(Some(json!({})));
+            f.assert_on("front", &f.front, false);
+            let mut f = Fixture::new("front");
+            f.rewrite(|row| assert!(row.remove("network_ids").is_some()));
+            f.assert_on("front", &f.front, false);
+        }
+
+        #[test]
+        fn a_joined_network_namespace_is_on_no_network() {
+            let f = Fixture::new("container:peer");
+            assert!(!f.listed(&["container:peer"]) && !f.listed(&["bridge"]));
+            assert_eq!(container_inspect(&f.engine, &f.id).unwrap()["NetworkSettings"]["Networks"], json!({}));
+        }
     }
 
     #[test]

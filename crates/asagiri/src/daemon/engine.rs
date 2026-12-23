@@ -5,7 +5,7 @@
 //! ps -a` survives a daemon restart. Every state change notifies one
 //! condition variable, which is what `wait` blocks on.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -1286,6 +1286,10 @@ pub struct Container {
     pub status: Status,
     pub started: Option<SystemTime>,
     pub finished: Option<SystemTime>,
+    /// The id of each network (by name) it has had an endpoint on, kept after
+    /// it stops until it leaves the network. A network it was only configured
+    /// with has none yet, as in Docker.
+    pub network_ids: BTreeMap<String, String>,
     pub exit_code: i32,
     /// The last start failure, cleared once a later start succeeds.
     pub start_error: String,
@@ -1471,6 +1475,9 @@ struct Saved {
     status: Status,
     started_ns: Option<u64>,
     finished_ns: Option<u64>,
+    /// None only in records written before these were kept.
+    #[serde(default)]
+    network_ids: Option<BTreeMap<String, String>>,
     exit_code: i32,
     #[serde(default)]
     start_error: String,
@@ -1482,6 +1489,24 @@ struct Saved {
     restart_count: u32,
     #[serde(default)]
     health: Option<super::health::Health>,
+}
+
+impl Saved {
+    /// The network ids to restore. An older record does not say which
+    /// networks a started container joined only after it stopped: it keeps
+    /// the ids of all of them, which is what it showed until now.
+    fn restored_network_ids(&self, networks: &Networks) -> BTreeMap<String, String> {
+        if let Some(ids) = &self.network_ids {
+            return ids.clone();
+        }
+        if self.started_ns.is_none() || self.spec.network_detached {
+            return BTreeMap::new();
+        }
+        std::iter::once(&self.spec.network_mode)
+            .chain(self.spec.extra_networks.iter().map(|x| &x.name))
+            .filter_map(|name| networks.find(name).map(|n| (n.name.clone(), n.id.clone())))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -1496,6 +1521,7 @@ impl Saved {
             status: c.status,
             started_ns: c.started.map(ns),
             finished_ns: c.finished.map(ns),
+            network_ids: Some(c.network_ids.clone()),
             exit_code: c.exit_code,
             start_error: c.start_error.clone(),
             oom_killed: c.oom_killed,
@@ -1525,6 +1551,7 @@ struct SavedRef<'a> {
     status: Status,
     started_ns: Option<u64>,
     finished_ns: Option<u64>,
+    network_ids: &'a BTreeMap<String, String>,
     exit_code: i32,
     start_error: &'a str,
     #[serde(default)]
@@ -1548,6 +1575,7 @@ impl<'a> SavedRef<'a> {
             status: c.status,
             started_ns: c.started.map(ns),
             finished_ns: c.finished.map(ns),
+            network_ids: &c.network_ids,
             exit_code: c.exit_code,
             start_error: &c.start_error,
             oom_killed: c.oom_killed,
@@ -4843,6 +4871,7 @@ impl Engine {
             let mut st = self.lock();
             for s in saved {
                 let was_running = s.status == Status::Running;
+                let network_ids = s.restored_network_ids(&self.lock_networks());
                 let mut c = Container {
                     #[cfg(target_os = "macos")]
                     bind_start_event: 0,
@@ -4858,6 +4887,7 @@ impl Engine {
                     status: if was_running { Status::Exited } else { s.status },
                     started: s.started_ns.map(from_ns),
                     finished: if was_running { Some(now) } else { s.finished_ns.map(from_ns) },
+                    network_ids,
                     exit_code: if was_running { 255 } else { s.exit_code },
                     start_error: s.start_error,
                     oom_killed: !was_running && s.oom_killed,
@@ -6680,6 +6710,7 @@ impl Engine {
                 status: Status::Created,
                 started: None,
                 finished: None,
+                network_ids: BTreeMap::new(),
                 exit_code: 0,
                 start_error: String::new(),
                 oom_killed: false,
@@ -6801,6 +6832,7 @@ impl Engine {
                 status: Status::Created,
                 started: None,
                 finished: None,
+                network_ids: BTreeMap::new(),
                 exit_code: 0,
                 start_error: String::new(),
                 oom_killed: false,
@@ -6873,6 +6905,7 @@ impl Engine {
                 status: if running { Status::Running } else { Status::Created },
                 started: running.then_some(now),
                 finished: None,
+                network_ids: BTreeMap::new(),
                 exit_code: 0,
                 start_error: String::new(),
                 oom_killed: false,
@@ -7552,10 +7585,23 @@ impl Engine {
                 drop(sg);
             }
         }
-        if let Ok(pid) = started
-            && let Some(c) = self.lock().containers.get_mut(&id).filter(|c| c.status == Status::Running)
-        {
-            c.pid = pid;
+        if let Ok(pid) = started {
+            let mut exited = false;
+            if let Some(c) = self.lock().containers.get_mut(&id) {
+                // A short command may already have exited; it was on its
+                // networks all the same.
+                for n in net.iter().chain(extra_networks.iter().map(|a| &a.network)) {
+                    c.network_ids.insert(n.name.clone(), n.id.clone());
+                }
+                exited = c.status != Status::Running;
+                if !exited {
+                    c.pid = pid;
+                }
+            }
+            // Its exit was saved without them, and nothing below saves again.
+            if exited && !spec.auto_remove {
+                self.save();
+            }
         }
         // A failed start is cleaned up before the gate opens, as on every
         // earlier failure above: an exec or a copy waiting on it then finds
@@ -8973,7 +9019,11 @@ impl Engine {
         let attachment = self.reserve_attachment(id, extra)?;
         let wire = attachment.wire();
         self.attach_guest_net(vm, id, wire.number, &wire.net)
-            .map_err(Error::Io).inspect_err(|_| {
+            .map_err(Error::Io).inspect(|()| {
+                if let Some(c) = self.lock().containers.get_mut(id) {
+                    c.network_ids.insert(attachment.network.name.clone(), attachment.network.id.clone());
+                }
+            }).inspect_err(|_| {
                 let mut state = self.lock();
                 if let Some(c) = state.containers.get_mut(id) {
                     let name = &attachment.network.name;
@@ -9302,6 +9352,7 @@ impl Engine {
                 let mut st = self.lock();
                 st.containers.get_mut(&id).map(|c| {
                     c.detached_ports.clear();
+                    c.network_ids.remove(&net.name);
                     c.spec.extra_networks.retain(|x| x.name != net.name);
                     let n = c.extra_ifs.iter().find(|(name, _)| *name == net.name).map(|(_, n)| *n);
                     c.extra_ifs.retain(|(name, _)| *name != net.name);
@@ -9374,6 +9425,7 @@ impl Engine {
             // connected to one again (Kiri-1092).
             if c.spec.first_network_is(&net.name) && net.name == "none" && !c.spec.network_detached {
                 c.spec.network_detached = true;
+                c.network_ids.remove(&net.name);
                 drop(st);
                 self.save();
                 self.emit_network("disconnect", &net, &id);
@@ -9391,6 +9443,7 @@ impl Engine {
                 // interface at its next start.
                 if c.status != Status::Running {
                     let left = (c.ip.take(), c.ip6.take());
+                    c.network_ids.remove(&net.name);
                     let nets = self.lock_networks();
                     c.spec.leave_first_network(|name| nets.find(name).is_some_and(|n| n.internal));
                     drop(nets);
@@ -9432,6 +9485,7 @@ impl Engine {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| Error::NotFound(format!("No such container: {id}")))?;
             c.extra_ifs.retain(|(name, _)| *name != net.name);
+            c.network_ids.remove(&net.name);
             let first = c.spec.first_network_is(&net.name);
             // Published ports leave with the endpoint they point to, kept to
             // be published again on the open endpoint that remains, if any.
@@ -15640,6 +15694,7 @@ mod internal_port_isolation_tests {
         assert_eq!(attach_calls.load(Ordering::SeqCst), 1);
         assert_eq!(detach_calls.load(Ordering::SeqCst), 1);
         assert!(engine.lock().containers[&id].extra_ips.is_empty());
+        assert!(engine.lock().containers[&id].network_ids.is_empty());
         assert!(engine.lock().containers[&id].forwards.is_none());
         engine.lock_networks().reserve("open-net", [10, 97, 1, 44]).expect("rolled back IP returns to pool");
         engine.lock_networks().release("open-net", [10, 97, 1, 44]);
@@ -15647,6 +15702,8 @@ mod internal_port_isolation_tests {
         // 2. When the port is free, connect binds the host port routing onto open-net's IP.
         fail_publish.store(false, Ordering::SeqCst);
         engine.connect("open-net", &id, Vec::new(), "10.97.1.44".into(), String::new(), String::new(), 0).unwrap();
+        let open_id = engine.lock_networks().find("open-net").unwrap().id.clone();
+        assert_eq!(engine.lock().containers[&id].network_ids, BTreeMap::from([("open-net".to_owned(), open_id)]));
         let bound_port = {
             let st = engine.lock();
             let c = &st.containers[&id];
@@ -15669,6 +15726,7 @@ mod internal_port_isolation_tests {
 
         // Disconnecting open-net leaves only int-net: tears down listener rather than rebinding to int-net.
         engine.disconnect("open-net", &id).unwrap();
+        assert!(engine.lock().containers[&id].network_ids.is_empty());
         assert!(engine.lock().containers[&id].forwards.is_none());
         assert_eq!(dropped_count.load(Ordering::SeqCst), 1);
         assert_eq!(seen_targets.lock().unwrap().len(), 2, "must not rebind onto internal int-net");
@@ -15966,6 +16024,7 @@ mod layer_gc_tests {
                 status,
                 started: None,
                 finished: None,
+                network_ids: BTreeMap::new(),
                 exit_code: 0,
                 start_error: String::new(),
                 oom_killed: false,
@@ -17059,6 +17118,7 @@ mod volume_remove_tests {
             status: Status::Exited,
             started: Some(UNIX_EPOCH + Duration::from_nanos(1_700_000_010_222_333_444)),
             finished: Some(UNIX_EPOCH + Duration::from_nanos(1_700_000_050_555_666_777)),
+            network_ids: BTreeMap::from([("backplane".to_owned(), "b".repeat(64))]),
             exit_code: 137,
             start_error: "exec format error".into(),
             oom_killed: true,
@@ -17565,6 +17625,7 @@ mod exit_forwards_tests {
                 status: Status::Running,
                 started: Some(SystemTime::now()),
                 finished: None,
+                network_ids: BTreeMap::new(),
                 exit_code: 0,
                 start_error: String::new(),
                 oom_killed: false,
