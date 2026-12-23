@@ -47,8 +47,6 @@ mod encode_frame_header;
 mod decode_frame_header;
 
 use decode_frame_header::decode_frame_header;
-#[cfg(test)]
-use decode_frame_header::MAX_FRAME;
 use encode_frame_header::encode_frame_header;
 
 // Whether a /proc cmdline is `asagiri hostrelay`'s (proved for every input).
@@ -342,14 +340,15 @@ pub fn read_frame(r: &mut impl FrameRead) -> io::Result<Option<(u8, u32, Vec<u8>
     read_frame_with(r, decode_frame_header)
 }
 
+/// Reads a 9-byte header as kind, connection id and data length, or refuses
+/// it with the length it claims.
+pub type DecodeHeader = fn([u8; 9]) -> Result<(u8, u32, usize), usize>;
+
 /// `read_frame` with the caller's header decoder: asagiri-win's serve.rs has
 /// its own proved one. A clean end between frames is None. A frame cut short
 /// is an error. So is text in place of frames, which `wsl.exe` writes to
 /// stdout when it fails: the error then carries that text.
-pub fn read_frame_with(
-    r: &mut impl FrameRead,
-    decode: fn([u8; 9]) -> Result<(u8, u32, usize), usize>,
-) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
+pub fn read_frame_with(r: &mut impl FrameRead, decode: DecodeHeader) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
     let unexpected = |text: String| io::Error::new(io::ErrorKind::InvalidData, format!("unexpected output: {text}"));
     let cut_short = || io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer");
     let mut h = [0u8; 9];
@@ -1975,7 +1974,7 @@ mod tests {
 
         // 4. UTF-16LE whose bytes [5..9] happen to be <= MAX_FRAME (0x000D_000A = 851978).
         let short_len_text = utf16le("WSL\r\nThe instance has terminated.\r\n", false);
-        assert!(u32::from_be_bytes([short_len_text[5], short_len_text[6], short_len_text[7], short_len_text[8]]) as usize <= MAX_FRAME);
+        assert!(u32::from_be_bytes([short_len_text[5], short_len_text[6], short_len_text[7], short_len_text[8]]) as usize <= decode_frame_header::MAX_FRAME);
         let err = read_frame(&mut &short_len_text[..]).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(err.to_string(), "unexpected output: WSL The instance has terminated.");
