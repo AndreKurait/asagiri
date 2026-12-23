@@ -1,5 +1,9 @@
 # Asagiri roadmap worklist
 
+> **Historical snapshot, taken 2026-11-20.** Nothing here is updated: the pull
+> requests and issues it lists as open have since been merged or closed. The
+> [implementation roadmap](implementation-roadmap.md) has the current state.
+
 GitHub snapshot for 2026-11-20. The live inventory below takes precedence over the earlier status notes in the roadmap.
 
 ## Open pull requests
