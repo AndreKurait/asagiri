@@ -117,7 +117,7 @@ fi
                     pass
             assert len(agents) == 1, agents
             agent = agents[0]
-            assert f"TracerPid:\t0\n" in Path("/proc", str(agent), "status").read_text()
+            assert "TracerPid:\t0\n" in Path("/proc", str(agent), "status").read_text()
             for occurrence, command in ((1, "BPF_PROG_LOAD"), (2, "BPF_PROG_ATTACH")):
                 cid = cli("create", "--network", "none", "--entrypoint", "sh",
                           image, "-ec", program).stdout.decode().strip()
@@ -156,7 +156,7 @@ fi
                 trace = trace_path.read_text()
                 injected = [line for line in trace.splitlines() if "(INJECTED)" in line and "EPERM" in line]
                 assert len(injected) == 1 and command in injected[0], trace
-                assert f"TracerPid:\t0\n" in Path("/proc", str(agent), "status").read_text()
+                assert "TracerPid:\t0\n" in Path("/proc", str(agent), "status").read_text()
                 retry = cli("start", "-a", cid)
                 (output / (command + "-retry.log")).write_bytes(retry.stdout + retry.stderr)
                 retried = checked_output(retry, retained=True)
