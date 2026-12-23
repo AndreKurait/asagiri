@@ -73,7 +73,7 @@ These merges are in the first-parent history, oldest first:
 | --- | --- | --- |
 | Hosts, feeds and keys | No default update feed, no Kiri host, no Kiri key | `runkiri.com` feeds, directory, forum, share and SSO hosts |
 | Wire protocol | Asagiri's own numbers: `PROTOCOL` 23; kinds 78, 79, 81 and 84 exist only in Asagiri, `FS_EVENTS` is 80, and upstream's later kinds sit at 85-107 | upstream's numbers |
-| Vsock ports | build SSH 1043, containerd API 1044, UDP host relay 1045 | 1041, 1037, 1042 |
+| Vsock ports | build SSH 1043, containerd API 1044, UDP host relay 1045, GPU bridge 1046 | 1041, 1037, 1042, 1043 |
 | Published ports | loopback only on Windows when no address is given; no implicit wildcard listener | wildcard fallback for macOS low ports |
 | HTTPS trust | the platform trust store (rustls-platform-verifier) | its own merged root store |
 | Custom seccomp | compiled in the guest | compiled by the daemon |
@@ -83,6 +83,7 @@ These merges are in the first-parent history, oldest first:
 | containerd and CRI | one gate, `ASAGIRI_CONTAINERD_API=1` (or node mode) | socket bound at every daemon start |
 | Plugins | off by default (Settings, "Closed beta"); no built-in directory (`ASAGIRI_PLUGIN_DIRECTORY_URL` and `_KEYS` are empty) | on, with Kiri's directory |
 | Forge | off by default, not bundled, no download address, no `kfg` alias | bundled, on by default |
+| GPU (Kiri-1546) | off by default (`asagiri gpu enable`, Settings, GPU): until then the Docker API refuses every `--gpus`, DeviceRequest and CDI `--device` name, and the CRI runtime (itself off unless `ASAGIRI_CONTAINERD_API=1`) refuses GPU CDI names (`gpu.asagiri.dev/*` and kinds ending in `/gpu`), and on Apple silicon no Metal bridge socket is served and nothing is relayed on vsock 1046; the inference proxy and the bridge's `/v1/info` probe take the host-loopback rules (`ASAGIRI_HOST_LOOPBACK`, router ports), and the bridge reads a request body only on the routes that take one (compute 16 MiB, inference 4 MiB); the built-in CDI vendor is `gpu.asagiri.dev`; the DRA plugin's API client trusts the platform when the kubeconfig names no CA | on by default; `gpu.runkiri.com` |
 | Outbound relay | the host egress relay refuses loopback, link-local, multicast, `host.docker.internal` and the VM's subnet (`egress_allowed`) | |
 | BuildKit | Asagiri's HTTP/2 bridge for `/grpc` and `/session` | a gRPC relay |
 | Registries | settings in Asagiri's own files; no `asagiri registry` command | `daemon.json` mirrors and insecure registries, `registry` command |

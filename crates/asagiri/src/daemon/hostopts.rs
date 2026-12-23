@@ -14,7 +14,7 @@ use rlimit_pair::rlimit_pair;
 use userns_range_invalid::userns_range_invalid;
 
 /// The HostConfig keys kept with a container.
-const KEYS: [&str; 20] = ["Ulimits", "Sysctls", "Devices", "DeviceCgroupRules", "GroupAdd", "CgroupParent", "PidMode", "Tmpfs", "VolumesFrom", "MaskedPaths", "ReadonlyPaths", "CgroupnsMode", "IpcMode", "UTSMode", "CriLog", "OomScoreAdj", "CgroupUnified", "SupplementalGroupsPolicy", "UsernsMap", "UsernsJoin"];
+const KEYS: [&str; 21] = ["Ulimits", "Sysctls", "Devices", "DeviceRequests", "DeviceCgroupRules", "GroupAdd", "CgroupParent", "PidMode", "Tmpfs", "VolumesFrom", "MaskedPaths", "ReadonlyPaths", "CgroupnsMode", "IpcMode", "UTSMode", "CriLog", "OomScoreAdj", "CgroupUnified", "SupplementalGroupsPolicy", "UsernsMap", "UsernsJoin"];
 
 /// Keys only the containerd/CRI surface sets (CRI log files, pod user
 /// namespaces, cgroup v2 unified settings, the supplemental groups policy).
@@ -150,16 +150,26 @@ pub fn system_paths(opts: &Value, key: &str, privileged: bool) -> Value {
     }
 }
 
-/// `--gpus` and Compose `deploy.resources.reservations.devices` arrive as
-/// DeviceRequests. Asagiri has no GPU to give, and saying so beats a container
-/// that silently runs on the CPU.
-pub fn check_device_requests(host: &Value) -> Result<(), String> {
-    let Some(r) = host["DeviceRequests"].as_array().and_then(|a| a.first()) else { return Ok(()) };
-    let caps = r["Capabilities"].as_array().map(|c| c.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-    Err(format!(
-        "could not select device driver {:?} with capabilities: [{caps}]: Asagiri does not support GPUs or other device requests",
-        r["Driver"].as_str().unwrap_or("")
-    ))
+/// `--gpus`, CDI `--device <vendor>/<class>=<name>` names and Compose
+/// `deploy.resources.reservations.devices` arrive as DeviceRequests. With GPU
+/// support off (the default; `asagiri gpu enable` turns it on) every one of
+/// them is refused, and saying so beats a container that silently runs on
+/// the CPU. With it on, `daemon::gpu` resolves them.
+pub fn check_device_requests(host: &Value, gpu_enabled: bool) -> Result<(), String> {
+    if gpu_enabled {
+        return Ok(());
+    }
+    if let Some(r) = host["DeviceRequests"].as_array().and_then(|a| a.first()) {
+        let caps = r["Capabilities"].as_array().map(|c| c.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        return Err(format!(
+            "could not select device driver {:?} with capabilities: [{caps}]: GPU and device requests are off in Asagiri; turn them on with `asagiri gpu enable`",
+            r["Driver"].as_str().unwrap_or("")
+        ));
+    }
+    if let Some(name) = host["Devices"].as_array().into_iter().flatten().filter_map(|d| d["PathOnHost"].as_str()).find(|p| super::gpu::is_cdi_device_name(p)) {
+        return Err(format!("could not resolve CDI device {name:?}: GPU and device requests are off in Asagiri; turn them on with `asagiri gpu enable`"));
+    }
+    Ok(())
 }
 
 /// Refuse options whose requested behavior the guest cannot provide. Empty
@@ -373,6 +383,12 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
     }
     for d in opts["Devices"].as_array().into_iter().flatten() {
         let host = d["PathOnHost"].as_str().unwrap_or("");
+        // CDI qualified `--device <vendor>/<class>=<name>` entries are kept in
+        // `Devices` for `docker inspect`; their resolved device nodes are
+        // resolved live at container start by `daemon::gpu`.
+        if super::gpu::is_cdi_device_name(host) {
+            continue;
+        }
         let container = d["PathInContainer"].as_str().filter(|p| !p.is_empty()).unwrap_or(host);
         let perms = d["CgroupPermissions"].as_str().filter(|p| !p.is_empty()).unwrap_or("rwm");
         for p in [host, container] {
@@ -1038,10 +1054,35 @@ mod tests {
 
     #[test]
     fn device_requests_are_refused() {
-        assert!(check_device_requests(&json!({})).is_ok());
-        assert!(check_device_requests(&json!({"DeviceRequests": []})).is_ok());
-        let e = check_device_requests(&json!({"DeviceRequests": [{"Driver": "", "Count": -1, "Capabilities": [["gpu"]]}]})).unwrap_err();
+        assert!(check_device_requests(&json!({}), false).is_ok());
+        assert!(check_device_requests(&json!({"DeviceRequests": []}), false).is_ok());
+        let e = check_device_requests(&json!({"DeviceRequests": [{"Driver": "", "Count": -1, "Capabilities": [["gpu"]]}]}), false).unwrap_err();
         assert!(e.starts_with("could not select device driver \"\" with capabilities: [[\"gpu\"]]"), "{e}");
+        // A CDI name in --device is a device request too, refused while GPU support is off.
+        let cdi = json!({"Devices": [{"PathOnHost": "nvidia.com/gpu=0", "PathInContainer": "", "CgroupPermissions": ""}]});
+        assert!(check_device_requests(&cdi, false).is_err());
+        assert!(check_device_requests(&json!({"Devices": [{"PathOnHost": "/dev/fuse"}]}), false).is_ok());
+        // `asagiri gpu enable` hands them to daemon::gpu instead.
+        assert!(check_device_requests(&cdi, true).is_ok());
+    }
+
+    #[test]
+    fn device_requests_and_cdi_devices_round_trip_through_hostopts() {
+        let host = json!({
+            "Devices": [
+                {"PathOnHost": "nvidia.com/gpu=0", "PathInContainer": "", "CgroupPermissions": ""},
+                {"PathOnHost": "/dev/fuse", "PathInContainer": "/dev/fuse", "CgroupPermissions": "rwm"}
+            ],
+            "DeviceRequests": [{"Driver": "", "Count": -1, "Capabilities": [["gpu"]]}],
+            "UnknownKey": "dropped"
+        });
+        let kept = from_host(&host);
+        assert_eq!(kept["DeviceRequests"], host["DeviceRequests"]);
+        assert!(kept["UnknownKey"].is_null());
+        // CDI entries stay in Devices for inspect, while guest_lines emits only `/dev/fuse`.
+        let lines = guest_lines(&kept, false).unwrap();
+        assert!(lines.contains(&"device\t/dev/fuse\t/dev/fuse\trwm".to_owned()), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("nvidia.com/gpu")), "{lines:?}");
     }
 
     #[test]

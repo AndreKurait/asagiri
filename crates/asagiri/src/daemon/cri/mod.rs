@@ -21,7 +21,7 @@
 //!   that compiler (declined from upstream for now).
 
 mod apparmor;
-mod cdi;
+pub(crate) mod cdi;
 mod chunk_lengths;
 mod containers;
 mod image;
