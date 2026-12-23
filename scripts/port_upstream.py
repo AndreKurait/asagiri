@@ -4,9 +4,12 @@
 Usage: scripts/port-upstream.sh [--no-commit] COMMIT
 
 Fetch the source commit first. A clean index and working tree are required.
-Conflicts are left for review; no reset, checkout or push is performed.
+Files this fork no longer has are left out and named, and the rest is staged
+for review instead of committed. Conflicts are left for review; no reset,
+checkout or push is performed.
 """
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,6 +49,10 @@ def main():
     parser.add_argument("commit", help="one reviewed, non-merge upstream commit")
     args = parser.parse_args()
     root = Path(text(Path.cwd(), "rev-parse", "--show-toplevel"))
+    # A git alias or hook exports these. They win over -C, so the scratch
+    # repository below would write to this one's index and config.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"):
+        os.environ.pop(name, None)
     for flags in [("diff", "--quiet"), ("diff", "--cached", "--quiet")]:
         if git(root, *flags, check=False).returncode:
             parser.error("commit or stash tracked changes before porting")
@@ -66,7 +73,17 @@ def main():
             else:
                 entry.unlink()
         after = tree(root, commit, stage, rename)
-        patch = git(stage, "diff", "--binary", "--full-index", before, after, "--").stdout
+        # Files upstream changed that this fork removed (tests/regressions.tsv,
+        # for one). git apply refuses the whole patch over one of them.
+        gone = []
+        for row in git(stage, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=MTD",
+                       before, after).stdout.decode().split("\0"):
+            if row and git(root, "ls-files", "--error-unmatch", "--", f":(literal){row}", check=False).returncode:
+                gone.append(row)
+        for path in gone:
+            print(f"Left out, not in this tree: {path}", file=sys.stderr)
+        patch = git(stage, "diff", "--binary", "--full-index", "--no-renames", before, after, "--", ".",
+                    *[f":(exclude,literal){path}" for path in gone]).stdout
         if not patch:
             print("No changes after rebranding.")
             return 0
@@ -93,7 +110,9 @@ def main():
                f"Upstream-Repository: https://github.com/libracoder/kiri\n"
                f"Upstream-Commit: {commit}\n"
                f"Co-authored-by: {author}\n")
-    if args.no_commit:
+    if args.no_commit or gone:
+        # A file this fork moved, rather than dropped, is left out as well:
+        # a person has to look before that is committed.
         print(f"Staged {commit[:12]} by {author}. Review git diff --cached before committing.\n{message}")
     else:
         result = git(root, "commit", "-S", "-s", "--author", author, "-F", "-", input=message.encode(), check=False)
