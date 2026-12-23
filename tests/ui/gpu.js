@@ -174,6 +174,23 @@ t("Detect probes local inference servers and highlights pressed pill on all OSes
   }
 });
 
+t("a test, detection or refresh reply keeps the focus and caret in the address field", () => {
+  if (WIN || LINUX) return; // the field is the Mac's
+  asagiri.on(sampleGpu());
+  const f = document.querySelector("#gpu-inf");
+  f.focus();
+  f.value = "http://127.0.0.1:80";
+  f.dispatchEvent(new Event("input", { bubbles: true }));
+  f.setSelectionRange(7, 9);
+  for (const reply of [{ type: "gputest", ok: true, message: "fine" }, { type: "gpudetect", servers: [] }, sampleGpu()]) {
+    asagiri.on(reply);
+    const now = document.querySelector("#gpu-inf");
+    if (document.activeElement !== now) throw new Error(`${reply.type} took the focus`);
+    if (now.value !== "http://127.0.0.1:80" || now.selectionStart !== 7 || now.selectionEnd !== 9) throw new Error(`${reply.type} lost the text or caret`);
+  }
+  ui.gpuInfDraft = null;
+});
+
 t("toggling GPU passthrough sends setgpu and shows accurate refusal guidance when off", () => {
   const off = document.querySelector('[data-gpuon="0"]');
   if (!off) throw new Error("missing Off button");

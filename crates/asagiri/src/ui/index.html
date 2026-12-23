@@ -6376,8 +6376,13 @@ function renderSettings() {
   const crashScrolls = new Map();
   if (sameTab) for (const x of c.querySelectorAll("pre.dg-stack[data-crashstack]")) crashScrolls.set(x.dataset.crashstack, [x.scrollTop, x.scrollLeft]);
   const kept = signinKeep(c);
+  // The inference server's address keeps its focus and caret as well: any
+  // reply (a test, a detection, a refresh) can redraw the pane mid-word.
+  const typing = document.activeElement?.id === "gpu-inf" ? document.activeElement : null;
+  const caret = typing && [typing.selectionStart, typing.selectionEnd];
   c.innerHTML = html;
   signinPut(c, kept);
+  if (caret && $("gpu-inf")) { $("gpu-inf").focus(); $("gpu-inf").setSelectionRange(...caret); }
   if (tscroll) c.querySelector(".settings .tabs").scrollTop = tscroll;
   if (bscroll) c.querySelector(".settings-body").scrollTop = bscroll;
   if (ilistScrolls.length) [...c.querySelectorAll(".ilist")].forEach((x, i) => { if (ilistScrolls[i]) x.scrollTop = ilistScrolls[i]; });
@@ -11177,16 +11182,7 @@ window.asagiri = {
             ui.gpuCheckedTimer = setTimeout(() => { ui.gpuCheckedAt = 0; ui.gpuCheckedTimer = null; document.querySelector("[data-gpuchecked]")?.remove(); }, 60_000);
           }
         }
-        if (ui.view === "settings") {
-          const activeInf = document.activeElement?.id === "gpu-inf";
-          const selStart = activeInf ? document.activeElement.selectionStart : null;
-          const selEnd = activeInf ? document.activeElement.selectionEnd : null;
-          render();
-          if (activeInf && $("gpu-inf")) {
-            $("gpu-inf").focus();
-            if (selStart != null && selEnd != null) $("gpu-inf").setSelectionRange(selStart, selEnd);
-          }
-        }
+        if (ui.view === "settings") render();
         break;
       }
       case "gputest": ui.gpuTesting = false; ui.gpuTest = e; if (ui.view === "settings") render(); break;

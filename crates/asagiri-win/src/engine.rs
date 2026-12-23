@@ -3001,6 +3001,10 @@ fn router_ports(set: Option<Value>) {
 
 /// Settings -> GPU: reads (or updates, then reads) GPU passthrough state.
 fn gpu_status(set: Option<Value>) {
+    // One at a time, reply included: a read that began before a save would
+    // otherwise answer after it and put the old state back on the page.
+    static ORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
     let saved = if let Some(body) = set {
         match expect_ok(client::request("POST", "/asagiri/gpu", Some(&body))) {
             Ok(()) => {
